@@ -35,6 +35,8 @@ HEADER = """\
 #   you, claude, tool, error, notice: the conversation; card: behind your messages
 # usage_minutes: how often the usage meter (top right) asks your Claude Code's /usage how much
 #   of your plan's limits is used. No model call; 0 turns the meter off.
+# budget_dollars: a monthly spending limit, shown in the meter beside the plan's. What your sessions
+#   cost is estimated from their transcripts at list prices; 0 shows no budget.
 # history_days: how far back History (H) goes, by when a session was last active; 0 is all of it.
 # history_keep_days: how long agentlens keeps what it found in a session after Claude Code has
 #   deleted its transcript (30 days after it was last active, by default); 0 keeps it always.
@@ -189,7 +191,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 # The settings that go to another PC (settings_file): how agentlens looks and behaves, and your editor.
 # Not this PC's spaces (its folders), its Claude Code, or its sessions.
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
-            "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
+            "budget_dollars", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
             "findings_and_advice", "autopilot", "coordinator", "new_offers_goal")
 
 
@@ -223,6 +225,7 @@ class Config:
     show_times: bool = True
     refresh_seconds: float = 2.0
     usage_minutes: float = 5.0  # how often the usage meter asks your Claude Code (/usage); 0 turns it off
+    budget_dollars: float = 100.0  # the month's spending limit shown in the meter; 0: none
     # How far back History goes, in days: reading every transcript whole took long. 0: all of it.
     history_days: int = 7
     history_keep_days: int = 365  # after Claude Code deletes a session's transcript; 0: always
@@ -341,6 +344,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         show_times=bool(data.get("show_times", defaults.show_times)),
         refresh_seconds=float(data.get("refresh_seconds", defaults.refresh_seconds)),
         usage_minutes=_minutes(data.get("usage_minutes"), defaults.usage_minutes),
+        budget_dollars=_dollars(data.get("budget_dollars"), defaults.budget_dollars),
         history_days=_days(data.get("history_days"), defaults.history_days),
         history_keep_days=_days(data.get("history_keep_days"), defaults.history_keep_days),
         last_space=data.get("last_space"),
@@ -370,6 +374,12 @@ def _minutes(value, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
     return 0.0 if value <= 0 else max(1.0, float(value))  # at most once a minute
+
+
+def _dollars(value, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(0.0, float(value))
 
 
 def _days(value, default: int) -> int:

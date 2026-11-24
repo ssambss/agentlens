@@ -28,7 +28,7 @@ HEADER = """\
 NAMES = {
     "theme": "theme", "colors": "colours", "columns": "columns", "sidebar": "spaces sidebar",
     "show_tools": "tool calls", "show_times": "timestamps", "refresh_seconds": "refresh interval",
-    "usage_minutes": "usage meter", "history_days": "how far back History goes",
+    "usage_minutes": "usage meter", "budget_dollars": "monthly budget", "history_days": "how far back History goes",
     "history_keep_days": "how long sessions are kept", "default_mode": "mode for new sessions", "editor": "editor",
     "editor_terminal": "whether your editor runs in the terminal", "keys": "keys",
     "findings_and_advice": "findings and advice", "autopilot": "autopilot", "coordinator": "the coordinator",

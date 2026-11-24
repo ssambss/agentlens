@@ -21,7 +21,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
-from agentlens import config as config_mod, editor as editor_mod, keys as keys_mod, preferences, settings_file
+from agentlens import budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
 from agentlens import coordinator as coordinator_mod
@@ -93,6 +93,9 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         usage = list(USAGE_CHOICES)
         if cfg.usage_minutes not in [minutes for _, minutes in usage]:
             usage.append((f"Every {cfg.usage_minutes:g} minutes", cfg.usage_minutes))
+        budgets = [("No budget", 0.0)] + [(f"${d:,.0f} a month", d) for d in budget_mod.CHOICES]
+        if cfg.budget_dollars not in [d for _, d in budgets]:
+            budgets.append((f"${cfg.budget_dollars:,.0f} a month", cfg.budget_dollars))
         history = [(label, days) for days, label in config_mod.HISTORY_WINDOWS.items()]
         if cfg.history_days not in config_mod.HISTORY_WINDOWS:
             history.append((f"Past {cfg.history_days} days", cfg.history_days))
@@ -147,6 +150,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                                compact=True, id="set-cli"))
             yield row("Usage meter", Select(usage, value=cfg.usage_minutes, allow_blank=False, compact=True,
                                             id="set-usage"))
+            yield row("Budget", Select(budgets, value=cfg.budget_dollars, allow_blank=False, compact=True,
+                                       id="set-budget"))
+            yield Static("A monthly spending limit, shown in the usage meter. What your sessions cost is estimated "
+                         "from their transcripts at list prices.", classes="settings-note")
             yield row("History", Select(history, value=cfg.history_days, allow_blank=False, compact=True,
                                         id="set-history"))
             yield Static(f"How far back History ({keys_mod.name('history')}) goes, by when a session was last "
@@ -366,6 +373,11 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     def _usage(self, event: Select.Changed) -> None:
         if event.value != self._app.config.usage_minutes:
             self._set("usage_minutes", float(event.value))
+
+    @on(Select.Changed, "#set-budget")
+    def _budget(self, event: Select.Changed) -> None:
+        if event.value != self._app.config.budget_dollars:
+            self._set("budget_dollars", float(event.value))
 
     @on(Select.Changed, "#set-history")
     def _history(self, event: Select.Changed) -> None:

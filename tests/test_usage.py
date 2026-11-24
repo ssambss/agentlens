@@ -140,7 +140,7 @@ def test_the_wall_starts_with_the_last_reading_and_saves_the_new_one(projects, n
     asyncio.run(go())
     data = json.loads(usage.cache_path().read_text(encoding="utf-8"))
     assert datetime.fromisoformat(data["checked"]) > saved.checked
-    assert [w["key"] for w in data["windows"]] == ["five_hour", "seven_day_fable"]
+    assert [w["key"] for w in data["windows"] if w["key"] != "budget"] == ["five_hour", "seven_day_fable"]
 
 
 def test_the_wall_shows_the_meter_and_U_the_details(projects, no_usage_probe):

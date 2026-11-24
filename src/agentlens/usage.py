@@ -46,6 +46,7 @@ class Window:
     resets: str = ""  # as Claude Code printed it, when it couldn't be read as a time
     status: str = "allowed"  # allowed | allowed_warning | rejected
     label: str = ""
+    detail: str = ""  # shown beside the percentage: the budget's "$37/$100"
 
     @property
     def title(self) -> str:
@@ -74,7 +75,8 @@ class Usage:
         return changed
 
     def ordered(self) -> list[Window]:
-        return sorted(self.windows.values(), key=lambda w: (w.key != "five_hour", w.key != "seven_day", w.key))
+        return sorted(self.windows.values(),
+                      key=lambda w: (w.key == "budget", w.key != "five_hour", w.key != "seven_day", w.key))
 
 
 def cache_path() -> Path:
@@ -269,6 +271,8 @@ def meter(usage: Usage, now: datetime, colors: tuple[str, str, str], width: int 
         text.append(empty, style="dim")
         pct = "limit reached" if w.status == "rejected" else f"{w.used:.0%}"
         text.append(f" {pct}", style=f"bold {color}" if w.used >= WARN_AT and not stale else "dim" if stale else "bold")
+        if w.detail:
+            text.append(f" {w.detail}", style="dim")
         when = resets_text(w, now, short=True)
         if when:
             text.append(f" {when}", style="dim")

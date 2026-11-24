@@ -47,7 +47,7 @@ from agentlens import activity as activity_mod, advise, analysis as analysis_mod
 from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
-from agentlens import paused as paused_mod, usage as usage_mod
+from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     SessionCache,
@@ -1434,6 +1434,8 @@ class UsageScreen(PacedScreen):
             text.append(empty, style="dim")
             text.append(f"  {'limit reached' if w.status == 'rejected' else f'{w.used:.0%} used'}",
                         style=f"bold {color}")
+            if w.detail:
+                text.append(f"  {w.detail}", style="dim")
             when = usage_mod.resets_text(w, now)
             if when:
                 text.append(f"  resets {when}", style="dim")
@@ -1725,6 +1727,7 @@ class AgentlensApp(App):
         self.client_factory = default_client_factory  # tests swap in a fake Claude Code
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
         self._usage_timer = None  # asks /usage every usage_minutes
+        self._spend = budget_mod.Spend()
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
         self._restored = False
@@ -1934,7 +1937,7 @@ class AgentlensApp(App):
             self._repaint()
         elif name == "history_keep_days":
             self._forget_old_sessions()
-        elif name == "usage_minutes":
+        elif name in ("usage_minutes", "budget_dollars"):
             self._schedule_usage()
             if self.config.usage_minutes > 0:
                 self.refresh_usage()
@@ -3680,28 +3683,36 @@ class AgentlensApp(App):
     def _check_usage(self) -> None:
         now = datetime.now(timezone.utc)
         started = time.perf_counter()
+        limit = self.config.budget_dollars
+        budget = budget_mod.window(self._spend.month(self.root, now), limit, now) if limit > 0 else None
         try:
             text = usage_mod.run_probe(self._claude())
         except RuntimeError as e:
-            self.call_from_thread(self._usage_ready, None, [], str(e), now)
+            self.call_from_thread(self._usage_ready, None, [], str(e), now, budget)
             return
         finally:
             if not self._usage_timed:
                 self._usage_timed = True
                 timings.mark(f"usage check answered, after {time.perf_counter() - started:.2f}s")
         windows, notes = usage_mod.parse_usage_text(text, now)
-        self.call_from_thread(self._usage_ready, windows, notes, "", now)
+        self.call_from_thread(self._usage_ready, windows, notes, "", now, budget)
 
     def _usage_ready(self, windows: list[usage_mod.Window] | None, notes: list[str], error: str,
-                     now: datetime) -> None:
+                     now: datetime, budget: usage_mod.Window | None = None) -> None:
         self.usage_checking = False
         self.finish_job("usage")
         self.usage.error = error
+        if budget is not None:
+            self.usage.merge([budget])
+        else:
+            self.usage.windows.pop(budget_mod.KEY, None)  # no budget set
         if windows is not None:
             self.usage.checked, self.usage.notes, self.usage.last_run = now, notes, False
             # /usage lists every window it knows; one it no longer prints has gone away.
-            self.usage.windows = {k: w for k, w in self.usage.windows.items() if k in {x.key for x in windows}}
+            self.usage.windows = {k: w for k, w in self.usage.windows.items()
+                                  if k == budget_mod.KEY or k in {x.key for x in windows}}
             self.usage.merge(windows)
+        if budget is not None or windows is not None:
             usage_mod.save_cached(self.usage)
         self._paint_usage()
 
