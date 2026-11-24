@@ -152,8 +152,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                             id="set-usage"))
             yield row("Budget", Select(budgets, value=cfg.budget_dollars, allow_blank=False, compact=True,
                                        id="set-budget"))
-            yield Static("A monthly spending limit, shown in the usage meter. What your sessions cost is estimated "
-                         "from their transcripts at list prices.", classes="settings-note")
+            yield Static("A monthly spending limit, shown in the usage meter. What this PC's sessions cost is "
+                         "estimated from their transcripts at list prices; other machines aren't counted.", classes="settings-note")
             yield row("History", Select(history, value=cfg.history_days, allow_blank=False, compact=True,
                                         id="set-history"))
             yield Static(f"How far back History ({keys_mod.name('history')}) goes, by when a session was last "

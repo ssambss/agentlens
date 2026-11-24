@@ -38,7 +38,7 @@ def test_spend_sums_the_month_once_per_reply(tmp_path):
 def test_window_shows_dollars_of_the_limit():
     now = datetime(2026, 12, 15, tzinfo=timezone.utc)
     w = budget.window(37, 100, now)
-    assert (w.title, w.used, w.detail) == ("Budget", 0.37, "$37/$100")
+    assert (w.title, w.used, w.detail) == ("Budget (this PC)", 0.37, "$37/$100")
     assert w.resets_at.month in (12, 1) and w.resets_at > now
     assert budget.window(150, 100, now).status == "rejected"
 
@@ -49,3 +49,16 @@ def test_meter_has_budget_last():
     u.merge([budget.window(37, 100, now), usage.Window("five_hour", 0.5)])
     assert [w.key for w in u.ordered()] == ["five_hour", "budget"]
     assert "$37/$100" in usage.meter(u, now, ("green", "yellow", "red")).plain
+
+
+def test_counting_starts_at_the_since_date_when_it_is_in_the_month(tmp_path):
+    now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "s.jsonl").write_text("\n".join([
+        line("a", "2026-11-10T10:00:00Z", output_tokens=1_000_000),
+        line("b", "2026-11-23T10:00:00Z", output_tokens=1_000_000),
+    ]), encoding="utf-8")
+    assert round(budget.Spend().month(tmp_path, now, "2026-11-22"), 6) == 10
+    assert round(budget.Spend().month(tmp_path, now, ""), 6) == 20
+    assert round(budget.Spend().month(tmp_path, now, "garbage"), 6) == 20
+    assert round(budget.Spend().month(tmp_path, now, "2026-10-05"), 6) == 20  # an earlier month changes nothing

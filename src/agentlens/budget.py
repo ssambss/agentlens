@@ -2,20 +2,22 @@
 
 When a plan no longer includes usage, what's left to watch is what your sessions cost. agentlens
 prices the token counts in your own Claude Code transcripts (every session, subagents included)
-at list prices, and sums the calendar month. It's an estimate: the table below is agentlens's own
-and moves when prices do. Nothing is sent anywhere.
+at list prices, and sums the calendar month, from `budget_since` if that is later. It's an
+estimate: the table below is agentlens's own and moves when prices do. Nothing is sent anywhere,
+and only this PC's transcripts are counted: with Claude on other machines, this is this PC's share.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 
 from agentlens.usage import Window
 
 KEY = "budget"
 DEFAULT_LIMIT = 100.0
+DEFAULT_SINCE = "2026-11-22"  # the old usage model ran until Saturday the 21st; the budget counts from after it
 CHOICES = (50.0, 100.0, 200.0, 500.0, 1000.0)
 
 # US dollars per million tokens: (input, output, cache read). Writing to the cache costs 1.25x the
@@ -56,14 +58,20 @@ def cost_of(model: str, usage: dict) -> float:
             + rate_in * 1.25 * five + rate_in * 2.0 * hour) / 1e6
 
 
-def month_start(now: datetime) -> datetime:
-    """The first moment of this calendar month, in your time zone, as UTC."""
+def month_start(now: datetime, since: str = "") -> datetime:
+    """Where this month's counting starts: its first moment, or the `since` date if that is later.
+    In your time zone, as UTC."""
     local = now.astimezone()
-    return local.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    try:
+        first = datetime.combine(date.fromisoformat(since), time.min).astimezone()
+    except ValueError:
+        first = start
+    return max(start, first).astimezone(timezone.utc)
 
 
 def next_month(now: datetime) -> datetime:
-    local = month_start(now).astimezone()
+    local = now.astimezone().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     year, month = (local.year + 1, 1) if local.month == 12 else (local.year, local.month + 1)
     return local.replace(year=year, month=month).astimezone(timezone.utc)
 
@@ -117,8 +125,8 @@ class Spend:
     def __init__(self) -> None:
         self._files: dict[Path, tuple[tuple[int, int], dict[str, tuple[datetime, float]]]] = {}
 
-    def month(self, root: Path, now: datetime) -> float:
-        start = month_start(now)
+    def month(self, root: Path, now: datetime, since: str = "") -> float:
+        start = month_start(now, since)
         seen: dict[str, float] = {}  # a resumed or forked session repeats replies another transcript has
         paths = transcripts(root, start)
         for path in paths:
@@ -140,4 +148,4 @@ class Spend:
 def window(spent: float, limit: float, now: datetime) -> Window:
     used = spent / limit if limit > 0 else 0.0
     return Window(KEY, min(1.0, used), next_month(now), status="rejected" if used >= 1 else "allowed",
-                  label="Budget", detail=f"${spent:,.0f}/${limit:,.0f}")
+                  label="Budget (this PC)", detail=f"${spent:,.0f}/${limit:,.0f}")

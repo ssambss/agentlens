@@ -3684,7 +3684,7 @@ class AgentlensApp(App):
         now = datetime.now(timezone.utc)
         started = time.perf_counter()
         limit = self.config.budget_dollars
-        budget = budget_mod.window(self._spend.month(self.root, now), limit, now) if limit > 0 else None
+        budget = budget_mod.window(self._spend.month(self.root, now, self.config.budget_since), limit, now) if limit > 0 else None
         try:
             text = usage_mod.run_probe(self._claude())
         except RuntimeError as e:
