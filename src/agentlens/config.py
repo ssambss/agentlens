@@ -226,7 +226,7 @@ class Config:
     show_times: bool = True
     refresh_seconds: float = 2.0
     usage_minutes: float = 5.0  # how often the usage meter asks your Claude Code (/usage); 0 turns it off
-    budget_dollars: float = 100.0  # the month's spending limit shown in the meter; 0: none
+    budget_dollars: float = 0.0  # the month's spending limit shown in the meter; 0: none, as it is unless you set one
     budget_since: str = "2026-11-22"  # counted from this day, as the old usage model ran until before it
     # How far back History goes, in days: reading every transcript whole took long. 0: all of it.
     history_days: int = 7
