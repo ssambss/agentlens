@@ -40,7 +40,7 @@ USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), 
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
-              "set-decision-cards": "decision_cards"}
+              "set-decision-cards": "decision_cards", "set-assume": "assume_and_flag"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
 BORDER_SAMPLE = [("selected", "selected"), ("question", "needs you"), ("working", "working"),
@@ -214,6 +214,13 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "Claude Code next starts for them; a goal's lead fills it in when it asks you. With "
                          "autopilot on, a turn it leaves you whose reply has no card gets one from the same check.",
                          classes="settings-note")
+            yield row("Assumptions", Checkbox("Assume and flag", cfg.assume_and_flag, compact=True, id="set-assume"))
+            yield Static("The sessions agentlens runs make the choices that can easily be undone themselves and "
+                         "keep working, stopping only for what can't be undone or what they can't go on without you. "
+                         "Each report ends with what they assumed, which Decisions "
+                         f"({keys_mod.name('decisions')}) lists as cards for you to review: fine, or change this. On "
+                         "balanced and autonomous, a goal's lead answers such questions from its sessions itself, and "
+                         "lists those too. From the next time a session's Claude Code starts.", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
             aims = [

@@ -342,6 +342,9 @@ class DrivenSession:
         # for it, until a message goes to it or another turn starts. The app lists it while it waits on you.
         self.decision_cards = False
         self.card: decisions_mod.Card | None = None
+        # Each turn's reply as it ends, whoever answers it then (you, autopilot or the coordinator): the app
+        # reads the assumptions at its end, with assume and flag on.
+        self.on_reply: Callable[[DrivenSession, str], None] | None = None
         self.on_turn_end: Callable[[DrivenSession, bool, str, str], tuple[bool, str] | None] | None = None
         # And what it does when Claude Code stops under it, paused now: given whether that cut off a turn (one you
         # hadn't stopped, so no result comes for it), whether that turn was yours, Claude's reply so far, and why.
@@ -1082,6 +1085,11 @@ class DrivenSession:
                 failed = str(errors[0])[:240]
                 self.events.append(Event(now, "error", failed, "\n".join(map(str, errors))))
             self._cancel_pilot()  # another turn ended meanwhile (another session's message started it)
+            if self.on_reply is not None and (reply := self._reply()):
+                try:
+                    self.on_reply(self, reply)
+                except Exception as e:  # noqa: BLE001 - the turn ends as it would without it
+                    self.events.append(Event(now, "error", f"agentlens couldn't read this turn's reply: {e}"[:240]))
             self.attention.turn_ended()
             self.work.turn_ended(getattr(message, "origin", None), ours=self._sent)
             self._turn_ours, self._sent = self._sent or _started_by_its_own_work(message), False

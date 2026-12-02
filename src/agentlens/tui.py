@@ -45,7 +45,8 @@ from textual.widgets.tree import TreeNode
 from textual.worker import WorkerFailed, get_current_worker
 
 from agentlens import activity as activity_mod, advise, analysis as analysis_mod, clipboard, commands as commands_mod
-from agentlens import attention as attention_mod, autopilot as autopilot_mod, coordinator as coordinator_mod
+from agentlens import assumptions as assumptions_mod, attention as attention_mod
+from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
 from agentlens import decisions as decisions_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
@@ -1506,9 +1507,13 @@ class DecisionsScreen(PacedScreen):
             head.append(f"A number picks that option on the card you're on and sends it as your answer, "
                         f"{keys_mod.name('decision-type')} types your own, Enter opens the session.", style="dim")
         else:
-            head.append("Nothing to decide right now. When a session agentlens runs asks you something, or waits "
-                        "on a plan or a permission, it shows here as a card, to answer without opening it.",
-                        style="dim")
+            shows = []
+            if app.config.decision_cards:
+                shows.append("When a session agentlens runs asks you something, or waits on a plan or a permission, "
+                             "it shows here as a card, to answer without opening it.")
+            if app.config.assume_and_flag:
+                shows.append("What the sessions assume shows here too, to say it's fine or have it changed.")
+            head.append(" ".join(["Nothing to decide right now.", *shows]), style="dim")
         self.query_one("#decisions-head", Static).update(head)
         listing.clear_options()
         rows: list[Option | None] = []
@@ -1904,6 +1909,7 @@ class AgentlensApp(App):
         self.read = ReadSessions()  # sessions needing you that you've read: they don't count until they next do
         self.pilot_log = autopilot_mod.load()  # what autopilot decided, oldest first: D lists its answers
         self.pilot_seen = autopilot_mod.load_seen()  # when you last had that list open
+        self.assumed = assumptions_mod.Book.load()  # what sessions assumed, with assume and flag on, and what you said
         self._needing: frozenset[str] = frozenset()  # sessions that need you, as the footer last saw them
         self._space_nodes: dict[str, TreeNode[str]] = {}
         self._sidebar_rows: list[str | None] = []  # the spaces list's lines: a space, a coordinator, or a heading
@@ -1933,11 +1939,13 @@ class AgentlensApp(App):
             yours_since=self._yours_since, level=lambda: self.config.autopilot, usage=self._five_hour_used,
             close=self._close_task, call_you=self._call_you_if_quiet,
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
-            models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards)
+            models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
+            assume=lambda: self.config.assume_and_flag)
         # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
         self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
         self._cards_seen: tuple[tuple[str, str], ...] = ()  # the open cards as last shown: id and question
+        self.card_sources.append(self._assumption_cards)  # assume and flag's, for you to review
         self._kept_yours: set[str] = set()  # a goal's sessions it kept open, as you'd written to them: told once
         self.meter_colors = ("#0178D4", "#FEA62B", "#B93C5B")  # normal, nearly full, full; set from the theme
         self.catalog = commands_mod.load_cached()  # slash commands for boxes whose session hasn't started
@@ -2044,8 +2052,9 @@ class AgentlensApp(App):
             return False  # in a text box these keys type; the box's hint says to press Esc first
         if action in self.FINDINGS_AND_ADVICE:
             return self.config.findings_and_advice
-        if action == "decisions":  # experimental: the settings turn it on
-            return self.config.decision_cards and not isinstance(self.screen, ModalScreen)
+        if action == "decisions":  # experimental: the settings turn it on, decision cards or assume and flag
+            return (self.config.decision_cards or self.config.assume_and_flag) and not isinstance(self.screen,
+                                                                                                    ModalScreen)
         if action == "jump":  # on every screen but a dialog, while a session you're not in needs you
             here = self._focused_session(strict=True)
             elsewhere = self._needing - {here.session_id} if here else self._needing
@@ -2152,6 +2161,8 @@ class AgentlensApp(App):
                     driven.options_extra = self.coordinator.lead_options(found[0])
                 self._use_cards(driven)
             self.cards_changed()
+        elif name == "assume_and_flag":
+            self.cards_changed()  # the assumptions to review show while it's on
 
     def _autopilot_for_all(self, level: str) -> None:
         """Your setting changed: the sessions here without their own level take it, from their next
@@ -2393,7 +2404,8 @@ class AgentlensApp(App):
         driven.own_autopilot = own_autopilot in autopilot_mod.LEVELS
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
-        driven.instructions = lambda: self._card_instructions(driven)
+        driven.instructions = lambda: [*self._instructions(driven), *self._card_instructions(driven)]
+        driven.on_reply = self._replied
         self.driven[driven.key] = driven
         if resume and self.coordinator.adopt(driven.key, resume):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
@@ -3597,10 +3609,16 @@ class AgentlensApp(App):
             text.append("  ·  ")
             text.append(f"autopilot answered {answered}",
                         style=Style(color=self.palette.notice, bold=True, meta={"@click": "app.autopilot_log"}))
-        if cards := len(self._cards_seen):  # likewise: the decisions screen
+        # Likewise: the decisions screen, for what's to decide and the assumptions to review that it lists too.
+        assumed = sum(1 for card_id, _ in self._cards_seen if card_id.startswith(f"{assumptions_mod.KIND}:"))
+        if cards := len(self._cards_seen) - assumed:
             text.append("  ·  ")
             text.append(f"{cards} to decide", style=Style(color=self.palette.you, bold=True,
                                                           meta={"@click": "app.decisions"}))
+        if assumed:
+            text.append("  ·  ")
+            text.append(f"{counted(assumed, 'assumption')} to review",
+                        style=Style(color=self.palette.notice, bold=True, meta={"@click": "app.decisions"}))
         where = Text()
         if self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
@@ -4053,9 +4071,8 @@ class AgentlensApp(App):
         return replace(card, key=key, title=title, at=card.at or at, goal=card.goal or named)
 
     def open_cards(self) -> list[decisions_mod.Card]:
-        """Every open card, oldest first: the sessions' decisions, and what card_sources give."""
-        if not self.config.decision_cards:
-            return []
+        """Every open card, oldest first: the sessions' decisions, with decision cards on, and what card_sources
+        give, each with its own setting (assume and flag's assumptions to review)."""
         cards = [card for key in list(self.driven) if (card := self.card_for(key)) is not None]
         for source in self.card_sources:
             cards += list(source())
@@ -4103,8 +4120,9 @@ class AgentlensApp(App):
         return True
 
     def _decided(self, card: decisions_mod.Card, said: str) -> None:
-        """You answered a card from the decisions screen."""
-        self.notify(said, title=f"Sent to {card.title or 'its session'}", timeout=4)
+        """You answered a card from the decisions screen. A kind with an answer of its own says what it did."""
+        if card.answer is None:
+            self.notify(said, title=f"Sent to {card.title or 'its session'}", timeout=4)
         self.cards_changed()
 
     def cards_changed(self) -> None:
@@ -4128,6 +4146,119 @@ class AgentlensApp(App):
             self.pop_screen()
         else:
             self.push_screen(DecisionsScreen())
+
+    # Assume and flag (experimental) ------------------------------------------------------------
+
+    def _instructions(self, driven: DrivenSession) -> list[str]:
+        """What a session agentlens runs is told on top of Claude Code's system prompt, for the settings that are
+        on, as its Claude Code starts: with assume and flag, to decide what can be undone and list it, or for a goal's
+        lead, the lead's own version of that (coordinator.LEAD_ASSUMES)."""
+        if not self.config.assume_and_flag:
+            return []
+        found = self.coordinator.role(driven.key)
+        if found is not None and found[1] is None:
+            return coordinator_mod.lead_instructions(True)
+        return [assumptions_mod.INSTRUCTION]
+
+    def _replied(self, driven: DrivenSession, reply: str) -> None:
+        """A turn ended: with assume and flag on, keep the assumptions its reply ends with, for you to review. A
+        goal's lead's are the goal's, each by the task it answered, if it says."""
+        if not self.config.assume_and_flag:
+            return
+        texts = assumptions_mod.parse(reply)
+        if not texts:
+            return
+        where = " · ".join(dict.fromkeys(part for part in (driven.worktree, config_mod.repo_name(driven.cwd)) if part))
+        found = self.coordinator.role(driven.key)
+        goal, task = found if found is not None else (None, None)
+        made = dict(session_id=driven.session_id or "", where=where, cwd=driven.cwd, goal=goal.id if goal else "")
+        added = []
+        if goal is not None and task is None:  # the lead: its answers to its sessions, and its own
+            for text in texts:
+                number, said = assumptions_mod.of_task(text)
+                answered = goal.task(number) if number else None
+                if answered is not None:
+                    added += self.assumed.add([said], title=answered.title, task=answered.id, by_lead=True, **made)
+                else:
+                    added += self.assumed.add([text], title=goal.title or driven.title, **made)
+        else:
+            added = self.assumed.add(texts, title=driven.title, task=task.id if task else 0, **made)
+        if added:
+            for a in added:  # for the measures (M): assumptions made, and later, the ones you changed
+                a.ref = attention_mod.assumed(driven, a.text)
+            self.assumed.save()
+            self._assumptions_changed()
+
+    def _assumptions_changed(self) -> None:
+        self.cards_changed()  # they're listed on the decisions screen, and counted at the top of the wall
+
+    def goal_name(self, goal_id: str) -> str:
+        goal = self.coordinator.goals.get(goal_id)
+        return (goal.title if goal else "") or "a goal"
+
+    def _assumption_cards(self) -> list[decisions_mod.Card]:
+        """The assumptions to review, as cards for the decisions screen (b), among the decisions by when they were
+        made: 1 says it's fine, 2 has it changed (Claude undoes it and asks you), and an answer you type there is
+        what you want instead."""
+        if not self.config.assume_and_flag:
+            return []
+        return [self._assumption_card(a) for a in self.assumed.to_review()]
+
+    def _assumption_card(self, a: assumptions_mod.Assumption) -> decisions_mod.Card:
+        driven = self._driven_by_id(a.session_id)
+        key = driven.key if driven is not None else ""  # Enter opens it, while it's open here
+        listed = self.sessions.get(key) if key else None
+        if a.goal:  # a goal's: its name first, as its panes have it, then who made it
+            title = f"◆ {self.goal_name(a.goal)} · {assumptions_mod.made_by(a)}"
+        else:
+            title = pane_title(listed, self.space_of.get(key, "")) if listed is not None else a.title
+        happened = (f"The coordinator answered task {a.task} with this, rather than ask you." if a.by_lead else
+                    "The coordinator went on with this for the goal, rather than ask you." if a.goal and not a.task
+                    else "It went on with this, rather than ask you.")
+        options = [decisions_mod.Option(assumptions_mod.FINE_LABEL, "it stays as it is, and leaves the list"),
+                   decisions_mod.Option(assumptions_mod.CHANGE_LABEL, "Claude undoes it and asks you what you want "
+                                        f"instead; {keys_mod.name('decision-type')} types what you want instead")]
+        return decisions_mod.Card(a.text, happened=happened, options=options, kind=assumptions_mod.KIND, key=key,
+                                  title=title or "(untitled)", at=a.at,
+                                  answer=lambda number, said: self._reviewed(a.id, number, said))
+
+    def _reviewed(self, assumption_id: str, number: int, said: str) -> None:
+        """Your answer to an assumption's card: 1 it's fine, 2 change it, or what you typed: change it to that."""
+        if number == 1:
+            if self.assumed.decide(assumption_id, assumptions_mod.FINE) is not None:
+                self._assumptions_changed()
+        else:
+            self.change_assumption(assumption_id, "" if number == 2 else said)
+
+    def change_assumption(self, assumption_id: str, instead: str) -> None:
+        """Have the session that made it change it, with what you want instead (empty: undo it and ask you), as your
+        message: to its pane if it's open here, paused or not, else continued here from History. For an answer a goal's
+        lead gave, that's the lead, which passes it on."""
+        a = self.assumed.get(assumption_id)
+        if a is None:
+            return
+        message = assumptions_mod.change_message(a, instead)
+        driven = self._driven_by_id(a.session_id)
+        if driven is not None:
+            self.run_worker(driven.send(message), group="driven", exclusive=False)
+        elif a.session_id and a.cwd:
+            driven = self.open_driven(a.cwd, resume=a.session_id, prompt=message, focus=False)
+        if driven is None:
+            self.notify("Its session isn't open here, and couldn't be continued: History "
+                        f"({keys_mod.name('history')}) has it.", title="Couldn't send the change", timeout=6)
+            return
+        if a.ref:
+            attention_mod.changed_assumption(driven, a.ref, instead.strip() or "undo it, and ask")
+        self.assumed.decide(assumption_id, assumptions_mod.CHANGED, instead)
+        self._assumptions_changed()
+        self.notify(instead.strip() or "Undo it, and ask you", title=f"Sent to "
+                    f"{('the coordinator of ' + self.goal_name(a.goal)) if a.by_lead else a.title or 'its session'}",
+                    timeout=4)
+
+    def _driven_by_id(self, session_id: str) -> DrivenSession | None:
+        """The pane here for a session, paused or not, unless it ended."""
+        return next((d for d in self.driven.values() if session_id and d.session_id == session_id
+                     and d.state not in (FAILED, ENDED)), None)
 
     # Analysis screens -----------------------------------------------------------------------
 
@@ -4319,7 +4450,7 @@ class AgentlensApp(App):
         ]
         hidden = () if self.config.findings_and_advice else ("Report", "Advise", "Profile", "Rules")
         hidden += () if self.config.coordinator else ("New goal",)
-        hidden += () if self.config.decision_cards else ("Decisions",)
+        hidden += () if self.config.decision_cards or self.config.assume_and_flag else ("Decisions",)
         for title, help_text, callback in commands:
             if title not in hidden:
                 yield SystemCommand(title, help_text, callback)

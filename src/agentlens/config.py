@@ -50,6 +50,8 @@ HEADER = """\
 #   When a turn ends, Sonnet reads the reply and answers it for you, or leaves it to you. Experimental.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
+# assume_and_flag: the sessions agentlens runs make the choices that can be undone themselves and list them
+#   as assumptions, for you to review; a goal's lead answers its sessions' such questions. Experimental.
 """
 
 # How far back History goes, as the settings screen offers it: days, and what that is.
@@ -196,7 +198,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 # Not this PC's spaces (its folders), its Claude Code, or its sessions.
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
-            "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards")
+            "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards", "assume_and_flag")
 
 
 @dataclass
@@ -249,6 +251,8 @@ class Config:
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
     decision_cards: bool = False  # experimental: questions to you as cards, which b lists (agentlens.decisions)
+    # Experimental: the sessions agentlens runs decide what can be undone themselves and list it as assumptions.
+    assume_and_flag: bool = False
     spaces: list[Space] = field(default_factory=list)
     # Sessions agentlens runs, restored (paused) on the next launch until you end or detach them.
     driven_sessions: list[dict] = field(default_factory=list)
@@ -366,6 +370,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         coordinator=bool(data.get("coordinator", defaults.coordinator)),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
+        assume_and_flag=bool(data.get("assume_and_flag", defaults.assume_and_flag)),
         spaces=spaces,
         driven_sessions=[
             # Not "autopilot": saved before the setting was for every session, that was the setting's.

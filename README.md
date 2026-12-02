@@ -183,8 +183,9 @@ Everything else is on the settings screen (`,`), saved as you pick:
 - **Keys**: a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
   and Space goes to a session that needs you), and a way into the keys list.
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
-  [coordinator](#coordinator) for a goal that takes several, and
-  [decision cards](#decision-cards) for their questions to you, off until you turn them on.
+  [coordinator](#coordinator) for a goal that takes several,
+  [decision cards](#decision-cards) for their questions to you, and
+  [assume and flag](#assume-and-flag), off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -590,6 +591,8 @@ Approvals                 3           12          15
   "<its subject>"`, since a rebase changes a commit's sha but not its subject. Below the
   measures, the approvals of this week and last are listed, `✗` on the reverted ones, and
   `x` marks the one you're on reverted, or not: what you mark stands over what git says.
+- **Assumptions**, with [assume and flag](#assume-and-flag) on: how many the sessions made,
+  and how many of those you had changed. Their rows show once there are any.
 
 What it can't see:
 
@@ -605,6 +608,65 @@ What it can't see:
 It's kept in `~/.agentlens/attention.jsonl`, one line an event, on this PC only: nothing
 from it leaves your machine. It's always on, so the measures have a baseline to compare
 with. Past 4 MB, it keeps the last three weeks.
+
+### Assume and flag
+
+Every question a session stops to ask holds its work up until you get to it. With assume
+and flag on, the sessions agentlens runs ask you less: they make the choices that can easily
+be undone themselves, keep working, and tell you what they assumed. Turn it on in the
+settings, under Experimental. Each session is told, in its system prompt:
+
+- to make choices that can easily be undone or changed later itself, taking the option it
+  would recommend or the sensible default for what you asked, and to note each as an
+  assumption
+- to stop and ask only when going on would do something that can't easily be undone
+  (deleting what can't be got back, pushing, merging, releasing, deploying, anything others
+  see), or when it can't go on without your answer
+- to end each report with what it assumed since its last, in a fixed shape:
+
+```
+Assumptions:
+- Kept the cache in memory rather than on disk
+- Named the setting cache_minutes, not cache_ttl
+```
+
+or `Assumptions: none`. When a turn ends, agentlens reads that list, and `b` lists each
+assumption as a card for you to review, among the [decisions](#decision-cards) by when it was
+made. That works with decision cards off too: then `b` lists only the assumptions.
+
+```
+Assumption  Config loader split  config-split · agentlens  14:32
+    Kept the cache in memory rather than on disk
+    What happened: It went on with this, rather than ask you.
+    1  Fine  it stays as it is, and leaves the list
+    2  Change this  Claude undoes it and asks you what you want instead; i types what you want instead
+```
+
+`1` says it's fine and takes it off the list. `2` has it changed: the session that made it
+gets your message, "You assumed: … Change that: undo it, and ask me what I want instead.".
+To say what you want instead, type it with `i`, and that's what the message says. A session
+that's paused starts again for it, and one you've closed is continued here from History.
+Enter opens the session. While some are waiting, the line at the top of the wall counts them
+(`3 assumptions to review`, beside `2 to decide`), and clicking it opens the list.
+[Measures](#measures) (`M`) counts them, next to last week: how many were made, and how many
+you had changed.
+
+A goal's lead is told its own version. On balanced and autonomous, when one of its sessions
+asks something whose answer can easily be undone, the lead answers it itself, with the option
+the session recommends or a sensible default for the goal, and lists that answer as an
+assumption too, by the task it answered (`◆ Split the parser · coordinator, answering task 2
+(Parser)` on its card). It
+still brings you what can't easily be undone, what goes against what you decided, and what
+it can't decide without you. On off, it brings you every reply that needs an answer, as
+without assume and flag. Changing one of its answers goes to the lead, which passes it on to
+the session in your words. Its own choices for the goal, like how it split it, are listed
+the same way.
+
+The sessions are told from the next time their Claude Code starts: a new session, or one
+that was paused. It's off unless you turn it on, and off, sessions are told nothing and
+nothing is read. Sessions in a terminal or an editor aren't told anything either. The
+assumptions and what you said of each are kept in `~/.agentlens/assumptions.json`, the newest
+500.
 
 ## What leaves your machine
 
@@ -629,6 +691,9 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   you turn it on.
 - **The coordinator**'s lead and its sessions are sessions like the others. What agentlens
   passes between them is the sessions' own replies. Off unless you turn it on.
+- **Assume and flag** sends nothing of its own: its instruction goes with each session's
+  system prompt, which the session sends anyway, and the assumptions are read from replies
+  on your machine. Off unless you turn it on.
 
 ## Command line
 

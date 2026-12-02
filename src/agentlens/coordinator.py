@@ -9,7 +9,9 @@ The lead does no work itself: it has Read, Grep and Glob, and agentlens's own to
 board (below). The limits are in code, not in its instructions: how many sessions run at once
 and per goal, how much of your five-hour window is used before it stops starting them, and how
 many times in a row it may answer one session. How much it decides itself follows your
-autopilot level.
+autopilot level, and with assume and flag on (agentlens.assumptions), on balanced and autonomous
+it answers its sessions' questions that can be undone itself and lists those answers for you
+to review: LEAD_ASSUMES and answer_yourself.
 
 Its messages to the sessions are ordinary messages, with a note saying it sent them, as
 autopilot's are. The goals are kept in ~/.agentlens/goals.json.
@@ -26,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import autopilot, decisions
+from agentlens import assumptions, autopilot, decisions
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
 
@@ -285,6 +287,54 @@ that would be; urgent, only when waiting on the answer holds up sessions that ar
 time-sensitive."""
 
 
+# Assume and flag (agentlens.assumptions), for a goal's lead while that setting is on, instead of what every other
+# session agentlens runs is told (assumptions.INSTRUCTION). On balanced and autonomous, the lead answers its sessions'
+# questions that can be undone itself, and lists each such answer as an assumption, which the app reads at the end
+# of its reply and keeps for the goal, by task; changing one comes back to the lead to pass on. On off it brings
+# them to the user, as without the setting. What it decides itself and what's the user's is set here.
+LEAD_ASSUMES = f"""Assume and flag is on: the user wants to be stopped only for what needs them. Your sessions \
+are told to make the choices that can easily be undone themselves, and list them for the user, so fewer of \
+their replies ask you anything. For what they still ask:
+
+- On balanced and autonomous, when a session asks something whose answer can easily be undone or changed later, \
+answer it yourself with message_task: the option it recommends, or the sensible default that fits the goal and \
+what the user decided. Keep each such answer as an assumption (below), and don't bring it to the user. Bring \
+them with ask_you only what can't easily be undone, what goes against what they decided, and what you can't \
+decide without them. On balanced, show them the plan before starting tasks, as before.
+- On off, as without this: bring the user every reply that needs an answer.
+- Your own choices for the goal that can easily be undone (how you split it, the order of the tasks) are \
+assumptions too: make them and carry on.
+
+End each reply that ends your turn with the assumptions you made since your last such reply, in exactly this \
+shape, one line each, saying what you chose and what you passed over. Start the line of an answer you gave a \
+session with its task:
+
+{assumptions.HEADING}:
+- Task <number>: <what you told it, and the alternative you passed over>
+- <a choice of your own, and the alternative you passed over>
+
+If you made none, end with "{assumptions.HEADING}: {assumptions.NONE}". Don't list your sessions' own: the user \
+sees those. agentlens lists yours for the user to review. If they want one changed, their message says so: pass \
+it on to the session in their words."""
+
+
+def lead_instructions(assume: bool) -> list[str]:
+    """What a goal's lead is told on top of INSTRUCTIONS, for the settings that are on."""
+    return [LEAD_ASSUMES] if assume else []
+
+
+def answer_yourself(assume: bool, level: str, task: Task) -> str:
+    """With a session's reply, what the lead is told of answering it: with assume and flag on, on balanced and
+    autonomous, what can be undone is its own to answer, and to list. Nothing on off, or with the setting off: as
+    without it. Said with each reply, as the level is, so it holds when either changes after the lead started."""
+    if not assume or level == "off":
+        return ""
+    return (f"Assume and flag is on: if it asks something whose answer can easily be undone, answer it yourself with "
+            f"message_task rather than asking the user, and end your reply with that answer under "
+            f"\"{assumptions.HEADING}:\", as \"- Task {task.id}: <what you told it, and the alternative you passed "
+            "over>\".")
+
+
 class Coordinator:
     """The goals and their boards, and the lead's tools. The app gives it what it needs from the
     panes: `open_task` starts a task's session, on a model or Claude Code's default (None), and gives
@@ -303,14 +353,17 @@ class Coordinator:
                  close: Callable[[str, str], bool | None] = lambda key, why: None,
                  at_work: Callable[[str], bool] | None = None,
                  call_you: Callable[[str, str], None] = lambda key, why: None, file: Path | None = None,
-                 models: Callable[[], list[str]] = lambda: [], cards: Callable[[], bool] = lambda: False) -> None:
+                 models: Callable[[], list[str]] = lambda: [], cards: Callable[[], bool] = lambda: False,
+                 assume: Callable[[], bool] = lambda: False) -> None:
         """`at_work`: whether an open session is running Claude Code, not paused (as alive, if not given).
         `call_you`: has the session at `key` call you, saying why, if it waits quietly or is paused: one
         mid-turn is left as it is, as that turn's end says what it says. `cards`: whether decision cards are
-        on, so a lead's ask_you takes a card's fields (from when its Claude Code next starts)."""
+        on, so a lead's ask_you takes a card's fields (from when its Claude Code next starts). `assume`: whether
+        your assume and flag setting is on (LEAD_ASSUMES)."""
         self.open_task, self.send, self.alive, self.yours_since = open_task, send, alive, yours_since
         self.level, self.usage, self.close, self.file = level, usage, close, file
         self.at_work, self.call_you, self.models, self.cards = at_work or alive, call_you, models, cards
+        self.assume = assume
         self.goals = load(file)
         self.keys: dict[str, tuple[str, int | None]] = {}  # pane key -> (goal, task); no task: the lead
         self.lead_keys: dict[str, str] = {}  # goal -> its lead's pane key
@@ -555,8 +608,10 @@ class Coordinator:
                      "again on its conversation")
         else:
             ended = f"ended a turn, with an error: {failed}" if failed else "ended a turn"
-        text = (f"{task.title} (task {task.id}) {ended}. The user's autopilot level: {self.level()}.\n\n"
-                f"Its reply{', the end of it' if len(reply) > REPLY_CHARS else ''}:\n---\n"
+        level = self.level()
+        answer = answer_yourself(self.assume(), level, task)
+        text = (f"{task.title} (task {task.id}) {ended}. The user's autopilot level: {level}."
+                f"{' ' + answer if answer else ''}\n\nIts reply{', the end of it' if len(reply) > REPLY_CHARS else ''}:\n---\n"
                 f"{reply[-REPLY_CHARS:] or '(no text)'}\n---")
         if not self.send(lead, text, BOARD_NOTE, BOARD):
             return None  # its lead is gone: this one's yours
