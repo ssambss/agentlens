@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+from conftest import plain
 from test_autopilot import by_autopilot, fake_check
 from test_driver import app_with_session, done, make, settle, started, text, until
 
@@ -16,7 +17,7 @@ from agentlens.attention import (ANSWERED, APPROVED, COMMIT, CORRECTED, DELIVERE
                                  SAID)
 from agentlens.autopilot import Decision
 from agentlens.driver import APPROVAL, WAITING, WORKING
-from agentlens.tui_attention import AttentionScreen, duration, table
+from agentlens.tui_attention import AttentionScreen, delivering, duration, table
 
 T0 = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)  # a Wednesday
 DAY = (T0 - timedelta(hours=1), T0 + timedelta(hours=23))
@@ -61,7 +62,7 @@ def test_lines_of_a_kind_it_no_longer_writes_are_skipped_and_the_rest_still_coun
     m = attention.measure(events, *DAY)
     assert (m.rings, m.piloted) == (1, 1)
     assert not hasattr(m, "assumed") and not hasattr(attention, "assumed")
-    shown = table(events, T0 + timedelta(hours=1)).plain  # M's table, with those lines in the log
+    shown = plain(table(events, T0 + timedelta(hours=1)))  # M's table, with those lines in the log
     assert "Assumptions" not in shown and "Interruptions" in shown
 
 
@@ -294,7 +295,8 @@ def test_a_failed_push_and_a_turn_claude_started_itself_are_no_go_ahead(isolated
 # The screens ------------------------------------------------------------------------------------------
 
 def head(screen):
-    return screen.query_one("#attention-head").content.plain
+    """The measures screen above its list of approvals, as it reads."""
+    return plain(screen.query_one("#attention-head").content)
 
 
 def row(table, label):
@@ -352,7 +354,7 @@ def test_m_lists_the_approvals_and_x_marks_one_reverted(projects, tmp_path, isol
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
             listing = app.screen.query_one("#attention-approvals")
             shown = listing.get_option_at_index(0).prompt.plain
-            assert "plan approved" in shown and "Split the parser" in shown and "1 commit" in shown
+            assert "You approved a plan" in shown and "Split the parser" in shown and "1 commit" in shown
             assert not shown.startswith("✗") and row(head(app.screen), "Approvals")[:2] == ["1", "1"]
             assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
             await pilot.press("x")
@@ -365,6 +367,59 @@ def test_m_lists_the_approvals_and_x_marks_one_reverted(projects, tmp_path, isol
             assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
 
     asyncio.run(go())
+
+
+def test_each_measure_says_what_it_counts_beside_it():
+    shown = plain(table([], T0))
+    assert "What it counts" in shown.splitlines()[0]
+    labels = ["Open", "Interruptions", "  an hour", "Response time, median", "  slowest", "  answered",
+              "Autopilot answered", "  you stopped its turn", "  you wrote while it ran", "  you marked it wrong",
+              "Approvals", "  reverted"]
+    for label in labels:
+        assert len(row(shown, label)) > 3, label  # three periods' values, then words saying what it counts
+    said = lambda label: " ".join(row(shown, label)[3:])  # noqa: E731
+    assert "a batch is one" in said("Interruptions") and "not while your PC slept" in said("Open")
+    assert "went on without you" in said("  answered")
+
+
+def test_m_says_what_its_list_is_and_whose_each_approval_was(projects, tmp_path, isolated_home):
+    """The list is the approvals, not autopilot's answers; each says who gave it, in which session, and what it let
+    through: the option picked, or of a delivering command only its pushes and merges."""
+    now = datetime.now(timezone.utc)
+    attention.record(APPROVED, "d-a", at=now - timedelta(minutes=9), id="d1", how="decision", by="you",
+                     what="Keep it", title="Permission prompts", where="agentlens", cwd=str(tmp_path))
+    attention.record(APPROVED, "d-b", at=now - timedelta(minutes=5), id="g1", how="deliver", by="coordinator",
+                     what="git rebase attention-load 2>&1 | tail -1 && cd ../attention-load && "
+                          "git merge --ff-only card-layout 2>&1 | tail -1 && git log --oneline -1",
+                     title="Clearer decision cards", where="card-layout · agentlens", cwd=str(tmp_path))
+    app, _, _ = app_with_session(projects, tmp_path)
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.press("M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
+            about = " ".join(head(app.screen).split())
+            assert "Approvals this week and last" in about and "from you, autopilot or the coordinator" in about
+            assert "Autopilot's other answers are in D" in about
+            assert "x marks the one you're on reverted, or not" in about
+            listing = app.screen.query_one("#attention-approvals")
+            assert "Approvals" in str(listing.border_title)
+            go_ahead, picked = (listing.get_option_at_index(i).prompt.plain for i in (0, 1))
+            assert "The coordinator gave the go-ahead to deliver  in Clearer decision cards" in go_ahead
+            assert "ran: git merge --ff-only card-layout" in go_ahead and "rebase" not in go_ahead
+            assert "You picked an option on a decision card  in Permission prompts" in picked
+            assert "picked: Keep it" in picked
+
+    asyncio.run(go())
+
+
+def test_of_a_delivering_command_only_its_pushes_and_merges_show():
+    assert delivering("git merge --ff-only quiet && git push origin main 2>&1 | tail -3 && git log -1") == \
+        "git merge --ff-only quiet; git push origin main"
+    assert delivering("cd ../x; git -C ../y push > /dev/null") == "git -C ../y push"
+    assert delivering("gh pr create --fill") == "gh pr create --fill"
+    assert delivering("git status && git log --oneline -1 && git rebas") == \
+        "git status && git log --oneline -1 && git rebas"  # cut short when recorded: the whole of it
 
 
 def test_a_ring_for_a_session_agentlens_runs_is_an_interruption(projects, tmp_path, isolated_home):

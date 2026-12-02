@@ -621,22 +621,23 @@ batching costs you in waiting shows there too.
 
 `M` shows how much the sessions agentlens runs call on you, for today and this week, next to
 last week, so you can tell whether a change to how you work (autopilot, a goal, a new way of
-being called) left you less to do or only moved it:
+being called) left you less to do or only moved it. Each measure says beside it what it
+counts:
 
 ```
-                          Today       This week   Last week
-Open                      3.2 h       14.5 h      21.0 h
-Interruptions             11          52          71
-  an hour                 3.4         3.6         3.4
-Response time, median     1m 40s      2m 05s      3m 10s
-  slowest                 22m 10s     1h 04m      1h 30m
-  answered                10 of 11    49 of 52    68 of 71
-Autopilot answered        9           40          35
-  you stopped its turn    0           2           1
-  you wrote while it ran  1           3           2
-  you marked it wrong     0           1           1
-Approvals                 3           12          15
-  reverted                0           1           0
+                          Today       This week   Last week   What it counts
+Open                      3.2 h       14.5 h      21.0 h      time agentlens was open; not while your PC slept
+Interruptions             11          52          71          times agentlens called you (bell, toast); a batch is one
+  an hour                 3.4         3.6         3.4         those calls per hour open
+Response time, median     1m 40s      2m 05s      3m 10s      from a session needing you to your first answer
+  slowest                 22m 10s     1h 04m      1h 30m      the longest of those waits
+  answered                10 of 11    49 of 52    68 of 71    you answered; the rest still wait or went on without you
+Autopilot answered        9           40          35          turns it answered for you (see D); corrections below
+  you stopped its turn    0           2           1           you stopped the turn its answer started
+  you wrote while it ran  1           3           2           you wrote to the session while that turn ran
+  you marked it wrong     0           1           1           you marked its answer wrong in D, with x
+Approvals                 3           12          15          plans approved, options picked, go-aheads: listed below
+  reverted                0           1           0           of those, ones a later commit reverted, or you marked
 ```
 
 - **Interruptions** are the times agentlens called you: a bell and a toast when a session
@@ -653,15 +654,33 @@ Approvals                 3           12          15
   each on its own: you stopped the turn its answer started, you wrote to the session while
   that turn ran, or you marked the answer wrong in `D` (`x`). Each counts on the day it
   answered.
-- **Approvals** are the plans you approve, the decisions you pick, and go-aheads to
-  deliver: a message after which Claude pushed or merged in that turn (yours, or one
-  autopilot or a goal's lead sent). An approval's commits are those the session made after
-  it, until your next message to that session or its next approval, as `git commit`
-  reported them, and for a go-ahead, what the push or merge took. Opening `M` looks in those
-  repos for a later commit that reverts one: `This reverts commit <sha>`, or `Revert
-  "<its subject>"`, since a rebase changes a commit's sha but not its subject. Below the
-  measures, the approvals of this week and last are listed, `✗` on the reverted ones, and
-  `x` marks the one you're on reverted, or not: what you mark stands over what git says.
+- **Approvals** are the times a session went on with a yes: a plan you approve, an option you
+  pick on a decision card, and a go-ahead to deliver: a message after which Claude pushed or
+  merged in that turn (yours, or one autopilot or a goal's lead sent). An approval's commits
+  are those the session made after it, until your next message to that session or its next
+  approval, as `git commit` reported them, and for a go-ahead, what the push or merge took.
+  Opening `M` looks in those repos for a later commit that reverts one: `This reverts commit
+  <sha>`, or `Revert "<its subject>"`, since a rebase changes a commit's sha but not its
+  subject.
+
+Below the measures, in the box titled "Approvals, newest first", are the approvals of this
+week and last. It isn't what autopilot answered (that's `D`), though a go-ahead autopilot gave
+is here as its own. Each says who gave it (you, autopilot or the coordinator) and in which
+session; under it, the option picked, or of the command that delivered only its pushes and
+merges; then the commits that followed, and `✗` on one a later commit reverted:
+
+```
+  14:05  You approved a plan  in Split the parser  parser · demo
+         2 commits followed
+  11:40  The coordinator gave the go-ahead to deliver  in Clearer cards  cards · demo
+         ran: git merge --ff-only cards
+✗ 10:47  You picked an option on a decision card  in Cache rework  demo
+         picked: Keep it
+         1 commit followed · reverted by 1a2b3c4
+```
+
+`x` marks the one you're on reverted, or not, for a change undone some other way: what you
+mark stands over what git says, and counts in "reverted" above.
 
 What it can't see:
 
