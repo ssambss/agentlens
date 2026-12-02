@@ -22,7 +22,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from rich.console import Group, RenderableType
+from rich.padding import Padding
 from rich.style import Style
+from rich.table import Table
 from rich.text import Text
 from textual import events, on, work
 from textual.color import Color, ColorParseError
@@ -1439,48 +1441,109 @@ def shortened(text: str, most: int) -> str:
     return text if len(text) <= most else text[:most - 1].rstrip() + "…"
 
 
+ASKED_CHARS = 240
+
+
+def first_asked(driven: DrivenSession) -> str:
+    """What you asked a session first, as a card says what it's working on when its writer didn't: a slash command
+    isn't that."""
+    said = next((e.detail or e.text for e in driven.events
+                 if e.kind == "you" and not (e.detail or e.text).lstrip().startswith("/")), "")
+    return shortened(" ".join(said.split()), ASKED_CHARS)
+
+
 # Who wrote a card, after the session's name on it: nothing for Claude's own, which the session wrote.
 CARD_BY = {decisions_mod.AUTOPILOT: "card by autopilot", decisions_mod.COORDINATOR: "the coordinator asks"}
 
 
-def card_text(card: decisions_mod.Card, place: str, palette: Palette, today) -> Text:
-    """A card as the decisions screen lists it: whose it is and since when, the question, then each of its
-    other lines that it has."""
-    text = Text()
+CARD_INDENT = 2  # a card's parts, under its first line
+OPTION_LABEL_WIDTH = 28  # an option's name wraps past this, so what it leads to keeps its room
+
+
+def _card_fields(rows: list[tuple[str, RenderableType]], width: int, palette: Palette) -> RenderableType:
+    """A card's parts as a label and its text, a row each: the text wraps under itself, never back under the label."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(width=width, no_wrap=True)
+    grid.add_column(ratio=1)
+    for label, value in rows:
+        grid.add_row(Text(label, style="dim" if label != "Urgent" else f"bold {palette.error}"), value)
+    return Padding(grid, (0, 0, 0, CARD_INDENT))
+
+
+def card_text(card: decisions_mod.Card, place: str, palette: Palette, today) -> RenderableType:
+    """A card as the decisions screen lists it, laid out to answer at a glance: first which session it's from, where
+    and since when, and what that session is working on; then what happened, the question, the options and what each
+    leads to, the recommendation, and whether it can be undone. Each part wraps under its own start."""
     local = card.at.astimezone() if card.at else None
-    text.append(decisions_mod.KINDS.get(card.kind, card.kind.capitalize()), style=f"bold {palette.you}")
-    text.append(f"  {card.title or '(untitled)'}", style="bold")
+    who = Text()
+    who.append(decisions_mod.KINDS.get(card.kind, card.kind.capitalize()), style=f"bold {palette.you}")
+    who.append("  ")
+    who.append(card.title or "(untitled)", style="bold")
     if place:
-        text.append(f"  {place}", style="dim")
-    if local is not None:
-        text.append(f"  {local:%H:%M}" if local.date() == today else f"  {local:%b %d %H:%M}", style="dim")
+        who.append(f"  {place}", style="dim")
+    when = Text(style="dim")
     if card.by in CARD_BY:
-        text.append(f"  · {CARD_BY[card.by]}", style="dim")
+        when.append(f"{CARD_BY[card.by]}  ")
+    if local is not None:
+        when.append(f"{local:%H:%M}" if local.date() == today else f"{local:%b %d %H:%M}")
+    head = Table.grid(expand=True, padding=(0, 2))
+    head.add_column(ratio=1)
+    head.add_column(justify="right", no_wrap=True)
+    head.add_row(who, when)
+
+    above: list[tuple[str, RenderableType]] = []
     if card.urgent:
-        text.append("  urgent" + (f": {card.urgent_why}" if card.urgent_why else ""), style=f"bold {palette.error}")
-    for line in card.question.splitlines() or [""]:  # a goal's summary keeps its own lines
-        text.append(f"\n    {line}", style="bold")
-    for label, value in (("Goal", card.goal), ("What happened", card.happened)):
-        if value:
-            text.append(f"\n    {label}: ", style="dim")
-            text.append(value)
-    for label, items in card.sections:
-        text.append(f"\n    {label}:", style="dim")
+        above.append(("Urgent", Text(card.urgent_why or "waiting on it holds up other work", style=palette.error)))
+    if card.goal:
+        above.append(("Working on", Text(card.goal)))
+    elif card.asked:
+        above.append(("You asked", Text(card.asked)))
+    if card.happened:
+        above.append(("What happened", Text(card.happened)))
+    lists: list[tuple[str, RenderableType]] = []
+    for label, items in card.sections:  # a goal's summary: its lists, an item a line
+        listed = Table.grid(padding=(0, 1))
+        listed.add_column(no_wrap=True, style="dim")
+        listed.add_column(ratio=1)
         for item in items:
-            first, *rest = item.splitlines() or [""]
-            text.append(f"\n      - {first}" + "".join(f"\n        {more}" for more in rest))
-    for n, option in enumerate(card.options, start=1):
-        text.append(f"\n    {n}  ", style=f"bold {palette.you}")
-        text.append(option.label, style="bold")
-        if option.leads_to:
-            text.append(f"  {option.leads_to}", style="dim")
-        if n == card.recommended:
-            text.append("  recommended", style=palette.notice)
-    for label, value in (("Recommendation", card.why), ("Can be undone", card.undo)):
-        if value:
-            text.append(f"\n    {label}: ", style="dim")
-            text.append(value)
-    return text
+            listed.add_row("-", item)
+        lists.append((label, listed))
+    below = [(label, Text(value)) for label, value in (("Recommended", card.why), ("Can be undone", card.undo))
+             if value]
+    width = max((len(label) for label, _ in above + lists + below), default=0)
+
+    # Three groups, a blank line apart: the session and what led here; the decision and its options; the advice.
+    parts: list[RenderableType] = [head]
+    if above:
+        parts += [_card_fields(above, width, palette), Text()]
+    parts.append(Padding(Text(card.question, style="bold"), (0, 0, 0, CARD_INDENT)))  # a summary keeps its lines
+    if lists:
+        parts += [_card_fields(lists, width, palette), *([Text()] if card.options else [])]
+    if card.options:
+        options = Table.grid(padding=(0, 2))
+        options.add_column(no_wrap=True, style=f"bold {palette.you}")
+        options.add_column(max_width=OPTION_LABEL_WIDTH)
+        options.add_column(ratio=1)
+        for n, option in enumerate(card.options, start=1):
+            name = Text(option.label, style="bold")
+            if n == card.recommended:
+                name.append("\nrecommended", style=f"not bold {palette.notice}")
+            options.add_row(str(n), name, option.leads_to)
+        parts.append(Padding(options, (0, 0, 0, CARD_INDENT)))
+    if below:
+        parts += [Text(), _card_fields(below, width, palette)]
+    return Group(*parts)
+
+
+def cards_counted(cards: list[decisions_mod.Card]) -> str:
+    """How many cards of each kind, in the words the line at the top of the wall counts them in."""
+    assumed = sum(1 for card in cards if card.kind == assumptions_mod.KIND)
+    ended = sum(1 for card in cards if card.kind == goal_wall_mod.KIND)
+    decide = len(cards) - assumed - ended
+    parts = [f"{decide} to decide"] if decide else []
+    parts += [f"{counted(ended, 'goal')} done"] if ended else []
+    parts += [f"{counted(assumed, 'assumption')} to review"] if assumed else []
+    return ", ".join(parts)
 
 
 class DecisionsScreen(PacedScreen):
@@ -1539,7 +1602,7 @@ class DecisionsScreen(PacedScreen):
             head.append(f"  ·  {batched}", style=app.palette.notice)
         head.append("\n")
         if self.shown:
-            head.append(f"{counted(len(self.shown), 'card')}, oldest first. ")
+            head.append(f"{cards_counted(self.shown)}, oldest first. ")
             head.append(f"A number picks that option on the card you're on and sends it as your answer, "
                         f"{keys_mod.name('decision-type')} types your own, Enter opens the session.", style="dim")
         else:
@@ -4280,7 +4343,8 @@ class AgentlensApp(App):
         named = (goal.title or "a goal") if goal is not None else ""
         if named:
             title = f"◆ {named}" if found[1] is None else f"◆ {named} · {title}"
-        return replace(card, key=key, title=title, at=card.at or at, goal=card.goal or named)
+        return replace(card, key=key, title=title, at=card.at or at, goal=card.goal or named,
+                       asked=first_asked(driven))
 
     def open_cards(self) -> list[decisions_mod.Card]:
         """Every open card, oldest first: the sessions' decisions, with decision cards on, and what card_sources
@@ -4428,14 +4492,14 @@ class AgentlensApp(App):
             title = f"◆ {self.goal_name(a.goal)} · {assumptions_mod.made_by(a)}"
         else:
             title = pane_title(listed, self.space_of.get(key, "")) if listed is not None else a.title
-        happened = (f"The coordinator answered task {a.task} with this, rather than ask you." if a.by_lead else
-                    "The coordinator went on with this for the goal, rather than ask you." if a.goal and not a.task
-                    else "It went on with this, rather than ask you.")
+        # The word it's listed under says it went on with this rather than ask you: only a lead's answer to one of its
+        # sessions says more, which task it answered.
+        happened = f"The coordinator answered task {a.task} with this, rather than ask you." if a.by_lead else ""
         options = [decisions_mod.Option(assumptions_mod.FINE_LABEL, "it stays as it is, and leaves the list"),
                    decisions_mod.Option(assumptions_mod.CHANGE_LABEL, "Claude undoes it and asks you what you want "
                                         f"instead; {keys_mod.name('decision-type')} types what you want instead")]
         return decisions_mod.Card(a.text, happened=happened, options=options, kind=assumptions_mod.KIND, key=key,
-                                  title=title or "(untitled)", at=a.at,
+                                  title=title or "(untitled)", at=a.at, asked=first_asked(driven) if driven else "",
                                   answer=lambda number, said: self._reviewed(a.id, number, said))
 
     def _reviewed(self, assumption_id: str, number: int, said: str) -> None:

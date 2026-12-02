@@ -286,11 +286,16 @@ show the user the plan with ask_you.
 # card fields (decisions.FIELDS), which its ask_you takes then.
 CARD_INSTRUCTIONS = """With ask_you, also give the card's fields. The user answers from a list of decisions from \
 all their sessions, often without this conversation in front of them, so the question and its card are all they \
-read: goal, what the goal is for; happened, what led to the question; options, the choices, each with a short \
-label (if they pick it, their answer says it) and what picking it leads to, or none if they'd answer in their own \
-words; recommended and why, the one you recommend; undo, whether the choice can be undone later, and how hard \
-that would be; urgent, only when waiting on the answer holds up sessions that are working, or it's \
-time-sensitive."""
+read: question, the decision itself in a line, with what led to it in the fields, not in the question; goal, \
+what the goal is for, in a line; happened, what led to the question, in a line or two; options, the choices, \
+each with a short label (if they pick it, their answer says it) and what picking it leads to in a sentence, or \
+none if they'd answer in their own words; recommended and why, the one you recommend; undo, whether the choice \
+can be undone later, and how hard that would be; urgent, only when waiting on the answer holds up sessions that \
+are working, or it's time-sensitive. Name what you mean (the task, the file, the branch) rather than point back \
+at this conversation. Anything longer, such as an explanation they asked for, goes in your reply before ask_you, \
+which they read in your pane."""
+# ask_you's question, with the card's fields beside it.
+ASK_CARD_QUESTION = "The decision itself, in a line: what led to it goes in the card's other fields"
 
 
 # Assume and flag (agentlens.assumptions), for a goal's lead while that setting is on, instead of what every other
@@ -1064,7 +1069,9 @@ class Coordinator:
             bound("ask_you", "Bring a question to the user, with everything they need to answer it. Your turn ends "
                   "with it.",
                   {"type": "object", "required": ["question"],
-                   "properties": {"question": {"type": "string"}, **(decisions.FIELDS if cards else {})}},
+                   "properties": {"question": {"type": "string",
+                                               **({"description": ASK_CARD_QUESTION} if cards else {})},
+                                  **(decisions.FIELDS if cards else {})}},
                   lambda g, a: self.ask_you(g, a.get("question", ""), a if cards else None)),
             bound("goal_done", "Say the goal is done, with the summary in its parts: what was done, what was "
                   "delivered where, the assumptions made, and what's left for the user to check." if goals else

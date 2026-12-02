@@ -240,8 +240,10 @@ def test_a_sessions_assumptions_are_reviewed_on_the_decisions_screen(projects, t
             assert isinstance(app.screen, DecisionsScreen)
             listed = cards(app)
             assert listed.startswith(f"Assumption  {d.title}") and listed.index(IN_MEMORY) < listed.index(NAMED)
-            assert "What happened: It went on with this, rather than ask you." in listed
-            assert "1  Fine  it stays as it is" in listed and "2  Change this  Claude undoes it" in listed
+            first = [line.rstrip() for line in listed.split(IN_MEMORY)[0].splitlines()]
+            assert first[1:] == ["  You asked  add a cache", "", ""]  # what the session is working on, then it
+            assert "What happened" not in listed  # "Assumption" says it went on with it rather than ask you
+            assert "1  Fine         it stays as it is" in listed and "2  Change this  Claude undoes it" in listed
 
             await pilot.press("down", "1")  # the second is fine
             await pilot.pause(0.2)
@@ -298,6 +300,9 @@ def test_assumptions_and_decisions_share_the_list_and_are_counted_apart(projects
             listed = cards(app)
             assert "Decision  " in listed and "Which cache should the parser use?" in listed
             assert listed.count("Assumption  ") == 2
+            # The screen counts them apart too, in the words the wall uses.
+            assert "1 to decide, 2 assumptions to review, oldest first." in plain(
+                app.screen.query_one("#decisions-head").render())
             assert fakes[0].options.system_prompt["append"] == f"{assumptions.INSTRUCTION}\n\n{decisions.INSTRUCTION}"
             await d.close()
 

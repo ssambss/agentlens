@@ -2,11 +2,15 @@
 screen. No real CLI: a fake Claude Code, and autopilot's check faked."""
 
 import asyncio
+import io
 import json
+import re
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from conftest import plain
+from rich.console import Console
 from test_autopilot import fake_check, result
 from test_coordinator import Panes, Prefixes, said
 from test_driver import app_with_session, done, make, settle, started, text, until
@@ -16,12 +20,13 @@ from agentlens import attention, autopilot, coordinator, decisions, tui as tui_m
 from agentlens.autopilot import Decision
 from agentlens.decisions import AUTOPILOT, CLAUDE, COORDINATOR, REQUEST, Card, Option
 from agentlens.driver import APPROVAL, PERMISSION, QUESTION, WAITING, WORKING, PendingRequest
-from agentlens.model import AUTOPILOT as BY_AUTOPILOT
+from agentlens.feed import Palette
+from agentlens.model import AUTOPILOT as BY_AUTOPILOT, Event
 
 CARD = """Profiling done: the schema is read again for every file.
 
 **Decision:** Which cache should the parser use?
-**Goal:** Make parsing large files fast enough for the CI run.
+**Working on:** Make parsing large files fast enough for the CI run.
 **What happened:** Profiling shows 70% of the time goes to reading the schema again;
 caching it fixes that.
 **Options:**
@@ -57,11 +62,23 @@ def test_a_recommendation_can_name_its_option_instead_of_numbering_it():
 
 
 def test_fields_written_other_ways_still_read():
+    # "Goal" too: what sessions were told before "Working on", which they keep until their Claude Code starts again.
     reply = ("## Decision: Merge now or wait for review?\nGoal: ship the fix\nOptions:\n- Merge now - it ships tonight\n"
              "- Wait: it ships tomorrow\nRecommendation: Wait")
     card = decisions.parse(reply)
     assert card.question == "Merge now or wait for review?" and card.goal == "ship the fix"
     assert [o.label for o in card.options] == ["Merge now", "Wait"] and card.recommended == 2
+
+
+def test_the_shape_sessions_are_told_is_the_one_read():
+    shape = decisions.INSTRUCTION.split("\n\n")[1]  # the card, as the instruction gives it
+    card = decisions.parse(shape)
+    assert card.question == "the question, in one line"
+    assert card.goal.startswith("what this session is working on") and card.happened.startswith("what you did")
+    assert [o.label for o in card.options] == ["A short name for the first option",
+                                               "A short name for the second option"]
+    assert card.options[0].leads_to == "what picking it leads to, in a sentence"
+    assert card.why and card.undo and card.urgent and card.urgent_why == "and why"
 
 
 def test_what_follows_the_card_under_another_name_is_not_part_of_it():
@@ -208,14 +225,19 @@ def test_a_leads_ask_you_takes_a_cards_fields_while_cards_are_on(tmp_path, monke
     def asks_with():
         return set(next(t for t in made[-1] if t.name == "ask_you").input_schema["properties"])
 
+    def question():
+        return next(t for t in made[-1] if t.name == "ask_you").input_schema["properties"]["question"]
+
     panes = Panes()
     c, goal = panes.coordinator(tmp_path)
     options = c.lead_options(goal)
     assert options["system_prompt"]["append"] == coordinator.INSTRUCTIONS and asks_with() == {"question"}  # as before
+    assert question() == {"type": "string"}  # all they read
     cards = [True]
     c.cards = lambda: cards[0]
     options = c.lead_options(goal)
     assert asks_with() == {"question", *decisions.FIELDS}
+    assert question()["description"] == coordinator.ASK_CARD_QUESTION  # the decision in a line: the card has the rest
     assert options["system_prompt"]["append"] == coordinator.INSTRUCTIONS  # what it's told on top comes as it starts
 
     question = "Should the parser keep the old API? " + "It has three callers outside this repository. " * 6
@@ -234,6 +256,50 @@ def test_a_leads_ask_you_takes_a_cards_fields_while_cards_are_on(tmp_path, monke
     cards[0] = False
     c.ask_you(goal, "Merge it?")
     assert goal.card == {}  # off: no card
+
+
+# How a card reads ---------------------------------------------------------------------------------------
+
+def test_a_cards_parts_wrap_under_their_own_start_in_a_narrow_window_too():
+    """Which session it's from first, then each part under its label: a line that wraps goes on under where its text
+    starts, never back at the left edge, and the option recommended says so under its name."""
+    asked = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
+    card = replace(decisions.parse(CARD + "\n**Urgent:** yes, the release waits on it"), title="Parser speed-up",
+                   at=asked)
+    console = Console(width=64, record=True, file=io.StringIO())
+    console.print(tui_mod.card_text(card, "parser-cache · agentlens", Palette(), asked.astimezone().date()))
+    assert [line.rstrip() for line in console.export_text().splitlines()] == [
+        f"Decision  Parser speed-up  parser-cache · agentlens        {asked.astimezone():%H:%M}",
+        "  Urgent         the release waits on it",
+        "  Working on     Make parsing large files fast enough for the CI",
+        "                 run.",
+        "  What happened  Profiling shows 70% of the time goes to reading",
+        "                 the schema again; caching it fixes that.",
+        "",
+        "  Which cache should the parser use?",
+        "  1  Redis        shared between workers; needs a Redis server",
+        "                  in CI",
+        "  2  In-memory    no setup; each worker warms its own cache",
+        "     recommended",
+        "",
+        "  Recommended    2, because CI runs one worker.",
+        "  Can be undone  Yes, easily: the cache sits behind one",
+        "                 function."]
+
+
+def test_a_card_without_what_its_session_works_on_says_what_you_asked_it():
+    card = Card("Allow Bash: make?", asked="Build the release notes for 2.4",
+                options=list(decisions.PERMISSION_OPTIONS))
+    text = plain(tui_mod.card_text(card, "", Palette(), datetime.now().date()))
+    assert "  You asked  Build the release notes for 2.4" in text
+    assert "You asked" not in plain(tui_mod.card_text(replace(card, goal="Release 2.4"), "", Palette(),
+                                                      datetime.now().date()))  # its own words come first
+
+    class Session:
+        events = [Event(None, "you", "/model opus"), Event(None, "you", "Build the release notes for 2.4"),
+                  Event(None, "you", "yes")]
+
+    assert tui_mod.first_asked(Session()) == "Build the release notes for 2.4"  # not a slash command
 
 
 # In the app --------------------------------------------------------------------------------------------
@@ -270,16 +336,24 @@ def test_a_card_in_a_reply_is_answered_from_the_decisions_screen(projects, tmp_p
             await pilot.press("b")
             await until(pilot, lambda: isinstance(app.screen, tui_mod.DecisionsScreen))
             (card,) = shown(app)
-            lines = card.splitlines()
-            assert lines[0].startswith("Decision  speed up the parser") and "urgent: the release waits on it" in lines[0]
-            assert lines[1:4] == ["    Which cache should the parser use?",
-                                  "    Goal: Make parsing large files fast enough for the CI run.",
-                                  "    What happened: Profiling shows 70% of the time goes to reading the schema "
-                                  "again; caching it fixes that."]
-            assert lines[4].startswith("    1  Redis  shared between workers")
-            assert lines[5].rstrip().endswith("2  In-memory  no setup; each worker warms its own cache  recommended")
-            assert lines[6:8] == ["    Recommendation: 2, because CI runs one worker.",
-                                  "    Can be undone: Yes, easily: the cache sits behind one function."]
+            lines = [line.rstrip() for line in card.splitlines()]
+            # Which session, where and since when; then what it's working on and what happened, the question and
+            # its options, and the advice: each part's text wraps under itself.
+            assert lines[0].startswith("Decision  speed up the parser  repo")
+            assert re.search(r"\s{2}\d\d:\d\d$", lines[0])  # when it asked, at the right
+            assert lines[1:] == [
+                "  Urgent         the release waits on it",
+                "  Working on     Make parsing large files fast enough for the CI run.",
+                "  What happened  Profiling shows 70% of the time goes to reading the schema again; caching it fixes "
+                "that.",
+                "",
+                "  Which cache should the parser use?",
+                "  1  Redis        shared between workers; needs a Redis server in CI",
+                "  2  In-memory    no setup; each worker warms its own cache",
+                "     recommended",
+                "",
+                "  Recommended    2, because CI runs one worker.",
+                "  Can be undone  Yes, easily: the cache sits behind one function."]
 
             await pilot.press("2")  # sent as your answer, as if you'd typed it in its box
             await until(pilot, lambda: fakes[0].sent[-1] == "In-memory")
@@ -342,10 +416,10 @@ def test_your_own_answer_typed_on_the_decisions_screen_goes_to_a_leads_question(
             await pilot.press("b")
             await until(pilot, lambda: isinstance(app.screen, tui_mod.DecisionsScreen) and app.screen.shown)
             (card,) = shown(app)
-            assert "◆ Split the parser" in card.splitlines()[0] and "the coordinator asks" in card.splitlines()[0]
-            assert "urgent: both tasks wait on it" in card.splitlines()[0]
+            lines = [line.rstrip() for line in card.splitlines()]
+            assert "◆ Split the parser" in lines[0] and "the coordinator asks" in lines[0]
+            assert lines[1:3] == ["  Urgent       both tasks wait on it", "  Working on   Split the parser by format"]
             assert " ".join(question.split()) in " ".join(card.split())  # all of it, not the 200 under its title
-            assert "Goal: Split the parser by format" in card
 
             await pilot.press("i")  # your own answer
             box = app.screen.query_one("#decisions-answer")
@@ -415,8 +489,16 @@ def test_questions_permission_prompts_and_plans_are_answered_from_their_cards(pr
             await pilot.press("b")
             await until(pilot, lambda: isinstance(app.screen, tui_mod.DecisionsScreen) and len(app.screen.shown) == 3)
             cards = shown(app)  # oldest first
-            assert cards[0].splitlines()[1:3] == ["    Which colour?", "    What happened: The badge needs a colour."]
-            assert "2  Blue  reads on dark  recommended" in cards[0] and "(Recommended)" not in cards[0]
+            # Claude's question says nothing of what the session is working on: the card says what you asked it.
+            assert [line.rstrip() for line in cards[0].splitlines()[1:]] == [
+                "  You asked      ask me",
+                "  What happened  The badge needs a colour.",
+                "",
+                "  Which colour?",
+                "  1  Red          matches the logo",
+                "  2  Blue         reads on dark",
+                "     recommended"]
+            assert "(Recommended)" not in cards[0]
             assert "Allow Bash: make?" in cards[1] and "Approve Claude's plan?" in cards[2]
 
             await pilot.press("2")  # Blue, as Claude Code takes it: its label as Claude gave it

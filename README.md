@@ -507,15 +507,26 @@ it's about, and only then deciding. With decision cards on, each question a sess
 runs puts to you comes as a card you can answer in half a minute without opening it:
 
 ```
-Decision  Parser speed-up  parser-cache · agentlens  14:32  urgent: the release waits on it
-    Which cache should the parser use?
-    Goal: Make parsing large files fast enough for the CI run.
-    What happened: Profiling shows 70% of the time goes to reading the schema again.
-    1  Redis  shared between workers; needs a Redis server in CI
-    2  In-memory  no setup; each worker warms its own cache  recommended
-    Recommendation: 2, because CI runs one worker.
-    Can be undone: Yes, easily: the cache sits behind one function.
+Decision  Parser speed-up  parser-cache · agentlens                                        14:32
+  Urgent         the release waits on it
+  Working on     Make parsing large files fast enough for the CI run.
+  What happened  Profiling shows 70% of the time goes to reading the schema again.
+
+  Which cache should the parser use?
+  1  Redis        shared between workers; needs a Redis server in CI
+  2  In-memory    no setup; each worker warms its own cache
+     recommended
+
+  Recommended    2, because CI runs one worker.
+  Can be undone  Yes, easily: the cache sits behind one function.
 ```
+
+A card reads from the top: which session it's from, where that session works and when it
+asked; what it's working on and what happened; the question, with each option and what picking
+it leads to; then the recommendation and whether the choice can be undone. Each part's text
+wraps under where it starts, so a long one doesn't run back under the labels. A card whose
+writer doesn't say what the session is working on, like Claude's own question or a permission
+prompt, says what you asked the session first instead (`You asked`).
 
 Turn it on in the settings, under Experimental. Then `b` lists the open cards, oldest first.
 A number picks that option on the card you're on and sends it to the session as your answer,
@@ -528,16 +539,21 @@ the list), and the alert for a session that waits on one names the decision.
 The cards come from:
 
 - **The session's reply.** Each session agentlens runs is told, in its system prompt, to end
-  a reply that leaves you a decision with a card in a plain shape: `**Decision:**`, `**Goal:**`,
-  `**What happened:**`, numbered `**Options:**`, `**Recommendation:**` and `**Can be undone:**`.
-  It reads well in the pane as it is, and agentlens reads the card from it. When Claude asks
-  with its own question tool instead, it's told to put the same in the question and in the
-  options' descriptions.
+  a reply that leaves you a decision with a card in a plain shape: `**Decision:**`,
+  `**Working on:**`, `**What happened:**`, numbered `**Options:**`, `**Recommendation:**` and
+  `**Can be undone:**`. It reads well in the pane as it is, and agentlens reads the card from
+  it. (Sessions told the shape before it said `**Goal:**` for what they're working on; that
+  still reads.) When Claude asks with its own question tool instead, it's told to put the same
+  in the question and in the options' descriptions.
 - **A goal's lead.** When the [coordinator](#coordinator)'s lead asks you something, it
-  fills in the card's parts too. The card has all of the question, where the line under the
-  lead's title has room for only its start.
+  fills in the card's parts too, with the question itself in a line. The card has all of the
+  question, where the line under the lead's title has room for only its start.
 - **[Autopilot](#autopilot).** When it leaves a turn to you and the reply has no card, it
   writes one from the same check it was making anyway: no second call.
+
+Whoever writes a card is told it's read on its own, among cards from all your sessions: to
+keep each part to a line or two and each option to a sentence, and to name what it means (the
+file, the branch, the ticket) rather than point back at a conversation you haven't read.
 - **Questions, plans and permission prompts** waiting on you, from what they already carry:
   Claude's question and options, the one it recommends, and what it said before it asked. A
   permission prompt's options are allow, allow and don't ask again, and deny; a plan's are
@@ -693,11 +709,13 @@ assumption as a card for you to review, among the [decisions](#decision-cards) b
 made. That works with decision cards off too: then `b` lists only the assumptions.
 
 ```
-Assumption  Config loader split  config-split · agentlens  14:32
-    Kept the cache in memory rather than on disk
-    What happened: It went on with this, rather than ask you.
-    1  Fine  it stays as it is, and leaves the list
-    2  Change this  Claude undoes it and asks you what you want instead; i types what you want instead
+Assumption  Config loader split  config-split · agentlens                                  14:32
+  You asked  Split the config loader so the cache settings live in one place
+
+  Kept the cache in memory rather than on disk
+  1  Fine         it stays as it is, and leaves the list
+  2  Change this  Claude undoes it and asks you what you want instead; i types what you want
+                  instead
 ```
 
 `1` says it's fine and takes it off the list. `2` has it changed: the session that made it
@@ -765,18 +783,17 @@ level and the coordinator's limits are as they were.
 When the goal is done, the lead gives a summary in four parts, and `b` shows it as a card:
 
 ```
-Goal done  ◆ Split the parser  agentlens  14:32
-    Split parser.py into lexer.py and parser.py, with tests for both.
-    The CLI reads files through the new lexer, which halves the time on big inputs.
-    Delivered:
-      - Parser split → merged into main
-      - CLI change → sent for review as change 4512
-    Assumed:
-      - Task 1: kept the old import path as a shim rather than breaking callers
-    For you to check:
-      - Whether the shim should stay past the next release
-    1  Reviewed  it leaves the list; the lead's pane stays until you close it
-    2  Close its lead  it leaves the list, and the lead's pane closes as w closes one; ...
+Goal done  ◆ Split the parser  agentlens                                                   14:32
+  Split parser.py into lexer.py and parser.py, with tests for both.
+  The CLI reads files through the new lexer, which halves the time on big inputs.
+  Delivered         - Parser split → merged into main
+                    - CLI change → sent for review as change 4512
+  Assumed           - Task 1: kept the old import path as a shim rather than breaking callers
+  For you to check  - Whether the shim should stay past the next release
+
+  1  Reviewed        it leaves the list; the lead's pane stays until you close it
+  2  Close its lead  it leaves the list, and the lead's pane closes as w closes one; History
+                     keeps its conversation
 ```
 
 That's what was done, what was delivered where, the assumptions made across its tasks (the

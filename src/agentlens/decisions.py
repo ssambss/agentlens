@@ -1,8 +1,8 @@
 """Experimental: decision cards, for the sessions agentlens runs.
 
 Every question a session puts to you becomes a card you can answer in half a minute without opening
-the session: what the session is for, what happened, the options and what each leads to, a
-recommendation, and whether the choice can be undone. The decisions screen (b) lists the open ones,
+the session: which session it is and what it's working on, what happened, the options and what each
+leads to, a recommendation, and whether the choice can be undone. The decisions screen (b) lists the open ones,
 oldest first, and a pick there goes to the session as your answer.
 
 Cards come from:
@@ -52,7 +52,7 @@ class Option:
 @dataclass
 class Card:
     question: str  # what's to decide
-    goal: str = ""  # what the session is for
+    goal: str = ""  # what the session is working on, as its writer says
     happened: str = ""  # what led to it
     options: list[Option] = field(default_factory=list)
     recommended: int = 0  # the option recommended, from 1; 0: none
@@ -67,6 +67,7 @@ class Card:
     sections: list[tuple[str, list[str]]] = field(default_factory=list)
     # Where the screen lists it: the session's pane (Enter opens it), what the wall calls that, and since when.
     key: str = ""
+    asked: str = ""  # what you asked the session first, for a card that doesn't say what it's working on
     title: str = ""
     at: datetime | None = None
     # For a kind of entry whose answer isn't a message to its session: what a pick does, given the option's
@@ -93,32 +94,36 @@ decide something before you go on, end your reply with the decision as a card in
 can answer it in half a minute on its own:
 
 **Decision:** the question, in one line
-**Goal:** what this session is for, in a line
+**Working on:** what this session is working on, in a line: its task, not this decision
 **What happened:** what you did or found that led here, in a line or two
 **Options:**
-1. **A short name for the first option**: what picking it leads to
-2. **A short name for the second option**: what picking it leads to
+1. **A short name for the first option**: what picking it leads to, in a sentence
+2. **A short name for the second option**: what picking it leads to, in a sentence
 **Recommendation:** the number of the option you recommend, and why, in a line
 **Can be undone:** whether the choice can be undone later, and how hard that would be
 **Urgent:** yes, and why
 
-Leave the Urgent line out unless waiting on the answer holds up other work or it's time-sensitive. One \
-decision a card: if you need more, ask the one that comes first. An option's name is what the user's answer \
-says if they pick it, so keep it short and plain. With no options to offer, leave the Options lines out: they \
-type their answer. A reply that asks them nothing has no card. When you ask with AskUserQuestion instead, put \
-what this session is for and what happened in the question, and in each option's description what it leads \
-to and whether it can be undone; add "(Recommended)" to the label of the one you recommend."""
+The card is read on its own, among cards from all their sessions: name what you mean (the file, the branch, \
+the ticket) rather than point back at this conversation, and keep each part to the length it says. Leave the \
+Urgent line out unless waiting on the answer holds up other work or it's time-sensitive. One decision a card: \
+if you need more, ask the one that comes first. An option's name is what the user's answer says if they pick \
+it, so keep it short and plain. With no options to offer, leave the Options lines out: they type their answer. \
+A reply that asks them nothing has no card. When you ask with AskUserQuestion instead, put what this session is \
+working on and what happened in the question, briefly, and in each option's description what it leads to and \
+whether it can be undone; add "(Recommended)" to the label of the one you recommend."""
 
-# A goal's lead gives these with ask_you: its card, as the decisions screen shows it.
+# A goal's lead gives these with ask_you, and autopilot when it writes one: the card as the decisions screen shows it.
 FIELDS = {
-    "goal": {"type": "string", "description": "What the goal is for, in a line"},
+    "goal": {"type": "string", "description": "What it's working on, in a line: the goal or the task, not this "
+                                              "decision"},
     "happened": {"type": "string", "description": "What happened that led to this question, in a line or two"},
     "options": {"type": "array", "description": f"The choices, if it's a pick, at most {OPTIONS}: none if they "
                 "type their answer", "items": {
                     "type": "object", "required": ["label", "leads_to"],
                     "properties": {"label": {"type": "string", "description": "A short name for it: their answer "
                                                                               "says this if they pick it"},
-                                   "leads_to": {"type": "string", "description": "What picking it leads to"}}}},
+                                   "leads_to": {"type": "string", "description": "What picking it leads to, in "
+                                                                                 "a sentence"}}}},
     "recommended": {"type": "integer", "description": "The number of the option you recommend, from 1; 0 for none"},
     "why": {"type": "string", "description": "Why you recommend it, in a line"},
     "undo": {"type": "string", "description": "Whether the choice can be undone later, and how hard that would be"},
@@ -169,9 +174,9 @@ def from_fields(fields: object, by: str) -> Card | None:
 _FIELD = re.compile(r"^\s*(?:#+\s*)?(?:\*\*|__)?(?P<label>[A-Za-z][A-Za-z ]{0,30}?)"
                     r"(?:\s*:\s*(?:\*\*|__)?|(?:\*\*|__)\s*:)\s*(?P<rest>.*)$")
 _OPTION = re.compile(r"^\s*(?:(?P<n>\d+)[.)]|[-*])\s+(?P<rest>.+)$")
-_LABELS = {"decision": "question", "goal": "goal", "what happened": "happened", "options": "options",
-           "recommendation": "why", "recommended": "why", "can be undone": "undo", "undo": "undo",
-           "urgent": "urgent"}
+_LABELS = {"decision": "question", "working on": "goal", "goal": "goal", "what happened": "happened",
+           "options": "options", "recommendation": "why", "recommended": "why", "can be undone": "undo",
+           "undo": "undo", "urgent": "urgent"}
 _ENDS = re.compile(r"^\s*(?:#|---|\*\*\*|___)")  # a heading or a rule after the card: no part of it
 
 

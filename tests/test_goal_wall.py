@@ -293,20 +293,18 @@ def test_the_goals_summary_shows_as_a_card_in_decisions_at_its_end(projects, tmp
             got = [line.rstrip() for line in card.splitlines()]
             assert got[0].startswith("Goal done  ◆ Split the parser")
             assert got[1:] == [
-                "    Split parser.py into lexer.py and parser.py, kept the old import path working through a shim, "
+                "  Split parser.py into lexer.py and parser.py, kept the old import path working through a shim, "
                 "and added tests for both halves.",
-                "    The CLI now reads files through the new lexer, which halves the time on big inputs.",
-                "    Delivered:",
-                "      - Parser split → merged into attention-load",
-                "      - CLI change → sent for review as change 4512",
-                "    Assumed:",
-                "      - Task 1: kept the old import path as a shim rather than breaking callers",
-                "      - Ran the tasks one after the other, not side by side",
-                "    For you to check:",
-                "      - Whether the shim should stay past the next release",
-                "      - The review of change 4512",
-                "    1  Reviewed  it leaves the list; the lead's pane stays until you close it",
-                "    2  Close its lead  it leaves the list, and the lead's pane closes as w closes one; History "
+                "  The CLI now reads files through the new lexer, which halves the time on big inputs.",
+                "  Delivered         - Parser split → merged into attention-load",
+                "                    - CLI change → sent for review as change 4512",
+                "  Assumed           - Task 1: kept the old import path as a shim rather than breaking callers",
+                "                    - Ran the tasks one after the other, not side by side",
+                "  For you to check  - Whether the shim should stay past the next release",
+                "                    - The review of change 4512",
+                "",
+                "  1  Reviewed        it leaves the list; the lead's pane stays until you close it",
+                "  2  Close its lead  it leaves the list, and the lead's pane closes as w closes one; History "
                 "keeps its conversation"]
 
             # What you type goes to the lead as your message, and the card leaves the list.

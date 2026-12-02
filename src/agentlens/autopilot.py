@@ -145,15 +145,17 @@ CARD_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"], "card": {
 
 CARD_ASK = """With "ask", when Claude's reply asks the developer something or leaves them a choice, also give \
 card: what they read in a list of decisions from all their sessions, to answer in half a minute without \
-opening this one. Write it to them, as "you", from what the session shows only. question: what Claude needs \
-them to decide, in a line. goal: what the session is for, in a line. happened: what Claude did or found that \
-led here, in a line or two. options: the choices Claude gave, or that the reply leaves, each with a short \
-label (if they pick it, the label is sent to Claude as their answer) and what picking it leads to; none if \
-it's an open question they'd answer in their own words. recommended: the number of the option Claude \
-recommends, from 1, or 0. why: Claude's reason for it, in a line. undo: whether the choice can be undone \
-later, and how hard that would be, as far as the session shows. urgent: true only if waiting on the answer \
-holds up other work or it's time-sensitive, and urgent_why says why. With "continue" or "wait", or when the \
-reply only reports or answers, leave card out."""
+opening this one. Write it to them, as "you", from what the session shows only, and name what you mean (the \
+file, the branch, the ticket) rather than point back at the conversation, which they won't have in front of \
+them. question: what Claude needs them to decide, in a line. goal: what the session is working on, in a line: \
+its task, not this decision. happened: what Claude did or found that led here, in a line or two. options: the \
+choices Claude gave, or that the reply leaves, each with a short label (if they pick it, the label is sent to \
+Claude as their answer) and what picking it leads to, in a sentence; none if it's an open question they'd \
+answer in their own words. recommended: the number of the option Claude recommends, from 1, or 0. why: \
+Claude's reason for it, in a line. undo: whether the choice can be undone later, and how hard that would be, \
+as far as the session shows. urgent: true only if waiting on the answer holds up other work or it's \
+time-sensitive, and urgent_why says why. With "continue" or "wait", or when the reply only reports or answers, \
+leave card out."""
 
 
 @dataclass(frozen=True)
