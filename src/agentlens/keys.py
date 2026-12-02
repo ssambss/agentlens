@@ -118,6 +118,11 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
                "of autopilot's you corrected and the approvals reverted"),
         Action("mark", "x", "in what autopilot answered (D): mark the answer you're on wrong, or not; in the "
                "measures (M): mark the approval you're on reverted, or not", frozenset({"autopilot", "measures"})),
+        Action("decisions", "b", "decisions: what your sessions wait on you to decide, as cards, oldest first. A "
+               "number picks that option and sends it as your answer, enter opens the session (experimental, "
+               "decision cards in settings)"),
+        Action("decision-type", "i", "in Decisions: type your own answer to the card you're on",
+               frozenset({"decisions"})),
         Action("jump", "j", "go to a session that needs you: the newest alert first, then each in turn"),
         Fixed("ctrl+p", "search all commands by name"),
         Action("show-keys", "question_mark", "this list"),

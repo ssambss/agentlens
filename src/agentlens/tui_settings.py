@@ -39,7 +39,8 @@ USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), 
                  ("Every 10 minutes", 10.0), ("Every 15 minutes", 15.0), ("Every 30 minutes", 30.0)]
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
-              "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal"}
+              "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
+              "set-decision-cards": "decision_cards"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
 BORDER_SAMPLE = [("selected", "selected"), ("question", "needs you"), ("working", "working"),
@@ -204,6 +205,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          f"{coordinator_mod.USAGE_STOP:.0%} of your five-hour window. With {new_key} starts them too, "
                          f"{new_key}'s dialog has a session or a goal to pick at the top (Ctrl+G switches); without it, "
                          f"{new_key} is for sessions and {goal_key} for goals.", classes="settings-note")
+            yield row("Questions", Checkbox("Decision cards", cfg.decision_cards, compact=True,
+                                            id="set-decision-cards"))
+            yield Static(f"Each question a session agentlens runs puts to you comes as a card: what the session is "
+                         "for, what happened, the options and what each leads to, a recommendation, and whether it "
+                         f"can be undone. {keys_mod.name('decisions')} lists them, oldest first, to answer without "
+                         "opening the session. Sessions are told the card's shape in their system prompt, from when "
+                         "Claude Code next starts for them; a goal's lead fills it in when it asks you. With "
+                         "autopilot on, a turn it leaves you whose reply has no card gets one from the same check.",
+                         classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
             aims = [

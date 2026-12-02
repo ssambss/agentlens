@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import autopilot
+from agentlens import autopilot, decisions
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
 
@@ -121,6 +121,7 @@ class Goal:
     planned_at: str = ""  # when the plan last changed: on the careful levels, you OK it after that
     done: bool = False
     asking: str = ""  # what the lead asked you, until you answer: the line under its title, after a restart too
+    card: dict = field(default_factory=dict)  # with decision cards on, that question as a card (decisions.Card.fields)
     finished: str = ""  # its summary, when it said the goal is done
     title: str = ""  # what its panes call it: your goal's first words, then its lead's title
 
@@ -273,6 +274,16 @@ show the user the plan with ask_you.
     "Leave it for the developer only when", "Bring it to the user only when").replace(
     "You run this session", "You run each session").replace("the developer", "the user")
 
+# With decision cards on, what a goal's lead is told after INSTRUCTIONS (DrivenSession.instructions): ask_you's
+# card fields (decisions.FIELDS), which its ask_you takes then.
+CARD_INSTRUCTIONS = """With ask_you, also give the card's fields. The user answers from a list of decisions from \
+all their sessions, often without this conversation in front of them, so the question and its card are all they \
+read: goal, what the goal is for; happened, what led to the question; options, the choices, each with a short \
+label (if they pick it, their answer says it) and what picking it leads to, or none if they'd answer in their own \
+words; recommended and why, the one you recommend; undo, whether the choice can be undone later, and how hard \
+that would be; urgent, only when waiting on the answer holds up sessions that are working, or it's \
+time-sensitive."""
+
 
 class Coordinator:
     """The goals and their boards, and the lead's tools. The app gives it what it needs from the
@@ -292,13 +303,14 @@ class Coordinator:
                  close: Callable[[str, str], bool | None] = lambda key, why: None,
                  at_work: Callable[[str], bool] | None = None,
                  call_you: Callable[[str, str], None] = lambda key, why: None, file: Path | None = None,
-                 models: Callable[[], list[str]] = lambda: []) -> None:
+                 models: Callable[[], list[str]] = lambda: [], cards: Callable[[], bool] = lambda: False) -> None:
         """`at_work`: whether an open session is running Claude Code, not paused (as alive, if not given).
         `call_you`: has the session at `key` call you, saying why, if it waits quietly or is paused: one
-        mid-turn is left as it is, as that turn's end says what it says."""
+        mid-turn is left as it is, as that turn's end says what it says. `cards`: whether decision cards are
+        on, so a lead's ask_you takes a card's fields (from when its Claude Code next starts)."""
         self.open_task, self.send, self.alive, self.yours_since = open_task, send, alive, yours_since
         self.level, self.usage, self.close, self.file = level, usage, close, file
-        self.at_work, self.call_you, self.models = at_work or alive, call_you, models
+        self.at_work, self.call_you, self.models, self.cards = at_work or alive, call_you, models, cards
         self.goals = load(file)
         self.keys: dict[str, tuple[str, int | None]] = {}  # pane key -> (goal, task); no task: the lead
         self.lead_keys: dict[str, str] = {}  # goal -> its lead's pane key
@@ -489,7 +501,7 @@ class Coordinator:
             if not yours:
                 # Not answered yet: a turn something else started (a session's report) leaves it yours to answer.
                 return False, goal.asking
-            goal.asking = ""  # your message answers it
+            goal.asking, goal.card = "", {}  # your message answers it
             self.save()
         if interrupted or yours and not self._passed_on_since_yours(goal):
             # It answered you, or you stopped it: yours, as any session's. One that passed what you said on to its
@@ -853,8 +865,14 @@ class Coordinator:
         then = (" Ready to start: " + "; ".join(f"{t.id}. {t.title}" for t in ready)) if ready else ""
         return _text(f"{ended}Task {task.id} is done.{then}")
 
-    def ask_you(self, goal: Goal, question: str) -> dict:
+    def ask_you(self, goal: Goal, question: str, card: dict | None = None) -> dict:
+        """`card`: with decision cards on, the card's fields as the lead gave them, the question too: kept whole for
+        the decisions screen, where the line under its title has room for only the start of it."""
         goal.asking = " ".join(str(question or "").split())[:200] or "The coordinator wants you"
+        asked = None if card is None else decisions.from_fields({**card, "question": question}, decisions.COORDINATOR)
+        if asked is not None:
+            asked.at = datetime.now(timezone.utc)
+        goal.card = asked.fields() if asked is not None else {}
         self._asked.add(goal.id)
         self.save()
         return _text("The user has your question. Their answer comes as their next message.")
@@ -862,7 +880,7 @@ class Coordinator:
     def goal_done(self, goal: Goal, summary: str) -> dict:
         goal.done = True
         goal.finished = " ".join(str(summary or "").split())[:200] or "every task is done"
-        goal.asking = ""  # nothing left to ask about
+        goal.asking, goal.card = "", {}  # nothing left to ask about
         self._asked.discard(goal.id)
         for task in goal.tasks:  # a debate under way ends with its goal
             task.debate, task.rounds_left, task.held, task.agreed = 0, 0, "", False
@@ -887,6 +905,7 @@ class Coordinator:
             return tool(name, description, schema)(handler)
 
         task_id = {"type": "integer", "description": "The task's number, as the board gives it"}
+        cards = self.cards()  # its ask_you takes a card's fields or doesn't, as its Claude Code starts with these
         tools = [
             bound("board", "The goal's tasks, what each is doing, and the limits.", {"type": "object", "properties": {}},
                   lambda g, a: _text(self.board(g))),
@@ -930,8 +949,9 @@ class Coordinator:
                   lambda g, a: self.finish_task(g, a.get("task"), a.get("report", ""))),
             bound("ask_you", "Bring a question to the user, with everything they need to answer it. Your turn ends "
                   "with it.",
-                  {"type": "object", "required": ["question"], "properties": {"question": {"type": "string"}}},
-                  lambda g, a: self.ask_you(g, a.get("question", ""))),
+                  {"type": "object", "required": ["question"],
+                   "properties": {"question": {"type": "string"}, **(decisions.FIELDS if cards else {})}},
+                  lambda g, a: self.ask_you(g, a.get("question", ""), a if cards else None)),
             bound("goal_done", "Say the goal is done, with a short summary for the user.",
                   {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}},
                   lambda g, a: self.goal_done(g, a.get("summary", ""))),

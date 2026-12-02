@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import attention as attention_mod, autopilot as autopilot_mod
+from agentlens import decisions as decisions_mod
 from agentlens import usage
 from agentlens.adapters.claude_transcripts import (
     KEEP_PLANNING,
@@ -333,6 +334,14 @@ class DrivenSession:
         # it failed, and says whether the session waits quietly and the line under its title, or None for
         # what it would do without it. A turn you stopped is given too: stopped_by_you says so.
         self.options_extra: dict = {}
+        # What it's told on top of Claude Code's system prompt (and the lead's instructions), each on its own: the
+        # instructions of agentlens's settings that are on, such as assume and flag. Read each time Claude Code
+        # starts for it, so a setting changed meanwhile reaches it then.
+        self.instructions: Callable[[], list[str]] = lambda: []
+        # Decision cards (the setting): the card the reply that last ended a turn ends with, or autopilot's
+        # for it, until a message goes to it or another turn starts. The app lists it while it waits on you.
+        self.decision_cards = False
+        self.card: decisions_mod.Card | None = None
         self.on_turn_end: Callable[[DrivenSession, bool, str, str], tuple[bool, str] | None] | None = None
         # And what it does when Claude Code stops under it, paused now: given whether that cut off a turn (one you
         # hadn't stopped, so no result comes for it), whether that turn was yours, Claude's reply so far, and why.
@@ -369,7 +378,7 @@ class DrivenSession:
     def options(self):
         from claude_agent_sdk import ClaudeAgentOptions
 
-        return ClaudeAgentOptions(**{
+        options = {
             "cwd": self.cwd,
             "resume": self.resume,
             "session_id": None if self.resume else self.new_id,  # Claude Code takes one or the other
@@ -389,7 +398,12 @@ class DrivenSession:
             "stderr": self._on_stderr,
             "env": dict(CLAUDE_ENV),
             **self.options_extra,
-        })
+        }
+        if told := [text for text in self.instructions() if text]:
+            prompt = dict(options["system_prompt"])
+            prompt["append"] = "\n\n".join([*filter(None, [prompt.get("append")]), *told])
+            options["system_prompt"] = prompt
+        return ClaudeAgentOptions(**options)
 
     def _on_stderr(self, line: str) -> None:
         if line := TERMINAL_CODES.sub("", line).strip():
@@ -462,6 +476,7 @@ class DrivenSession:
             return
         if images:
             self.images = []
+        self.card = None  # whoever sent it, this answers the turn the card was for
         by = AUTOPILOT if by_autopilot else by
         now = datetime.now(timezone.utc)
         if not by:
@@ -676,6 +691,10 @@ class DrivenSession:
         task.cancel()
         return True
 
+    def said_this_turn(self) -> str:
+        """What Claude has said since your last message (as _reply), such as before it asked you something."""
+        return self._reply()
+
     def _reply(self) -> str:
         """What Claude has said since your last message: the turn autopilot reads. Nothing after a
         slash command, whose output is Claude Code's."""
@@ -690,7 +709,9 @@ class DrivenSession:
         return "\n\n".join(reversed(texts))
 
     async def _decide(self, level: str, title: str, events: list[Event], reply: str):
-        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path)
+        # With decision cards on, a reply that has none gets one from the same call, should it be yours.
+        card = self.decision_cards and self.card is None
+        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path, card=card)
 
     async def _pilot(self) -> None:
         """Have autopilot answer the turn that has just ended, or leave it for you saying why. It reads the
@@ -723,6 +744,9 @@ class DrivenSession:
             return
         if decision is not None:
             self.on_pilot(self._entry(decision.reason))  # left to you
+            if self.decision_cards and self.card is None and decision.card is not None and not decision.send:
+                decision.card.by, decision.card.at = decisions_mod.AUTOPILOT, datetime.now(timezone.utc)
+                self.card = decision.card  # the reply had none: autopilot's, from the same call
         if decision is None:
             note, detail = f"Autopilot couldn't decide ({failed[:200]}), so this one is yours.", "turn finished"
         elif decision.send:
@@ -895,6 +919,7 @@ class DrivenSession:
         if kind in ("StreamEvent", "AssistantMessage") and getattr(message, "parent_tool_use_id", None) is None:
             self._in_turn = True
             if self.state in (WAITING, BACKGROUND):
+                self.card = None  # another turn: Claude has moved on from it
                 self._set(WORKING, "thinking")
         if kind == "StreamEvent":
             event = getattr(message, "event", {}) or {}
@@ -1061,6 +1086,7 @@ class DrivenSession:
             self.work.turn_ended(getattr(message, "origin", None), ours=self._sent)
             self._turn_ours, self._sent = self._sent or _started_by_its_own_work(message), False
             yours, self._yours_sent = self._yours_sent, False
+            self.card = self._card_in(self._reply(), now) if self.decision_cards and not failed else None
             instead = None
             if self.on_turn_end is not None:  # one you stopped too (stopped_by_you): it's yours, and it hears so
                 try:
@@ -1076,6 +1102,14 @@ class DrivenSession:
             else:
                 self._set(WAITING, "turn finished")
             self._interrupted = False
+
+    @staticmethod
+    def _card_in(reply: str, at: datetime) -> decisions_mod.Card | None:
+        """The decision card Claude's reply ends with, as the instruction gives its shape; None if none."""
+        card = decisions_mod.parse(reply)
+        if card is not None:
+            card.at = at
+        return card
 
     def _note(self, text: str, kind: str = "notice") -> None:
         self.events.append(Event(datetime.now(timezone.utc), kind, text[:240], text))

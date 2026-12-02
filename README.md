@@ -111,6 +111,7 @@ never shows a time.
 | `U`, `,` | usage and what's using it; settings |
 | `D` | what [autopilot](#autopilot) answered for you, in every session |
 | `M` | [measures](#measures): how often your sessions call on you, how fast you answer, and how often what was decided turned out wrong |
+| `b` | what your sessions wait on you to decide, as [decision cards](#decision-cards) to answer from the list, experimental |
 | `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
 Drag to select text and Ctrl+C copies it, over SSH too. Links open on click: web pages in
@@ -181,8 +182,9 @@ Everything else is on the settings screen (`,`), saved as you pick:
   installed. Under the picker you can see the exact command it will run.
 - **Keys**: a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
   and Space goes to a session that needs you), and a way into the keys list.
-- **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, and the
-  [coordinator](#coordinator) for a goal that takes several, off until you turn them on.
+- **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
+  [coordinator](#coordinator) for a goal that takes several, and
+  [decision cards](#decision-cards) for their questions to you, off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -494,6 +496,58 @@ deletes you can't get back are always yours. Goals are
 kept in `~/.agentlens/goals.json`, so a restart brings the lead and its sessions back as they
 were.
 
+### Decision cards
+
+With many sessions running, a question means opening the session, reading back to see what
+it's about, and only then deciding. With decision cards on, each question a session agentlens
+runs puts to you comes as a card you can answer in half a minute without opening it:
+
+```
+Decision  Parser speed-up  parser-cache · agentlens  14:32  urgent: the release waits on it
+    Which cache should the parser use?
+    Goal: Make parsing large files fast enough for the CI run.
+    What happened: Profiling shows 70% of the time goes to reading the schema again.
+    1  Redis  shared between workers; needs a Redis server in CI
+    2  In-memory  no setup; each worker warms its own cache  recommended
+    Recommendation: 2, because CI runs one worker.
+    Can be undone: Yes, easily: the cache sits behind one function.
+```
+
+Turn it on in the settings, under Experimental. Then `b` lists the open cards, oldest first.
+A number picks that option on the card you're on and sends it to the session as your answer,
+just as if you'd typed it in its box: it's yours, not autopilot's or the coordinator's. `i`
+types an answer of your own instead, and Enter opens the session. A card leaves the list once
+it's answered, here or in the session's pane, or once the session moves on without you. While
+cards are open, the line at the top of the wall counts them (`2 to decide`; clicking it opens
+the list), and the alert for a session that waits on one names the decision.
+
+The cards come from:
+
+- **The session's reply.** Each session agentlens runs is told, in its system prompt, to end
+  a reply that leaves you a decision with a card in a plain shape: `**Decision:**`, `**Goal:**`,
+  `**What happened:**`, numbered `**Options:**`, `**Recommendation:**` and `**Can be undone:**`.
+  It reads well in the pane as it is, and agentlens reads the card from it. When Claude asks
+  with its own question tool instead, it's told to put the same in the question and in the
+  options' descriptions.
+- **A goal's lead.** When the [coordinator](#coordinator)'s lead asks you something, it
+  fills in the card's parts too. The card has all of the question, where the line under the
+  lead's title has room for only its start.
+- **[Autopilot](#autopilot).** When it leaves a turn to you and the reply has no card, it
+  writes one from the same check it was making anyway: no second call.
+- **Questions, plans and permission prompts** waiting on you, from what they already carry:
+  Claude's question and options, the one it recommends, and what it said before it asked. A
+  permission prompt's options are allow, allow and don't ask again, and deny; a plan's are
+  approve and keep planning. Typing an answer to one of those says why you denied it, or what
+  the plan should change.
+
+A card can be marked urgent: waiting on it holds up other work, or it's time-sensitive. The
+session, the lead or autopilot marks it so, and the card says why.
+
+Sessions are told the card's shape as Claude Code starts for them: new sessions, and those
+already open from when they next start, as they all do when you reopen agentlens. Turned off,
+nothing is told and nothing is listed, and sessions work as before. Only the sessions
+agentlens runs have cards. Sessions in a terminal or an editor stay as they are.
+
 ### Measures
 
 `M` shows how much the sessions agentlens runs call on you, for today and this week, next to
@@ -567,7 +621,12 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   ends, the session before it and its title, to Sonnet: your messages, Claude's replies
   (shortened), and the tools it ran (one short line each). It sends the session's start and
   as much of its end as fits in about 24,000 characters. That's conversation text, the
-  session's own, which it sent when it ran. Off unless you turn it on.
+  session's own, which it sent when it ran. Off unless you turn it on. With
+  [decision cards](#decision-cards) on, the same check is also asked to write a card for a
+  turn it leaves you: nothing more is sent for it.
+- **Decision cards** add a few paragraphs to what the sessions agentlens runs are told, on
+  top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
+  you turn it on.
 - **The coordinator**'s lead and its sessions are sessions like the others. What agentlens
   passes between them is the sessions' own replies. Off unless you turn it on.
 

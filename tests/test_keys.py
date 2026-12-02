@@ -46,8 +46,8 @@ def test_every_binding_with_an_id_is_one_you_can_change():
 
     ids = set()
     for owner in (tui.AgentlensApp, tui.ZoomScreen, tui.AnalysisScreen, tui.ProfileScreen, tui.AdviseScreen,
-                  tui.RulesScreen, tui.HistoryScreen, tui.UsageScreen, tui.AutopilotScreen, KeysScreen,
-                  tui_settings.SettingsScreen, tui_attention.AttentionScreen):
+                  tui.RulesScreen, tui.HistoryScreen, tui.UsageScreen, tui.AutopilotScreen, tui.DecisionsScreen,
+                  KeysScreen, tui_settings.SettingsScreen, tui_attention.AttentionScreen):
         for binding in owner.BINDINGS:
             if binding.id:
                 assert binding.id in keys.ACTIONS, binding.id

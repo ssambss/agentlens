@@ -15,6 +15,9 @@ answers, so it never sees them: those are always yours.
 
 What it decided is kept in ~/.agentlens/autopilot.jsonl, for the list of what it answered for you
 (D), with when you last opened that list in autopilot-seen.json.
+
+With decision cards on (agentlens.decisions), a turn it leaves you whose reply has no card gets one
+from the same call: its answer has the card's fields too (CARD_SCHEMA). Nothing more is sent for it.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from agentlens import decisions
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, SENT_BACK, Event
 from agentlens.preferences import home, write_whole
 from agentlens.terminal import claude_env
@@ -132,6 +136,25 @@ SCHEMA = {
     "required": ["action", "message", "reason"],
 }
 
+# Its answer with a decision card, for a reply that has none: given when it leaves the turn to you.
+CARD_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"], "card": {
+    "type": "object",
+    "properties": {"question": {"type": "string"}, **decisions.FIELDS},
+    "required": ["question", "goal", "happened", "options", "recommended", "why", "undo", "urgent"],
+}}}
+
+CARD_ASK = """With "ask", when Claude's reply asks the developer something or leaves them a choice, also give \
+card: what they read in a list of decisions from all their sessions, to answer in half a minute without \
+opening this one. Write it to them, as "you", from what the session shows only. question: what Claude needs \
+them to decide, in a line. goal: what the session is for, in a line. happened: what Claude did or found that \
+led here, in a line or two. options: the choices Claude gave, or that the reply leaves, each with a short \
+label (if they pick it, the label is sent to Claude as their answer) and what picking it leads to; none if \
+it's an open question they'd answer in their own words. recommended: the number of the option Claude \
+recommends, from 1, or 0. why: Claude's reason for it, in a line. undo: whether the choice can be undone \
+later, and how hard that would be, as far as the session shows. urgent: true only if waiting on the answer \
+holds up other work or it's time-sensitive, and urgent_why says why. With "continue" or "wait", or when the \
+reply only reports or answers, leave card out."""
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -140,6 +163,7 @@ class Decision:
     # Nothing to answer, and nothing for you yet: Claude says it's waiting on work it started, which
     # brings it back by itself. The session waits only while some of that work is still going.
     waiting: bool = False
+    card: decisions.Card | None = None  # asked for one, and it left the turn to you: the decision, as a card
 
 
 @dataclass(frozen=True)
@@ -307,8 +331,13 @@ def earlier(events: list[Event]) -> str:
     return "\n\n".join([first, *gap, *reversed(kept)])
 
 
-def prompt(level: str, title: str, events: list[Event], reply: str) -> str:
-    """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it."""
+def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False) -> str:
+    """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it. `card`:
+    ask for a decision card too, should it leave the turn to you."""
+    return _prompt(level, title, events, reply) + (f"\n\n{CARD_ASK}" if card else "")
+
+
+def _prompt(level: str, title: str, events: list[Event], reply: str) -> str:
     last = max((i for i, e in enumerate(events) if e.kind == "you"), default=len(events))
     this_turn = events[last:]
     ran = _ran(this_turn)
@@ -364,10 +393,10 @@ them, so don't say who answered or what. With "wait", it's what Claude is waitin
 on the test run"."""
 
 
-def command(claude: str) -> list[str]:
+def command(claude: str, card: bool = False) -> list[str]:
     return [claude, "-p", "--no-session-persistence", "-n", SESSION_NAME, "--model", MODEL, "--effort", EFFORT,
             "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(SCHEMA)]
+            "--json-schema", json.dumps(CARD_SCHEMA if card else SCHEMA)]
 
 
 def parse(output: str) -> Decision:
@@ -380,19 +409,21 @@ def parse(output: str) -> Decision:
         raise RuntimeError("claude's answer wasn't the shape asked for")
     reason = " ".join(str(answer.get("reason") or "").split())
     message = str(answer.get("message") or "").strip() if answer.get("action") == "continue" else ""
-    return Decision(message, reason, waiting=answer.get("action") == "wait")
+    card = decisions.from_fields(answer.get("card"), decisions.AUTOPILOT) if answer.get("action") == "ask" else None
+    return Decision(message, reason, waiting=answer.get("action") == "wait", card=card)
 
 
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
-           timeout: int = TIMEOUT) -> Decision:
-    """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread."""
+           timeout: int = TIMEOUT, card: bool = False) -> Decision:
+    """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread.
+    `card`: ask for a decision card too, should it leave the turn to you."""
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")
     try:
-        done = subprocess.run(command(claude), input=prompt(level, title, events, reply), capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=timeout, env=claude_env(),
-                              cwd=workdir())
+        done = subprocess.run(command(claude, card), input=prompt(level, title, events, reply, card),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              env=claude_env(), cwd=workdir())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"no answer in {timeout} seconds") from None
     if not done.stdout.strip():

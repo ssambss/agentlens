@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote
@@ -45,6 +46,7 @@ from textual.worker import WorkerFailed, get_current_worker
 
 from agentlens import activity as activity_mod, advise, analysis as analysis_mod, clipboard, commands as commands_mod
 from agentlens import attention as attention_mod, autopilot as autopilot_mod, coordinator as coordinator_mod
+from agentlens import decisions as decisions_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
@@ -1409,6 +1411,169 @@ class AutopilotScreen(PacedScreen):
         self.app.open_pilot_entry(self.shown[int(event.option.id or 0)])  # type: ignore[attr-defined]
 
 
+# Who wrote a card, after the session's name on it: nothing for Claude's own, which the session wrote.
+CARD_BY = {decisions_mod.AUTOPILOT: "card by autopilot", decisions_mod.COORDINATOR: "the coordinator asks"}
+
+
+def card_text(card: decisions_mod.Card, place: str, palette: Palette, today) -> Text:
+    """A card as the decisions screen lists it: whose it is and since when, the question, then each of its
+    other lines that it has."""
+    text = Text()
+    local = card.at.astimezone() if card.at else None
+    text.append(decisions_mod.KINDS.get(card.kind, card.kind.capitalize()), style=f"bold {palette.you}")
+    text.append(f"  {card.title or '(untitled)'}", style="bold")
+    if place:
+        text.append(f"  {place}", style="dim")
+    if local is not None:
+        text.append(f"  {local:%H:%M}" if local.date() == today else f"  {local:%b %d %H:%M}", style="dim")
+    if card.by in CARD_BY:
+        text.append(f"  · {CARD_BY[card.by]}", style="dim")
+    if card.urgent:
+        text.append("  urgent" + (f": {card.urgent_why}" if card.urgent_why else ""), style=f"bold {palette.error}")
+    text.append(f"\n    {card.question}", style="bold")
+    for label, value in (("Goal", card.goal), ("What happened", card.happened)):
+        if value:
+            text.append(f"\n    {label}: ", style="dim")
+            text.append(value)
+    for n, option in enumerate(card.options, start=1):
+        text.append(f"\n    {n}  ", style=f"bold {palette.you}")
+        text.append(option.label, style="bold")
+        if option.leads_to:
+            text.append(f"  {option.leads_to}", style="dim")
+        if n == card.recommended:
+            text.append("  recommended", style=palette.notice)
+    for label, value in (("Recommendation", card.why), ("Can be undone", card.undo)):
+        if value:
+            text.append(f"\n    {label}: ", style="dim")
+            text.append(value)
+    return text
+
+
+class DecisionsScreen(PacedScreen):
+    """What your sessions wait on you to decide, as cards, oldest first. A number picks that option on the
+    card you're on and sends it to its session as your answer; i types an answer of your own; Enter opens
+    the session. A card leaves the list once it's answered, here or anywhere, or its session moves on."""
+
+    TITLE = "Decisions"
+    SUB_TITLE = ""
+    BINDINGS = [Binding("escape", "back", "Back"), keys_mod.binding("decision-type", "type_answer", "Your answer"),
+                *[Binding(str(n), f"pick({n})", show=False) for n in range(1, 10)]]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shown: list[decisions_mod.Card] = []
+        self.answering: decisions_mod.Card | None = None  # the card the box below the list answers
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield Static(id="decisions-head")
+        yield OptionList(id="decisions-list")
+        yield TextInput(id="decisions-answer")
+        yield KeyFooter()
+
+    def on_mount(self) -> None:
+        self.query_one("#decisions-answer").display = False
+        self.paint()
+        self.query_one("#decisions-list", OptionList).focus()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action in ("pick", "type_answer"):  # in the box, a number or the key types
+            return self.answering is None and bool(self.shown)
+        return True
+
+    def _on(self) -> int | None:
+        """Where the card you're on is in the list."""
+        listing = self.query_one("#decisions-list", OptionList)
+        if listing.highlighted is None or not self.shown:
+            return None
+        return int(listing.get_option_at_index(listing.highlighted).id or 0)
+
+    def current(self) -> decisions_mod.Card | None:
+        """The card you're on."""
+        at = self._on()
+        return None if at is None else self.shown[at]
+
+    def paint(self) -> None:
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        was, at = self.current(), self._on() or 0
+        listing = self.query_one("#decisions-list", OptionList)
+        self.shown = app.open_cards()
+        today = datetime.now(timezone.utc).astimezone().date()
+        head = Text()
+        head.append("What your sessions wait on you to decide\n", style="bold")
+        if self.shown:
+            head.append(f"{counted(len(self.shown), 'card')}, oldest first. ")
+            head.append(f"A number picks that option on the card you're on and sends it as your answer, "
+                        f"{keys_mod.name('decision-type')} types your own, Enter opens the session.", style="dim")
+        else:
+            head.append("Nothing to decide right now. When a session agentlens runs asks you something, or waits "
+                        "on a plan or a permission, it shows here as a card, to answer without opening it.",
+                        style="dim")
+        self.query_one("#decisions-head", Static).update(head)
+        listing.clear_options()
+        rows: list[Option | None] = []
+        for i, card in enumerate(self.shown):
+            rows += [None] if rows else []  # a line between them
+            rows.append(Option(card_text(card, app.card_place(card.key), app.palette, today), id=str(i)))
+        listing.add_options(rows)
+        listing.display = bool(self.shown)
+        if self.shown:  # where you were: the card you were on, else the one in its place
+            ids = [c.id for c in self.shown]
+            keep = ids.index(was.id) if was is not None and was.id in ids else min(at, len(self.shown) - 1)
+            listing.highlighted = listing.get_option_index(str(keep))
+        if self.answering is not None and self.answering.id not in {c.id for c in self.shown}:
+            self._close_box()  # answered elsewhere, or its session moved on
+        self.refresh_bindings()
+
+    def action_pick(self, number: int) -> None:
+        card = self.current()
+        if card is None:
+            return
+        if not 1 <= number <= len(card.options):
+            self.notify(f"This card has {counted(len(card.options), 'option')}: "
+                        f"{keys_mod.name('decision-type')} types an answer." if card.options else
+                        f"It has no options to pick: {keys_mod.name('decision-type')} types your answer.", timeout=4)
+            return
+        self.app.answer_card(card, number=number)  # type: ignore[attr-defined]
+
+    def action_type_answer(self) -> None:
+        card = self.current()
+        if card is None:
+            return
+        self.answering = card
+        box = self.query_one("#decisions-answer", TextInput)
+        box.placeholder = f"Your answer to {card.title or 'this session'}: Enter sends it, Esc doesn't"
+        box.value = ""
+        box.display = True
+        box.focus()
+        self.refresh_bindings()
+
+    @on(Input.Submitted, "#decisions-answer")
+    def _typed(self, event: Input.Submitted) -> None:
+        card, text = self.answering, event.value.strip()
+        if card is None or not text:
+            return
+        self._close_box()
+        self.app.answer_card(card, text=text)  # type: ignore[attr-defined]
+
+    def _close_box(self) -> None:
+        self.answering = None
+        box = self.query_one("#decisions-answer", TextInput)
+        box.display = False
+        self.query_one("#decisions-list", OptionList).focus()
+        self.refresh_bindings()
+
+    def action_back(self) -> None:
+        if self.answering is not None:
+            self._close_box()
+        else:
+            self.app.pop_screen()
+
+    @on(OptionList.OptionSelected, "#decisions-list")
+    def _open(self, event: OptionList.OptionSelected) -> None:
+        self.app.action_open_session(self.shown[int(event.option.id or 0)].key)  # type: ignore[attr-defined]
+
+
 class UsageScreen(PacedScreen):
     """Your plan's limits as meters, and what Claude Code says is using them (its /usage)."""
 
@@ -1570,6 +1735,11 @@ class AgentlensApp(App):
         /* A tint, not the block cursor: the answer keeps its colour where you are, and reads. */
         #pilot-answers > .option-list--option-highlighted, #pilot-answers:focus > .option-list--option-highlighted {
             color: $foreground; background: $primary 20%; text-style: none; }
+        #decisions-list { height: 1fr; }
+        #decisions-list > .option-list--option-highlighted,
+        #decisions-list:focus > .option-list--option-highlighted {
+            color: $foreground; background: $primary 20%; text-style: none; }
+        #decisions-answer { margin: 0 1 1 1; }
         KeyCaptureScreen { align: center middle; }
         #capture-dialog { width: 64; max-width: 100%; height: auto; padding: 1 2; border: round $accent;
                           background: $surface; }
@@ -1677,6 +1847,7 @@ class AgentlensApp(App):
         bind("usage", "usage", "Usage", show=False),
         bind("autopilot-log", "autopilot_log", "What autopilot answered", show=False),
         bind("measures", "measures", "Measures", show=False),
+        bind("decisions", "decisions", "Decisions", show=False),
         bind("toggle-sidebar", "toggle_sidebar", "Sidebar", show=False),
         bind("toggle-tools", "toggle_tools", "Tool calls", show=False),
         bind("space-prev", "space(-1)", "Prev space", show=False),
@@ -1762,7 +1933,11 @@ class AgentlensApp(App):
             yours_since=self._yours_since, level=lambda: self.config.autopilot, usage=self._five_hour_used,
             close=self._close_task, call_you=self._call_you_if_quiet,
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
-            models=lambda: [m.value for m in self.catalog.models])
+            models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards)
+        # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
+        # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
+        self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
+        self._cards_seen: tuple[tuple[str, str], ...] = ()  # the open cards as last shown: id and question
         self._kept_yours: set[str] = set()  # a goal's sessions it kept open, as you'd written to them: told once
         self.meter_colors = ("#0178D4", "#FEA62B", "#B93C5B")  # normal, nearly full, full; set from the theme
         self.catalog = commands_mod.load_cached()  # slash commands for boxes whose session hasn't started
@@ -1860,6 +2035,7 @@ class AgentlensApp(App):
         "bring_here", "choose", "move_to_space", "toggle_filter", "toggle_view", "report", "advise", "history",
         "profile", "rules", "toggle_sidebar", "toggle_tools", "space", "columns", "attach", "refresh", "move",
         "show_keys", "open_folder", "copy_reply", "usage", "jump", "settings", "toggle_working", "new_goal",
+        "decisions",
     }
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -1868,6 +2044,8 @@ class AgentlensApp(App):
             return False  # in a text box these keys type; the box's hint says to press Esc first
         if action in self.FINDINGS_AND_ADVICE:
             return self.config.findings_and_advice
+        if action == "decisions":  # experimental: the settings turn it on
+            return self.config.decision_cards and not isinstance(self.screen, ModalScreen)
         if action == "jump":  # on every screen but a dialog, while a session you're not in needs you
             here = self._focused_session(strict=True)
             elsewhere = self._needing - {here.session_id} if here else self._needing
@@ -1967,6 +2145,13 @@ class AgentlensApp(App):
             self.preload_history()  # so their screens open at once
         elif name == "autopilot":
             self._autopilot_for_all(str(value))
+        elif name == "decision_cards":
+            for driven in self.driven.values():
+                found = self.coordinator.role(driven.key)
+                if found is not None and found[1] is None:  # a goal's lead: its ask_you takes a card's fields
+                    driven.options_extra = self.coordinator.lead_options(found[0])
+                self._use_cards(driven)
+            self.cards_changed()
 
     def _autopilot_for_all(self, level: str) -> None:
         """Your setting changed: the sessions here without their own level take it, from their next
@@ -2208,6 +2393,7 @@ class AgentlensApp(App):
         driven.own_autopilot = own_autopilot in autopilot_mod.LEVELS
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
+        driven.instructions = lambda: self._card_instructions(driven)
         self.driven[driven.key] = driven
         if resume and self.coordinator.adopt(driven.key, resume):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
@@ -2222,6 +2408,7 @@ class AgentlensApp(App):
             driven.options_extra = paused_mod.options(
                 lambda: self._paused_for_claude(driven.key), self._conversation_of,
                 lambda key: self._start_for(driven, key), hand_over=hand_over)
+        self._use_cards(driven)
         if not resume and (space := self._made_space() if in_space is None else in_space):
             # One you start goes in the space you're in. One that comes back (at launch, from History)
             # keeps its own: restored at launch, every session would go in the space you quit in.
@@ -2423,6 +2610,7 @@ class AgentlensApp(App):
             if isinstance(self.screen, ZoomScreen) and self.screen.session_id == key:
                 self.screen.show(live, now)
         self._update_sidebar()
+        self._watch_cards()
         self._summary()
 
     def _focused_driven(self, strict: bool = False) -> DrivenSession | None:
@@ -3171,10 +3359,17 @@ class AgentlensApp(App):
         if before is not None and before not in NEEDS_YOU and before != STARTING and s.state in NEEDS_YOU:
             what = {QUESTION: "has a question", APPROVAL: "has a plan to approve"}.get(s.state, "is waiting on you")
             space = self.space_of.get(s.session_id, "")
+            # With a decision card, the alert names the decision, and the decisions screen answers it from there.
+            card = self.card_for(s.session_id)
+            decision = ""
+            if card is not None:
+                question = card.question if len(card.question) <= 160 else card.question[:159].rstrip() + "…"
+                decision = f"[b]{'Urgent: ' if card.urgent else ''}{escape(question)}[/b]\n"
+            also = f" · {escape(keys_mod.name('decisions'))} lists your decisions" if card is not None else ""
             # A click anywhere on an alert dismisses it; one on its button also opens the session.
-            toast = Notification(f"{escape(pane_place(s, space))}\n"
+            toast = Notification(f"{decision}{escape(pane_place(s, space))}\n"
                                  f"[@click=app.open_session({s.session_id!r})] Open it [/]  "
-                                 f"[dim]or press {escape(keys_mod.name('jump'))}[/dim]",
+                                 f"[dim]or press {escape(keys_mod.name('jump'))}{also}[/dim]",
                                  title=f"{pane_title(s, space)} {what}", severity="warning", timeout=15, markup=True)
             self._alerts[s.session_id] = toast  # kept, so following the alert takes it down (notify doesn't return it)
             self.post_message(Notify(toast))
@@ -3402,6 +3597,10 @@ class AgentlensApp(App):
             text.append("  ·  ")
             text.append(f"autopilot answered {answered}",
                         style=Style(color=self.palette.notice, bold=True, meta={"@click": "app.autopilot_log"}))
+        if cards := len(self._cards_seen):  # likewise: the decisions screen
+            text.append("  ·  ")
+            text.append(f"{cards} to decide", style=Style(color=self.palette.you, bold=True,
+                                                          meta={"@click": "app.decisions"}))
         where = Text()
         if self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
@@ -3807,6 +4006,126 @@ class AgentlensApp(App):
             self.pop_screen()  # zoomed into another one when you opened the list
         self.call_after_refresh(self._zoom_into, key)
 
+    # Decision cards ---------------------------------------------------------------------------
+
+    def _card_instructions(self, driven: DrivenSession) -> list[str]:
+        """What a session agentlens runs is told on top of Claude Code's system prompt with decision cards on, as its
+        Claude Code starts: the card's shape, or for a goal's lead, to fill in ask_you's card fields."""
+        if not self.config.decision_cards:
+            return []
+        found = self.coordinator.role(driven.key)
+        return [coordinator_mod.CARD_INSTRUCTIONS if found is not None and found[1] is None else
+                decisions_mod.INSTRUCTION]
+
+    def _use_cards(self, driven: DrivenSession) -> None:
+        """A session takes your decision-cards setting: it reads a card at the end of each reply, and has autopilot
+        fill one in. What Claude Code is told comes as it next starts (_card_instructions)."""
+        driven.decision_cards = self.config.decision_cards
+        if not self.config.decision_cards:
+            driven.card = None
+
+    def card_for(self, key: str) -> decisions_mod.Card | None:
+        """The decision the session at `key` waits on you for, as a card; None if it waits on none, or with
+        decision cards off. A question, plan or permission prompt, from what it carries; else, while it waits
+        on you after a turn, the card its lead asked you with, or its reply's (or autopilot's for it)."""
+        driven = self.driven.get(key)
+        if driven is None or not self.config.decision_cards:
+            return None
+        found = self.coordinator.role(key)
+        goal = found[0] if found is not None else None
+        if driven.pending is not None:
+            card = decisions_mod.from_request(driven.pending, decisions_mod.last_said(driven.said_this_turn()))
+            at = driven.since
+        elif driven.state != WAITING:
+            return None
+        elif goal is not None and found[1] is None and goal.asking and goal.card:
+            card, at = decisions_mod.from_fields(goal.card, decisions_mod.COORDINATOR), None
+        else:
+            card, at = driven.card, None
+        if card is None:
+            return None
+        listed = self.sessions.get(key)
+        title = pane_title(listed, self.space_of.get(key, "")) if listed is not None else driven.title
+        # A goal's: its name first, as its panes have it. The lead goes by the goal's name.
+        named = (goal.title or "a goal") if goal is not None else ""
+        if named:
+            title = f"◆ {named}" if found[1] is None else f"◆ {named} · {title}"
+        return replace(card, key=key, title=title, at=card.at or at, goal=card.goal or named)
+
+    def open_cards(self) -> list[decisions_mod.Card]:
+        """Every open card, oldest first: the sessions' decisions, and what card_sources give."""
+        if not self.config.decision_cards:
+            return []
+        cards = [card for key in list(self.driven) if (card := self.card_for(key)) is not None]
+        for source in self.card_sources:
+            cards += list(source())
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        return sorted(cards, key=lambda c: c.at or oldest)
+
+    def card_place(self, key: str) -> str:
+        """Where the session a card is about works, as its pane's border says it."""
+        listed = self.sessions.get(key)
+        return pane_place(listed, self.space_of.get(key, "")) if listed is not None else ""
+
+    def answer_card(self, card: decisions_mod.Card, number: int = 0, text: str = "") -> bool:
+        """Your answer to a card on the decisions screen: its option `number` (from 1), or `text` you typed. It goes
+        to its session as yours, as if you'd answered in its pane: not autopilot's or the coordinator's. Whether it
+        went: not if the session has moved on from that card meanwhile."""
+        said = card.options[number - 1].label if 1 <= number <= len(card.options) else text.strip()
+        if not said:
+            return False
+        if card.answer is not None:  # a kind of entry that does its own
+            card.answer(number, said)
+            self._decided(card, said)
+            return True
+        driven = self.driven.get(card.key)
+        now = self.card_for(card.key)
+        if driven is None or now is None or now.id != card.id or now.question != card.question:
+            self.notify("Its session has moved on from it, so nothing was sent.", title=card.title or "That card",
+                        timeout=5)
+            self.cards_changed()
+            return False
+        p = driven.pending
+        if p is not None and number:
+            if p.kind == "plan" and number == 1:
+                driven.approve_plan()
+            elif p.kind == "plan":
+                driven.deny()  # keep planning
+            else:  # a permission (allow, allow always, deny) or a question's option, as the pane's numbers
+                self.answer_request(driven.key, number)
+        else:
+            self.composer_submit(driven.key, said)  # typed in its box: an answer, or your message after its turn
+        self._mark_dirty(driven.key)
+        self._decided(card, said)
+        return True
+
+    def _decided(self, card: decisions_mod.Card, said: str) -> None:
+        """You answered a card from the decisions screen."""
+        self.notify(said, title=f"Sent to {card.title or 'its session'}", timeout=4)
+        self.cards_changed()
+
+    def cards_changed(self) -> None:
+        """Show the open cards as they are now: on the decisions screen, and counted at the top of the wall."""
+        self._watch_cards(force=True)
+        self._summary()
+
+    def _watch_cards(self, force: bool = False) -> None:
+        """Draw the decisions screen again if the open cards have changed since it was drawn: not on every word a
+        reply streams in."""
+        seen = tuple((card.id, card.question) for card in self.open_cards())
+        if seen == self._cards_seen and not force:
+            return
+        self._cards_seen = seen
+        for screen in self.screen_stack:
+            if isinstance(screen, DecisionsScreen):
+                screen.paint()
+
+    def action_decisions(self) -> None:
+        if isinstance(self.screen, DecisionsScreen):
+            self.pop_screen()
+        else:
+            self.push_screen(DecisionsScreen())
+
     # Analysis screens -----------------------------------------------------------------------
 
     def request_analysis(self, callback: Callable[[Analysis], None], force: bool = False) -> None:
@@ -3954,6 +4273,8 @@ class AgentlensApp(App):
              f"({keys_mod.name('autopilot-log')})", self.action_autopilot_log),
             ("Measures", "How often your sessions call on you, how fast you answer, autopilot's answers you "
              f"corrected, approvals reverted ({keys_mod.name('measures')})", self.action_measures),
+            ("Decisions", "What your sessions wait on you to decide, as cards to answer from the list "
+             f"({keys_mod.name('decisions')})", self.action_decisions),
             ("Profile", "Your derived working style and stated preferences", self.action_profile),
             ("Rules", "Active rules; mute the ones that don't fit you", self.action_rules),
             ("Go to a session that needs you", f"The newest alert first, then each in turn ({keys_mod.name('jump')})",
@@ -3995,6 +4316,7 @@ class AgentlensApp(App):
         ]
         hidden = () if self.config.findings_and_advice else ("Report", "Advise", "Profile", "Rules")
         hidden += () if self.config.coordinator else ("New goal",)
+        hidden += () if self.config.decision_cards else ("Decisions",)
         for title, help_text, callback in commands:
             if title not in hidden:
                 yield SystemCommand(title, help_text, callback)
