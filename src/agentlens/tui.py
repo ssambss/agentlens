@@ -44,7 +44,7 @@ from textual.widgets.tree import TreeNode
 from textual.worker import WorkerFailed, get_current_worker
 
 from agentlens import activity as activity_mod, advise, analysis as analysis_mod, clipboard, commands as commands_mod
-from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
+from agentlens import attention as attention_mod, autopilot as autopilot_mod, coordinator as coordinator_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
@@ -88,6 +88,7 @@ from agentlens.tui_driven import (
     pilot_label,
 )
 from agentlens.textbox import MessageBox, TextInput
+from agentlens.tui_attention import AttentionScreen
 from agentlens.tui_keys import KeysScreen
 from agentlens.tui_settings import SettingsScreen
 from agentlens.feed import Palette, activity_log, conversation, palette_from
@@ -1331,7 +1332,7 @@ class AutopilotScreen(PacedScreen):
 
     TITLE = "Autopilot"
     SUB_TITLE = ""
-    BINDINGS = [Binding("escape", "app.pop_screen", "Back")]
+    BINDINGS = [Binding("escape", "app.pop_screen", "Back"), bind("mark", "mark_wrong", "Mark wrong")]
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -1343,6 +1344,7 @@ class AutopilotScreen(PacedScreen):
         app: AgentlensApp = self.app  # type: ignore[assignment]
         self.seen = app.pilot_seen  # new: since you last looked, though you're looking now
         self.shown: list[autopilot_mod.Entry] = []
+        self.wrong = attention_mod.marks(attention_mod.load(), attention_mod.WRONG)  # what you marked wrong (x)
         app.saw_autopilot()
         self.paint()
         self.query_one("#pilot-answers", OptionList).focus()
@@ -1357,7 +1359,8 @@ class AutopilotScreen(PacedScreen):
         head.append("What autopilot answered for you\n", style="bold")
         head.append(f"Today it answered {answered} and left {len(todays) - answered} for you. ")
         if self.shown:
-            head.append("Enter opens the session.", style="dim")
+            head.append(f"Enter opens the session; {keys_mod.name('mark')} marks the answer you're on wrong, or not.",
+                        style="dim")
         else:
             head.append(f"\nNothing yet. Once it answers a turn in a session it's on for "
                         f"({keys_mod.name('autopilot')}, or the settings), what Claude asked and what it said "
@@ -1386,7 +1389,20 @@ class AutopilotScreen(PacedScreen):
             text.append(f"  {e.where}", style="dim")
         text.append(f"\n    {e.asked or 'Claude stopped there'}\n")
         text.append(f"    → {e.said}", style=palette.you)
+        if self.wrong.get(attention_mod.pilot_ref(e.session_id, e.at)):
+            text.append("\n    ✗ you marked this wrong", style=palette.error)
         return text
+
+    def action_mark_wrong(self) -> None:
+        """Mark the answer you're on wrong, for the measures (M), or take that back."""
+        option = self.query_one("#pilot-answers", OptionList).highlighted_option
+        if option is None or not self.shown:
+            return
+        e = self.shown[int(option.id or 0)]
+        ref = attention_mod.pilot_ref(e.session_id, e.at)
+        self.wrong[ref] = not self.wrong.get(ref)
+        attention_mod.mark(ref, attention_mod.WRONG, self.wrong[ref], answered=e.at)
+        self.paint()
 
     @on(OptionList.OptionSelected, "#pilot-answers")
     def _open(self, event: OptionList.OptionSelected) -> None:
@@ -1660,6 +1676,7 @@ class AgentlensApp(App):
         bind("rules", "rules", "Rules", show=False),
         bind("usage", "usage", "Usage", show=False),
         bind("autopilot-log", "autopilot_log", "What autopilot answered", show=False),
+        bind("measures", "measures", "Measures", show=False),
         bind("toggle-sidebar", "toggle_sidebar", "Sidebar", show=False),
         bind("toggle-tools", "toggle_tools", "Tool calls", show=False),
         bind("space-prev", "space(-1)", "Prev space", show=False),
@@ -1815,6 +1832,8 @@ class AgentlensApp(App):
         self.set_interval(30, self._paint_usage)  # "resets in 2h 10m" counts down
         self.set_timer(10, self._forget_old_sessions)  # once the wall is busy with more urgent things
         self._show_version()
+        attention_mod.record(attention_mod.OPEN)  # and every few minutes: how long agentlens is open, for M
+        self.set_interval(attention_mod.BEAT_SECONDS, lambda: attention_mod.record(attention_mod.OPEN))
 
     @work(thread=True, group="version")
     def _show_version(self) -> None:
@@ -3160,6 +3179,8 @@ class AgentlensApp(App):
             self._alerts[s.session_id] = toast  # kept, so following the alert takes it down (notify doesn't return it)
             self.post_message(Notify(toast))
             self.bell()
+            if s.session_id in self.driven:  # an interruption, for the measures (M)
+                attention_mod.ring([s.session_id])
 
     def needs_you(self, s: LiveSession) -> bool:
         """Whether it waits on you, and you haven't read it since it started to. One a program runs
@@ -3768,6 +3789,10 @@ class AgentlensApp(App):
         if not isinstance(self.screen, AutopilotScreen):
             self.push_screen(AutopilotScreen())
 
+    def action_measures(self) -> None:
+        if not isinstance(self.screen, AttentionScreen):
+            self.push_screen(AttentionScreen())
+
     def open_pilot_entry(self, entry: autopilot_mod.Entry) -> None:
         """The session one of its answers was in, zoomed in, if it's still open here."""
         key = next((d.key for d in self.driven.values() if d.session_id == entry.session_id), None)
@@ -3927,6 +3952,8 @@ class AgentlensApp(App):
             ("Usage", "Your plan's session and weekly limits, and what's using them", self.action_usage),
             ("What autopilot answered", "In every session: what Claude asked, and what it said for you "
              f"({keys_mod.name('autopilot-log')})", self.action_autopilot_log),
+            ("Measures", "How often your sessions call on you, how fast you answer, autopilot's answers you "
+             f"corrected, approvals reverted ({keys_mod.name('measures')})", self.action_measures),
             ("Profile", "Your derived working style and stated preferences", self.action_profile),
             ("Rules", "Active rules; mute the ones that don't fit you", self.action_rules),
             ("Go to a session that needs you", f"The newest alert first, then each in turn ({keys_mod.name('jump')})",

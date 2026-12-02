@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import autopilot as autopilot_mod
+from agentlens import attention as attention_mod, autopilot as autopilot_mod
 from agentlens import usage
 from agentlens.adapters.claude_transcripts import (
     KEEP_PLANNING,
@@ -337,6 +337,10 @@ class DrivenSession:
         # And what it does when Claude Code stops under it, paused now: given whether that cut off a turn (one you
         # hadn't stopped, so no result comes for it), whether that turn was yours, Claude's reply so far, and why.
         self.on_stop: Callable[[DrivenSession, bool, bool, str, str], None] | None = None
+        # What it puts in the attention log (M): when it starts to need you and your answer, autopilot's answers
+        # and your corrections, the plans you approve and the commits and deliveries after them.
+        self.attention = attention_mod.Tracker(self, needs_you=(WAITING, QUESTION, APPROVAL, PERMISSION),
+                                               starting=STARTING)
 
     # Lifecycle --------------------------------------------------------------------------
 
@@ -466,6 +470,7 @@ class DrivenSession:
             if self._cancel_pilot() and self.state == WORKING:
                 self.state, self.turn_started = WAITING, None  # yours is the next turn, not one it was reading
         busy = self.state == WORKING and not by
+        self.attention.sent(by, now, busy)
         shown = f"{image_marks(len(images))} {text}".strip()
         tag = by or ("queued" if busy else "")
         self.events.append(Event(now, "you", shown.splitlines()[0][:240], shown, tag=tag))
@@ -558,6 +563,7 @@ class DrivenSession:
             # With no turn under way (a background subagent asking after one), no turn ends saying it
             # stopped, and the next turn is taken as it would be.
             self._interrupted = self._in_turn
+            self.attention.stopped()
             if self.pending and self.pending.future and not self.pending.future.done():
                 self._resolve(self._deny("Interrupted by the user.", interrupt=True))
             try:
@@ -585,6 +591,7 @@ class DrivenSession:
         p = self.pending
         if p is None or p.kind != "permission":
             return
+        self.attention.answered()
         self._resolve(self._allow(p.tool_input, p.suggestions if always else None))
 
     def deny(self, reason: str = "") -> None:
@@ -597,11 +604,13 @@ class DrivenSession:
             message = reason or "The user declined to answer."
         else:
             message = reason or "The user denied this."
+        self.attention.answered()
         self._resolve(self._deny(message))
 
     def approve_plan(self) -> None:
         p = self.pending
         if p is not None and p.kind == "plan":
+            self.attention.approved_plan()
             self._resolve(self._allow(p.tool_input, None))
 
     def choose(self, number: int) -> None:
@@ -619,6 +628,7 @@ class DrivenSession:
         q = p.current_question if p and p.kind == "question" else None
         if q is None or not text.strip():
             return
+        self.attention.answered()
         p.answers[str(q.get("question"))] = text.strip()
         if p.current_question is None:
             # The SDK's documented shape: the original questions plus answers keyed by question text.
@@ -699,7 +709,9 @@ class DrivenSession:
         if decision is not None and decision.send and self.piloted < in_a_row:
             self.piloted += 1
             self.turn_started = None  # its message starts the next turn
-            self.on_pilot(self._entry(decision.reason, decision.send))
+            entry = self._entry(decision.reason, decision.send)
+            self.on_pilot(entry)
+            self.attention.piloted(entry.session_id, entry.at)
             await self.send(decision.send, autopilot_mod.NOTE, by_autopilot=True)
             return
         if decision is not None and decision.waiting and self.work.outstanding():
@@ -911,6 +923,9 @@ class DrivenSession:
             return
         if kind == "AssistantMessage":
             if getattr(message, "parent_tool_use_id", None):
+                for block in getattr(message, "content", None) or []:  # a subagent's commits are the session's
+                    if type(block).__name__ == "ToolUseBlock":
+                        self.attention.tool_called(block.id, block.name, block.input or {})
                 # In a turn it's what the turn waits on. Outside one, the line says what it did: the turn
                 # finished, or autopilot's or the coordinator's.
                 if self.state == WORKING and self._in_turn:
@@ -933,6 +948,7 @@ class DrivenSession:
 
                 elif block_kind == "ToolUseBlock":
                     self.work.called(block.id, block.name, block.input or {})
+                    self.attention.tool_called(block.id, block.name, block.input or {})
                     summary = tool_summary(block.input or {}, self.cwd)
                     if block.name == QUESTION_TOOL:  # what it asked you, not a tool call
                         self._asked[block.id] = questions_of(block.input or {})
@@ -967,6 +983,7 @@ class DrivenSession:
                     c.get("text", "") for c in block.content or [] if isinstance(c, dict))
                 self.work.answered(block.tool_use_id, bool(getattr(block, "is_error", False)),
                                    getattr(message, "tool_use_result", None), content)
+                self.attention.tool_result(block.tool_use_id, content, bool(getattr(block, "is_error", False)))
                 questions = self._asked.pop(block.tool_use_id, None)
                 if questions is not None:
                     self.events.append(answer_event(now, questions, getattr(message, "tool_use_result", None),
@@ -1040,6 +1057,7 @@ class DrivenSession:
                 failed = str(errors[0])[:240]
                 self.events.append(Event(now, "error", failed, "\n".join(map(str, errors))))
             self._cancel_pilot()  # another turn ended meanwhile (another session's message started it)
+            self.attention.turn_ended()
             self.work.turn_ended(getattr(message, "origin", None), ours=self._sent)
             self._turn_ours, self._sent = self._sent or _started_by_its_own_work(message), False
             yours, self._yours_sent = self._yours_sent, False
@@ -1068,6 +1086,7 @@ class DrivenSession:
         now = datetime.now(timezone.utc)
         if state != self.state:
             self.since = now
+            self.attention.moved(self.state, state, now)
         if state == WORKING and self.turn_started is None:
             self.turn_started, self.turn_tokens, self._streamed = now, 0, {}
         elif state in (PAUSED, ENDED, FAILED):

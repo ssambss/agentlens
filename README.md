@@ -110,6 +110,7 @@ never shows a time.
 | `H` | history |
 | `U`, `,` | usage and what's using it; settings |
 | `D` | what [autopilot](#autopilot) answered for you, in every session |
+| `M` | [measures](#measures): how often your sessions call on you, how fast you answer, and how often what was decided turned out wrong |
 | `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
 Drag to select text and Ctrl+C copies it, over SSH too. Links open on click: web pages in
@@ -374,7 +375,8 @@ every session, newest first, each with what Claude asked and what it said for yo
     → Yes, carry on with tui_driven.py, feed.py and report.py.
 ```
 
-Enter opens that session. The turns it left you are only counted, at the top ("today it
+Enter opens that session, and `x` marks the answer you're on as wrong, for the
+[measures](#measures) (`x` again takes that back). The turns it left you are only counted, at the top ("today it
 answered 7 and left 3 for you"), since their replies say what they need. `●` marks the
 answers since you last looked, and until you do, the line at the top of the wall says how
 many (`autopilot answered 4`; clicking it opens the list). They're kept in
@@ -491,6 +493,64 @@ deploys, publishing, force-pushes, approving or submitting a change that needs r
 deletes you can't get back are always yours. Goals are
 kept in `~/.agentlens/goals.json`, so a restart brings the lead and its sessions back as they
 were.
+
+### Measures
+
+`M` shows how much the sessions agentlens runs call on you, for today and this week, next to
+last week, so you can tell whether a change to how you work (autopilot, a goal, a new way of
+being called) left you less to do or only moved it:
+
+```
+                          Today       This week   Last week
+Open                      3.2 h       14.5 h      21.0 h
+Interruptions             11          52          71
+  an hour                 3.4         3.6         3.4
+Response time, median     1m 40s      2m 05s      3m 10s
+  slowest                 22m 10s     1h 04m      1h 30m
+  answered                10 of 11    49 of 52    68 of 71
+Autopilot answered        9           40          35
+  you stopped its turn    0           2           1
+  you wrote while it ran  1           3           2
+  you marked it wrong     0           1           1
+Approvals                 3           12          15
+  reverted                0           1           0
+```
+
+- **Interruptions** are the times agentlens called you: a bell and a toast when a session
+  starts to need you while you're elsewhere. An hour is per hour agentlens was open, which it
+  notes every five minutes while it is: time your PC slept isn't counted.
+- **Response time** runs from a session starting to need you (its turn ended, a question, a
+  plan, a permission prompt) to your first answer to it: a message, or an answer to its
+  request. Ones you haven't answered yet, or that went on without you (the coordinator
+  answered, another session's message), aren't in it: "answered" says how many were.
+- **Autopilot** counts the turns it answered, and the three ways you can correct an answer,
+  each on its own: you stopped the turn its answer started, you wrote to the session while
+  that turn ran, or you marked the answer wrong in `D` (`x`). Each counts on the day it
+  answered.
+- **Approvals** are the plans you approve, the decisions you pick, and go-aheads to
+  deliver: a message after which Claude pushed or merged in that turn (yours, or one
+  autopilot or a goal's lead sent). An approval's commits are those the session made after
+  it, until your next message to that session or its next approval, as `git commit`
+  reported them, and for a go-ahead, what the push or merge took. Opening `M` looks in those
+  repos for a later commit that reverts one: `This reverts commit <sha>`, or `Revert
+  "<its subject>"`, since a rebase changes a commit's sha but not its subject. Below the
+  measures, the approvals of this week and last are listed, `✗` on the reverted ones, and
+  `x` marks the one you're on reverted, or not: what you mark stands over what git says.
+
+What it can't see:
+
+- Sessions open in a terminal or an editor. Only the ones agentlens runs count, goal leads
+  and goal sessions too.
+- Commits made other than through Claude's Bash tool, or in a turn Claude Code started by
+  itself (a background task ending); commits you make yourself in a terminal.
+- A revert made by hand rather than with `git revert`, one squashed into another commit, or
+  one in a repo agentlens can't find any more (a removed worktree is fine: its repo isn't).
+- A change undone by a new commit that doesn't say it reverts: mark that one with `x`.
+- A push or a merge in a session's later turns isn't tied to an earlier go-ahead.
+
+It's kept in `~/.agentlens/attention.jsonl`, one line an event, on this PC only: nothing
+from it leaves your machine. It's always on, so the measures have a baseline to compare
+with. Past 4 MB, it keeps the last three weeks.
 
 ## What leaves your machine
 

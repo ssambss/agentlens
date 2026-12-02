@@ -1,0 +1,381 @@
+"""The attention log and its measures (M): what's recorded as sessions run, how it's counted, the screen
+and its marks. No real CLI; git only in a temporary repo of the test's own."""
+
+import asyncio
+import json
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+from test_autopilot import by_autopilot, fake_check
+from test_driver import app_with_session, done, make, settle, started, text, until
+
+from agentlens import attention, tui as tui_mod
+from agentlens.attention import (ANSWERED, APPROVED, COMMIT, CORRECTED, DELIVERED, MARKED, NEEDS, OPEN, PILOT, RING,
+                                 SAID)
+from agentlens.autopilot import Decision
+from agentlens.driver import APPROVAL, WAITING, WORKING
+from agentlens.tui_attention import AttentionScreen, duration
+
+T0 = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)  # a Wednesday
+DAY = (T0 - timedelta(hours=1), T0 + timedelta(hours=23))
+
+
+def ev(kind, minutes=0.0, run="r1", **fields):
+    return {"at": T0 + timedelta(minutes=minutes), "kind": kind, "run": run, **fields}
+
+
+def kinds(events, *wanted):
+    return [e for e in events if e["kind"] in wanted]
+
+
+# Counting -----------------------------------------------------------------------------------------
+
+def test_open_time_joins_the_beats_and_counts_two_launches_at_once_once():
+    beat = attention.BEAT_SECONDS / 60
+    events = [ev(OPEN, 0), ev(OPEN, beat), ev(OPEN, 2 * beat),  # 10 minutes open
+              ev(OPEN, 2 * beat + 60), ev(OPEN, 3 * beat + 60),  # asleep an hour between: not open then
+              ev(OPEN, 0, run="r2"), ev(OPEN, beat, run="r2")]  # another launch at the same time
+    m = attention.measure(events, *DAY)
+    assert m.open_seconds == 3 * attention.BEAT_SECONDS
+    # Up to the last beat of a past launch, and for this one up to now.
+    now = T0 + timedelta(minutes=2)
+    assert attention.measure([ev(OPEN, 0, run=attention.RUN)], *DAY, now=now).open_seconds == 120
+
+
+def test_interruptions_are_rings_per_hour_open_and_a_batch_is_one():
+    beat = attention.BEAT_SECONDS / 60
+    events = [ev(OPEN, i * beat) for i in range(13)]  # an hour
+    events += [ev(RING, 5, sessions=["d-a"], how="bell"), ev(RING, 7, sessions=["d-b"], how="bell"),
+               ev(RING, 9, sessions=["d-a", "d-b", "d-c"], how="batch")]
+    m = attention.measure(events, *DAY)
+    assert (m.rings, m.per_hour) == (3, 3.0)
+    assert attention.measure([ev(RING, 5)], *DAY).per_hour is None  # never open long enough to say
+
+
+def test_response_time_is_from_when_it_asked_to_your_first_answer():
+    asked = lambda minutes: (T0 + timedelta(minutes=minutes)).isoformat()  # noqa: E731
+    events = [ev(NEEDS, 0, session="d-a"), ev(ANSWERED, 1, session="d-a", asked=asked(0), waited=60),
+              ev(NEEDS, 2, session="d-b"), ev(ANSWERED, 12, session="d-b", asked=asked(2), waited=600),
+              ev(NEEDS, 3, session="d-a"), ev(ANSWERED, 5, session="d-a", asked=asked(3), waited=120),
+              ev(NEEDS, 20, session="d-c")]  # not answered yet
+    m = attention.measure(events, *DAY)
+    assert (m.asked, len(m.waits), m.median_wait, m.slowest_wait) == (4, 3, 120, 600)
+    # Asked yesterday and answered today counts yesterday: when batched, from when it was asked.
+    late = [ev(NEEDS, -24 * 60), ev(ANSWERED, 5, asked=asked(-24 * 60), waited=86_700)]
+    assert attention.measure(late, *DAY).waits == []
+
+
+def test_autopilot_corrections_are_counted_each_way_and_once_an_answer():
+    answered = (T0 + timedelta(minutes=1)).isoformat()
+    events = [ev(PILOT, 1, ref="a1"), ev(PILOT, 2, ref="a2"), ev(PILOT, 3, ref="a3"), ev(PILOT, 4, ref="a4"),
+              ev(CORRECTED, 1.5, ref="a1", how="wrote", answered=answered),
+              ev(CORRECTED, 1.6, ref="a1", how="stopped", answered=answered),
+              ev(CORRECTED, 2.5, ref="a2", how="stopped", answered=(T0 + timedelta(minutes=2)).isoformat()),
+              ev(MARKED, 9, ref="a3", **{"as": "wrong"}, on=True, answered=(T0 + timedelta(minutes=3)).isoformat()),
+              ev(MARKED, 9, ref="a4", **{"as": "wrong"}, on=True, answered=(T0 + timedelta(minutes=4)).isoformat()),
+              ev(MARKED, 10, ref="a4", **{"as": "wrong"}, on=False, answered=(T0 + timedelta(minutes=4)).isoformat())]
+    m = attention.measure(events, *DAY)
+    assert (m.piloted, m.stopped, m.wrote, m.wrong, m.corrected) == (4, 2, 1, 1, 3)
+    # A correction counts with its answer: tomorrow's mark on today's answer is today's.
+    tomorrow = (DAY[1], DAY[1] + timedelta(days=1))
+    assert attention.measure(events, *tomorrow).wrong == 0
+
+
+def test_an_approval_is_reverted_when_git_says_so_unless_you_marked_otherwise():
+    events = [ev(APPROVED, 0, id="p1"), ev(APPROVED, 1, id="p2"), ev(APPROVED, 2, id="p3"),
+              ev(attention.REVERTED, 50, ref="p1", by="abc1234"), ev(attention.REVERTED, 50, ref="p2", by="def5678"),
+              ev(MARKED, 60, ref="p2", **{"as": "reverted"}, on=False),  # not really: you said so
+              ev(MARKED, 60, ref="p3", **{"as": "reverted"}, on=True)]  # reverted some way git doesn't show
+    m = attention.measure(events, *DAY)
+    assert (m.approvals, m.reverted) == (3, 2)
+
+
+def test_the_periods_are_today_this_week_from_monday_and_last_week():
+    (today, t0, t1), (week, w0, w1), (last, l0, l1) = attention.periods(T0)
+    assert (today, week, last) == ("Today", "This week", "Last week")
+    assert w0.weekday() == 0 and w0 <= t0 < t1 <= w1 and l1 == w0 and (w1 - w0) == (l1 - l0) == timedelta(days=7)
+
+
+def test_an_approvals_commits_are_those_up_to_your_next_message_or_its_next_approval():
+    events = [ev(APPROVED, 0, session="d-a", id="plan", how="plan", cwd="R"),
+              ev(COMMIT, 1, session="d-a", sha="aaaaaaa", subject="One", repo="R"),
+              ev(COMMIT, 1, session="d-b", sha="bbbbbbb", subject="Elsewhere", repo="R"),  # another session's
+              ev(COMMIT, 2, session="d-a", sha="ccccccc", subject="Two", repo="R"),
+              ev(SAID, 3, session="d-a"),  # your next message: what comes after is that one's
+              ev(COMMIT, 4, session="d-a", sha="ddddddd", subject="Unasked", repo="R"),
+              # A go-ahead to deliver is recorded at its turn's end, timed at the message that started it.
+              ev(SAID, 5, session="d-a"), ev(APPROVED, 5, session="d-a", id="go", how="deliver", cwd="R"),
+              ev(COMMIT, 6, session="d-a", sha="eeeeeee", subject="Three", repo="R"),
+              ev(DELIVERED, 7, session="d-a", ranges=["aaaaaaa..eeeeeee"], repo="R")]
+    found = {a.id: a for a in attention.approvals(sorted(events, key=lambda e: e["at"]))}
+    assert [sha for sha, _, _ in found["plan"].commits] == ["aaaaaaa", "ccccccc"]
+    assert [sha for sha, _, _ in found["go"].commits] == ["eeeeeee"]
+    assert found["go"].ranges == [("aaaaaaa..eeeeeee", "R")]
+
+
+def test_the_log_is_kept_whole_lines_and_cut_back_to_the_last_weeks(isolated_home, monkeypatch):
+    attention.record(OPEN, at=T0 - timedelta(days=40))
+    attention.ring(["d-a"], at=T0)
+    attention.record(OPEN, at=T0 + timedelta(minutes=1))
+    lines = attention.log_path().read_text(encoding="utf-8").splitlines()
+    assert all(line.startswith(attention.LINE_START) for line in lines) and json.loads(lines[1])["sessions"] == ["d-a"]
+    assert [e["kind"] for e in attention.load()] == [OPEN, RING, OPEN]
+    monkeypatch.setattr(attention, "TRIM_BYTES", 10)
+    attention.record(OPEN, at=T0 + timedelta(minutes=2))
+    # Past the limit even so: the newest half of the last KEEP_DAYS days.
+    assert [e["at"] for e in attention.load()] == [T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)]
+    monkeypatch.setattr(attention, "TRIM_BYTES", 200)  # three of these lines are more, two well under
+    attention.log_path().unlink()
+    for at in (T0 - timedelta(days=40), T0 - timedelta(days=10), T0):
+        attention.record(OPEN, at=at)
+    assert [e["at"] for e in attention.load()] == [T0 - timedelta(days=10), T0]  # the last KEEP_DAYS days
+
+
+# Finding reverts ------------------------------------------------------------------------------------
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    git(folder, "init", "-q", "-b", "main")
+    git(folder, "config", "user.email", "test@example.com")
+    git(folder, "config", "user.name", "Test")
+    git(folder, "config", "commit.gpgsign", "false")
+    return folder
+
+
+def commit(repo, name, subject):
+    (repo / name).write_text(subject, encoding="utf-8")
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", subject)
+    return git(repo, "rev-parse", "--short", "HEAD")
+
+
+def test_reverts_are_found_by_the_sha_reverted_or_a_rebased_commits_subject(isolated_home, repo):
+    now = datetime.now(timezone.utc)
+    commit(repo, "a.txt", "Start")
+    first = commit(repo, "b.txt", "The parser keeps comments")
+    second = commit(repo, "c.txt", "The wall shows the time")
+    kept = commit(repo, "d.txt", "Nothing reverts this")
+    git(repo, "revert", "--no-edit", first)
+    # A rebase gives a commit a new sha: its revert names that one, and only the subject is the same.
+    git(repo, "checkout", "-q", "-b", "rebased", second + "~1")
+    git(repo, "cherry-pick", second)
+    git(repo, "revert", "--no-edit", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    for ref, (sha, subject) in {"p1": (first, "The parser keeps comments"),
+                                "p2": (second, "The wall shows the time"),
+                                "p3": (kept, "Nothing reverts this")}.items():
+        attention.record(APPROVED, "d-" + ref, at=now - timedelta(hours=1), id=ref, how="plan", cwd=str(repo))
+        attention.record(COMMIT, "d-" + ref, at=now - timedelta(minutes=50), sha=sha, subject=subject, repo=str(repo))
+    found = attention.find_reverts(attention.load(), now)
+    assert sorted(e["ref"] for e in found) == ["p1", "p2"]
+    assert attention.find_reverts(attention.load(), now) == []  # found once, and kept
+    assert attention.measure(attention.load(), now - timedelta(days=1), now + timedelta(days=1)).reverted == 2
+
+
+def test_a_delivery_reverted_is_found_through_the_range_it_took(isolated_home, repo):
+    now = datetime.now(timezone.utc)
+    base = commit(repo, "a.txt", "Start")
+    git(repo, "checkout", "-q", "-b", "work")
+    commit(repo, "b.txt", "Delivered then regretted")
+    tip = commit(repo, "c.txt", "Delivered and kept")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "work")
+    git(repo, "revert", "--no-edit", "HEAD~1")
+    attention.record(APPROVED, "d-a", at=now - timedelta(hours=1), id="go", how="deliver", cwd=str(repo))
+    attention.record(DELIVERED, "d-a", at=now - timedelta(minutes=59), ranges=[f"{base}..{tip}"], repo=str(repo))
+    assert [e["ref"] for e in attention.find_reverts(attention.load(), now)] == ["go"]
+
+
+# What a session records -------------------------------------------------------------------------------
+
+def bash(call, command):
+    return AssistantMessage([ToolUseBlock(call, "Bash", {"command": command})], "claude-opus-5-5")
+
+
+def output(call, said, is_error=False):
+    return UserMessage([ToolResultBlock(call, said, is_error=is_error)])
+
+
+def test_a_session_records_when_it_needs_you_and_your_first_answer(isolated_home):
+    async def go():
+        d, _ = make({"hi": [text("Which one?"), done()], "the first": [text("Done."), done()]})
+        await d.start("hi")
+        await settle(lambda: d.state == WAITING and d.events[-1].text == "Which one?")
+        await asyncio.sleep(0.05)
+        await d.send("the first")
+        await settle(lambda: d.state == WAITING and d.events[-1].text == "Done.")
+        await d.close()
+    asyncio.run(go())
+    events = attention.load()
+    # Ready as it started isn't needing you; the turn that ended is, until you answered it.
+    assert [e["state"] for e in kinds(events, NEEDS)] == [WAITING, WAITING]
+    [answer] = kinds(events, ANSWERED)
+    assert answer["waited"] >= 0.05 and len(kinds(events, SAID)) == 2
+
+
+def test_stopping_or_writing_to_autopilots_turn_corrects_its_answer(isolated_home):
+    decide, _ = fake_check(Decision("go on", "Claude asked whether to go on"))
+    scripts = {"go": [text("Next?"), done()],
+               by_autopilot("go on"): [("pause", 0.3), text("Went on."), done()],
+               "not that way": [text("Changed course."), done()]}
+
+    async def go():
+        d, _ = make(scripts, autopilot="balanced", decide=decide)
+        await d.start("go")
+        await settle(lambda: d.state == WORKING and d.events[-1].text == "go on")
+        await d.send("not that way")  # while its turn runs
+        await d.interrupt()
+        await settle(lambda: d.state != WORKING, steps=500)
+        await d.close()
+    asyncio.run(go())
+    events = attention.load()
+    [pilot] = kinds(events, PILOT)
+    assert sorted(e["how"] for e in kinds(events, CORRECTED)) == ["stopped", "wrote"]
+    assert {e["ref"] for e in kinds(events, CORRECTED)} == {pilot["ref"]}
+    m = attention.measure(events, pilot["at"] - timedelta(hours=1), pilot["at"] + timedelta(hours=1))
+    assert (m.piloted, m.stopped, m.wrote, m.corrected) == (1, 1, 1, 1)
+
+
+def test_a_plan_you_approve_and_a_go_ahead_to_deliver_are_approvals_with_their_commits(isolated_home):
+    plan = {"plan": "## Split the parser"}
+    scripts = {"split it": [("ask", "ExitPlanMode", plan), bash("c1", "git add -A && git commit -m 'Split'"),
+                            output("c1", "[split 1a2b3c4] The parser is split in two\n 2 files changed"),
+                            text("Committed. Shall I merge it?"), done()],
+               "yes, merge": [bash("c2", "git merge --ff-only split"),
+                              output("c2", "Updating 70fc49b..1a2b3c4\nFast-forward"), text("Merged."), done()]}
+
+    async def go():
+        d, _ = make(scripts)
+        await d.start("split it")
+        await settle(lambda: d.state == APPROVAL)
+        d.approve_plan()
+        await settle(lambda: d.state == WAITING and d.events[-1].text == "Committed. Shall I merge it?")
+        await d.send("yes, merge")
+        await settle(lambda: d.state == WAITING and d.events[-1].text == "Merged.")
+        await d.close()
+    asyncio.run(go())
+    events = attention.load()
+    assert [(e["how"], e["by"]) for e in kinds(events, APPROVED)] == [("plan", "you"), ("deliver", "you")]
+    [plan_approval, go_ahead] = attention.approvals(events)
+    assert plan_approval.commits == [("1a2b3c4", "The parser is split in two", "D:/work/demo")]
+    assert go_ahead.ranges == [("70fc49b..1a2b3c4", "D:/work/demo")]
+    assert go_ahead.event["what"] == "git merge --ff-only split"
+
+
+def test_a_failed_push_and_a_turn_claude_started_itself_are_no_go_ahead(isolated_home):
+    d, _ = make({})
+    d.handle(bash("c1", "git push origin main"))  # nobody's message started this turn
+    d.handle(output("c1", "To github.com:x/y\n   70fc49b..1a2b3c4  main -> main"))
+    d.attention.sent("", T0, busy=False)
+    d.handle(bash("c2", "git push"))
+    d.handle(output("c2", "rejected", is_error=True))
+    assert kinds(attention.load(), APPROVED) == []
+
+
+# The screens ------------------------------------------------------------------------------------------
+
+def head(screen):
+    return screen.query_one("#attention-head").content.plain
+
+
+def row(table, label):
+    """A measure's values, by column: Today, This week, Last week."""
+    line = next(ln for ln in table.splitlines() if ln.startswith(label))
+    return line[len(label):].split()
+
+
+def test_x_in_d_marks_an_answer_wrong_and_m_counts_it(projects, tmp_path, isolated_home):
+    app, folder, _ = app_with_session(projects, tmp_path, {
+        "go": [text("Fixed parser.py. Should I go on with cli.py?"), done()],
+        by_autopilot("Yes, go on."): [text("All fixed."), done()]})
+    app.decide, _ = fake_check(Decision("Yes, go on.", "Claude asked whether to go on with cli.py"),
+                               Decision("", "Claude fixed all of it"))
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            app.config.autopilot = "balanced"
+            await started(app, pilot, folder, "go")
+            await until(pilot, lambda: len(app.pilot_log) == 2)
+            await pilot.press("D")
+            await until(pilot, lambda: isinstance(app.screen, tui_mod.AutopilotScreen))
+            await pilot.press("x")
+            await pilot.pause(0.1)
+            answers = app.screen.query_one("#pilot-answers")
+            assert "✗ you marked this wrong" in answers.get_option_at_index(0).prompt.plain
+            assert "x marks the answer you're on wrong" in app.screen.query_one("#pilot-head").content.plain
+            await pilot.press("escape", "M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
+            table = head(app.screen)
+            assert row(table, "Autopilot answered")[:2] == ["1", "1"]
+            assert row(table, "  you marked it wrong")[:2] == ["1", "1"]
+            assert row(table, "  you stopped its turn")[:2] == ["0", "0"]
+            assert "Kept on this PC only" in table
+            await pilot.press("escape", "D", "x")  # taken back
+            await pilot.pause(0.1)
+            assert "marked this wrong" not in app.screen.query_one("#pilot-answers").get_option_at_index(0).prompt.plain
+            await pilot.press("escape", "M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
+            assert row(head(app.screen), "  you marked it wrong")[:2] == ["0", "0"]
+
+    asyncio.run(go())
+
+
+def test_m_lists_the_approvals_and_x_marks_one_reverted(projects, tmp_path, isolated_home):
+    now = datetime.now(timezone.utc)
+    attention.record(APPROVED, "d-a", at=now - timedelta(minutes=5), id="p1", how="plan", by="you",
+                     title="Split the parser", where="agentlens", cwd=str(tmp_path))
+    attention.record(COMMIT, "d-a", at=now - timedelta(minutes=4), sha="1a2b3c4", subject="Split", repo=str(tmp_path))
+    app, _, _ = app_with_session(projects, tmp_path)
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.press("M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
+            listing = app.screen.query_one("#attention-approvals")
+            shown = listing.get_option_at_index(0).prompt.plain
+            assert "plan approved" in shown and "Split the parser" in shown and "1 commit" in shown
+            assert not shown.startswith("✗") and row(head(app.screen), "Approvals")[:2] == ["1", "1"]
+            assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
+            await pilot.press("x")
+            await pilot.pause(0.1)
+            assert listing.get_option_at_index(0).prompt.plain.startswith("✗")
+            assert "you marked it reverted" in listing.get_option_at_index(0).prompt.plain
+            assert row(head(app.screen), "  reverted")[:2] == ["1", "1"]
+            await pilot.press("x")
+            await pilot.pause(0.1)
+            assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
+
+    asyncio.run(go())
+
+
+def test_a_ring_for_a_session_agentlens_runs_is_an_interruption(projects, tmp_path, isolated_home):
+    app, folder, _ = app_with_session(projects, tmp_path, {"slow": [("pause", 0.5), text("Done."), done()]})
+    app.bell = lambda: None
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            slow = await started(app, pilot, folder, "slow")
+            other = await started(app, pilot, folder)  # where you are when the slow one ends its turn
+            app._focus_key(other.key)
+            await until(pilot, lambda: slow.state == WAITING and slow.events[-1].text == "Done.")
+            await until(pilot, lambda: slow.key in app._alerts)
+            [rang] = kinds(attention.load(), RING)
+            assert rang["sessions"] == [slow.key] and rang["how"] == "bell"
+            assert kinds(attention.load(), OPEN)  # agentlens is open: counted from its launch
+            await pilot.press("M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
+            assert row(head(app.screen), "Interruptions")[:2] == ["1", "1"]
+
+    asyncio.run(go())
+
+
+def test_durations_read_short():
+    assert [duration(s) for s in (None, 42, 200, 3 * 3600 + 5 * 60)] == ["-", "42s", "3m 20s", "3h 05m"]
