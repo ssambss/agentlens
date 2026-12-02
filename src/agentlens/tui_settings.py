@@ -21,7 +21,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
-from agentlens import budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, settings_file
+from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
 from agentlens import coordinator as coordinator_mod
@@ -35,6 +35,7 @@ OWN_KEYS = "own"  # the keys option for keys you changed one by one
 AUTO_EDITOR = ""  # the editor option for $VISUAL, $EDITOR or the first one installed
 OWN_EDITOR = "own"  # the editor option for a command of your own
 JUDGE = ""  # the style option that leaves it to agentlens, from your sessions
+AT_TIMES = "times"  # the alerts option for batches at times of day you type
 USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), ("Every 5 minutes", 5.0),
                  ("Every 10 minutes", 10.0), ("Every 15 minutes", 15.0), ("Every 30 minutes", 30.0)]
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
@@ -214,6 +215,19 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "Claude Code next starts for them; a goal's lead fills it in when it asks you. With "
                          "autopilot on, a turn it leaves you whose reply has no card gets one from the same check.",
                          classes="settings-note")
+            batches = [("At once", 0)] + [(f"Batched, {label}", minutes)
+                                          for minutes, label in batching.INTERVALS.items()]
+            if cfg.batch_minutes and cfg.batch_minutes not in batching.INTERVALS:
+                batches.append((f"Batched, every {cfg.batch_minutes} minutes", cfg.batch_minutes))
+            batches.append(("Batched, at times you pick", AT_TIMES))
+            picked = AT_TIMES if cfg.batch_times else cfg.batch_minutes
+            yield row("Alerts", Select(batches, value=picked, allow_blank=False, compact=True, id="set-batch",
+                                       disabled=not cfg.decision_cards))
+            times = row("", TextInput(" ".join(cfg.batch_times), placeholder="9:00 12:00 15:30", compact=True,
+                                      id="set-batch-times"), id="set-batch-own")
+            times.display = picked == AT_TIMES
+            yield times
+            yield Static(id="set-batch-note", classes="settings-note")
             yield row("Assumptions", Checkbox("Assume and flag", cfg.assume_and_flag, compact=True, id="set-assume"))
             yield Static("The sessions agentlens runs make the choices that can easily be undone themselves and "
                          "keep working, stopping only for what can't be undone or what they can't go on without you. "
@@ -260,6 +274,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._paint_sample()
         self._show_editor()
         self._show_keys_note()
+        self._show_batch()
 
     def _set(self, name: str, value: object) -> None:
         self._app.change_setting(name, value)
@@ -368,6 +383,54 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if event.value != self._app.config.autopilot:
             self._set("autopilot", event.value)
 
+    @on(Select.Changed, "#set-batch")
+    def _batch(self, event: Select.Changed) -> None:
+        at_times = event.value == AT_TIMES
+        self.query_one("#set-batch-own").display = at_times
+        cfg = self._app.config
+        if at_times:
+            typed = batching.parse_times(self.query_one("#set-batch-times", Input).value)
+            if typed and typed != cfg.batch_times:
+                self._app.change_batch(0, typed)
+            elif not typed:
+                self.query_one("#set-batch-times", Input).focus()  # nothing to batch at until you type the times
+        elif (event.value, []) != (cfg.batch_minutes, cfg.batch_times):
+            self._app.change_batch(int(event.value), [])  # type: ignore[arg-type]
+        self._show_batch()
+
+    @on(Input.Changed, "#set-batch-times")
+    def _batch_times(self, event: Input.Changed) -> None:
+        if self.query_one("#set-batch", Select).value != AT_TIMES:
+            return
+        typed = batching.parse_times(event.value)
+        if typed and typed != self._app.config.batch_times:  # kept as it was while what you type isn't times
+            self._app.change_batch(0, typed)
+        self._show_batch()
+
+    def _show_batch(self) -> None:
+        cfg = self._app.config
+        select = self.query_one("#set-batch", Select)
+        select.disabled = not cfg.decision_cards
+        cards = keys_mod.name("decisions")
+        note = ("With decision cards on, a session agentlens runs that starts needing you calls you at once, or "
+                f"batched: its card joins Decisions ({cards}) quietly, and at each batch time with any waiting, one "
+                "bell and one toast call you for them all. Batches go by the clock: every 30 minutes is at :00 and "
+                ":30. A card marked urgent, and any while nothing of yours is at work, call you at once anyway, as "
+                f"sessions in a terminal or an editor always do. {cards} opens the list any time.")
+        # What's in effect first, and before that, why what you're typing isn't yet.
+        schedule = self._app.batch_schedule()
+        if schedule.batched:
+            note = f"Batched {schedule.describe()}. " + note
+        elif not cfg.decision_cards and (cfg.batch_minutes or cfg.batch_times):
+            note = "Off while decision cards are: it calls you at once. " + note
+        if select.value == AT_TIMES:
+            typed = batching.parse_times(self.query_one("#set-batch-times", Input).value)
+            if typed is None:
+                note = "Times of day as 9:00 or 14:30, with spaces or commas between them. " + note
+            elif not typed:
+                note = "Type the times of day to call you at, as 9:00 12:00 15:30. " + note
+        self.query_one("#set-batch-note", Static).update(note)
+
     @on(Select.Changed, "#set-editor-pick")
     def _editor(self, event: Select.Changed) -> None:
         own = event.value == OWN_EDITOR
@@ -421,6 +484,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 self._set(name, event.value)
                 self._show_editor()
                 self.query_one("#set-new-goal", Checkbox).disabled = not self._app.config.coordinator
+                self._show_batch()  # batched only with decision cards on
                 for widget in self.query(".aims"):
                     widget.display = self._app.config.findings_and_advice
             return
@@ -463,6 +527,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     async def _show_file_changes(self) -> None:
         await self.recompose()  # with what you changed in the file
         self._paint_sample()
+        self._show_batch()
 
     def _transfer_file(self) -> Path:
         # Quoted, as Windows' Copy as path gives it.

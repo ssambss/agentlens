@@ -34,6 +34,7 @@ NAMES = {
     "findings_and_advice": "findings and advice", "autopilot": "autopilot", "coordinator": "the coordinator",
     "new_offers_goal": "whether the new-session dialog starts goals too", "decision_cards": "decision cards",
     "assume_and_flag": "assume and flag",
+    "batch_minutes": "when alerts are batched", "batch_times": "the times of day alerts are batched for",
     "goals": "goals",
     "style": "style", "mute": "muted rules",
     "thresholds": "rule thresholds",

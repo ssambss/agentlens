@@ -184,8 +184,9 @@ Everything else is on the settings screen (`,`), saved as you pick:
   and Space goes to a session that needs you), and a way into the keys list.
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
   [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you, and
-  [assume and flag](#assume-and-flag), off until you turn them on.
+  [decision cards](#decision-cards) for their questions to you,
+  [assume and flag](#assume-and-flag), and [batched alerts](#batched-alerts), off until you
+  turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -549,6 +550,58 @@ already open from when they next start, as they all do when you reopen agentlens
 nothing is told and nothing is listed, and sessions work as before. Only the sessions
 agentlens runs have cards. Sessions in a terminal or an editor stay as they are.
 
+### Batched alerts
+
+With decision cards on, each session that starts needing you calls you at once: a bell, and a
+toast over whatever you're doing. With several sessions running, that's a call every few
+minutes. Batched, they wait for set times instead, and one call covers them all:
+
+```
+2 decisions waiting
+Parser speed-up: Which cache should the parser use?
+Docs move: Which docs site should we move to?
+ Decide   or press b
+```
+
+Pick it in the settings, under Experimental, below decision cards: **Alerts** at once, as it
+always was, or batched every 15 or 30 minutes, every hour or every 2 hours, or at times of day
+you type (`9:00 12:00 15:30`). Batches go by the clock: every 30 minutes is at :00 and :30,
+whenever you started.
+
+Batched, a session that starts needing you doesn't ring. Its card joins the decisions list
+quietly, and the line at the top of the wall counts it with the others (`3 to decide`). At each
+batch time with anything waiting, one bell and one toast say how many, and Decide opens the
+list. A batch time with nothing waiting passes without a sound. `b` opens the list any time, and
+its top line says what's queued and when the next batch is, by the clock:
+
+```
+What your sessions wait on you to decide  ·  2 queued for the next batch, at 14:30
+```
+
+Some still call you at once:
+
+- **An urgent card.** The session, a goal's lead or autopilot marks a card urgent when waiting
+  on it holds up other work or it's time-sensitive.
+- **Any, while nothing of yours is at work.** With no session working or waiting on its agents,
+  everything waits on you, so holding them back only wastes your time. Once the last one at
+  work stops, what was held calls you with it, in one go.
+
+What's queued is what started needing you since the last batch. One you answer or open before
+then, in its pane or from the list, leaves the queue. At the batch time, one you're already
+looking at doesn't call you: the session you're on, or its card on the list while it's open.
+One that waits on you without a card, like a turn that ended with nothing to decide, waits for
+the batch too, and the toast names it: `j` goes to it. [Assumptions to
+review](#assume-and-flag) never call you, as they hold nothing up, but a batch's toast says
+how many there are, since it sends you to the list anyway.
+
+Only the sessions agentlens runs are batched, goal leads and goal sessions too. Sessions in a
+terminal or an editor call you at once, as they always did, though while one of them works, it
+counts as yours at work. With decision cards off, everything calls you at once.
+
+In the [measures](#measures), a batch's call is one interruption, however many sessions it's
+for, and a response time still runs from when the session asked, not from the call, so what
+batching costs you in waiting shows there too.
+
 ### Measures
 
 `M` shows how much the sessions agentlens runs call on you, for today and this week, next to
@@ -572,12 +625,15 @@ Approvals                 3           12          15
 ```
 
 - **Interruptions** are the times agentlens called you: a bell and a toast when a session
-  starts to need you while you're elsewhere. An hour is per hour agentlens was open, which it
-  notes every five minutes while it is: time your PC slept isn't counted.
+  starts to need you while you're elsewhere, or one for a whole [batch](#batched-alerts). An
+  hour is per hour agentlens was open, which it notes every five minutes while it is: time your
+  PC slept isn't counted.
 - **Response time** runs from a session starting to need you (its turn ended, a question, a
   plan, a permission prompt) to your first answer to it: a message, or an answer to its
   request. Ones you haven't answered yet, or that went on without you (the coordinator
-  answered, another session's message), aren't in it: "answered" says how many were.
+  answered, another session's message), aren't in it: "answered" says how many were. One held
+  for a [batch](#batched-alerts) counts from when it started to need you too, not from the
+  batch's call.
 - **Autopilot** counts the turns it answered, and the three ways you can correct an answer,
   each on its own: you stopped the turn its answer started, you wrote to the session while
   that turn ran, or you marked the answer wrong in `D` (`x`). Each counts on the day it

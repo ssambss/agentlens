@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from agentlens import keys as keys_mod
+from agentlens import batching, keys as keys_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.preferences import home, write_whole
 
@@ -52,6 +52,10 @@ HEADER = """\
 #   answer without opening the session. Experimental.
 # assume_and_flag: the sessions agentlens runs make the choices that can be undone themselves and list them
 #   as assumptions, for you to review; a goal's lead answers its sessions' such questions. Experimental.
+# batch_minutes, batch_times: with decision cards on, a session agentlens runs that starts needing you
+#   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
+#   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
+#   is at work, ring at once anyway. Experimental.
 """
 
 # How far back History goes, as the settings screen offers it: days, and what that is.
@@ -198,7 +202,8 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 # Not this PC's spaces (its folders), its Claude Code, or its sessions.
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
-            "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards", "assume_and_flag")
+            "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards", "assume_and_flag",
+            "batch_minutes", "batch_times")
 
 
 @dataclass
@@ -253,6 +258,10 @@ class Config:
     decision_cards: bool = False  # experimental: questions to you as cards, which b lists (agentlens.decisions)
     # Experimental: the sessions agentlens runs decide what can be undone themselves and list it as assumptions.
     assume_and_flag: bool = False
+    # Experimental, with decision cards on: alerts batched every so many minutes on the clock, or at times of day
+    # ("9:00"), which go first. 0 and none: at once (agentlens.batching).
+    batch_minutes: int = 0
+    batch_times: list[str] = field(default_factory=list)
     spaces: list[Space] = field(default_factory=list)
     # Sessions agentlens runs, restored (paused) on the next launch until you end or detach them.
     driven_sessions: list[dict] = field(default_factory=list)
@@ -371,6 +380,9 @@ def parse(data: dict, path: Path | None = None) -> Config:
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         assume_and_flag=bool(data.get("assume_and_flag", defaults.assume_and_flag)),
+        batch_minutes=_days(data.get("batch_minutes"), defaults.batch_minutes),
+        batch_times=[t for v in (data.get("batch_times") or []) if (t := batching.from_yaml(v)) is not None]
+        if isinstance(data.get("batch_times"), list) else [],
         spaces=spaces,
         driven_sessions=[
             # Not "autopilot": saved before the setting was for every session, that was the setting's.

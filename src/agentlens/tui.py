@@ -47,7 +47,7 @@ from textual.worker import WorkerFailed, get_current_worker
 from agentlens import activity as activity_mod, advise, analysis as analysis_mod, clipboard, commands as commands_mod
 from agentlens import assumptions as assumptions_mod, attention as attention_mod
 from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
-from agentlens import decisions as decisions_mod
+from agentlens import batching, decisions as decisions_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
@@ -1412,6 +1412,18 @@ class AutopilotScreen(PacedScreen):
         self.app.open_pilot_entry(self.shown[int(event.option.id or 0)])  # type: ignore[attr-defined]
 
 
+BATCH_LINES = 3  # the sessions a batch's toast names, oldest first; the rest it counts
+
+
+def waits_how(s: LiveSession) -> str:
+    """How a session waits on you, after its name in an alert."""
+    return {QUESTION: "has a question", APPROVAL: "has a plan to approve"}.get(s.state, "is waiting on you")
+
+
+def shortened(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most - 1].rstrip() + "…"
+
+
 # Who wrote a card, after the session's name on it: nothing for Claude's own, which the session wrote.
 CARD_BY = {decisions_mod.AUTOPILOT: "card by autopilot", decisions_mod.COORDINATOR: "the coordinator asks"}
 
@@ -1501,7 +1513,10 @@ class DecisionsScreen(PacedScreen):
         self.shown = app.open_cards()
         today = datetime.now(timezone.utc).astimezone().date()
         head = Text()
-        head.append("What your sessions wait on you to decide\n", style="bold")
+        head.append("What your sessions wait on you to decide", style="bold")
+        if batched := app.batch_line():
+            head.append(f"  ·  {batched}", style=app.palette.notice)
+        head.append("\n")
         if self.shown:
             head.append(f"{counted(len(self.shown), 'card')}, oldest first. ")
             head.append(f"A number picks that option on the card you're on and sends it as your answer, "
@@ -1906,6 +1921,13 @@ class AgentlensApp(App):
         self.jobs = activity_mod.Jobs()  # what it's doing in the background, for the line at the top
         self._seen_states: dict[str, str] = {}
         self._alerts: dict[str, Notification] = {}  # sessions whose alert you haven't followed yet: its toast
+        # Batched alerts (the setting, with decision cards on): sessions agentlens runs that started needing you
+        # since the last batch, held for the next one, and since when; when that is; and the batch's toast, up
+        # until you follow it or nothing it called you for needs you any more.
+        self._held: dict[str, datetime] = {}
+        self._next_batch: datetime | None = None
+        self._batch_toast: Notification | None = None
+        self._batch_rung: set[str] = set()
         self.read = ReadSessions()  # sessions needing you that you've read: they don't count until they next do
         self.pilot_log = autopilot_mod.load()  # what autopilot decided, oldest first: D lists its answers
         self.pilot_seen = autopilot_mod.load_seen()  # when you last had that list open
@@ -2017,6 +2039,9 @@ class AgentlensApp(App):
         self._show_version()
         attention_mod.record(attention_mod.OPEN)  # and every few minutes: how long agentlens is open, for M
         self.set_interval(attention_mod.BEAT_SECONDS, lambda: attention_mod.record(attention_mod.OPEN))
+        self._schedule_batch()
+        # By the clock, not a timer: a PC that slept past a batch time rings for it as it wakes.
+        self.set_interval(batching.TICK_SECONDS, self._batch_check)
 
     @work(thread=True, group="version")
     def _show_version(self) -> None:
@@ -2160,9 +2185,11 @@ class AgentlensApp(App):
                 if found is not None and found[1] is None:  # a goal's lead: its ask_you takes a card's fields
                     driven.options_extra = self.coordinator.lead_options(found[0])
                 self._use_cards(driven)
-            self.cards_changed()
+            self._batch_changed()  # batched only with cards on
         elif name == "assume_and_flag":
             self.cards_changed()  # the assumptions to review show while it's on
+        elif name in ("batch_minutes", "batch_times"):  # an import: the settings screen uses change_batch
+            self._batch_changed()
 
     def _autopilot_for_all(self, level: str) -> None:
         """Your setting changed: the sessions here without their own level take it, from their next
@@ -2330,6 +2357,7 @@ class AgentlensApp(App):
         self.sessions = {s.session_id: s for s in sessions}
         for sid in [sid for sid in self._alerts if sid not in self.sessions]:
             self._drop_alert(sid)
+        self._batch_check()
         if generation is not None and not first_look:  # a fresh listing, read in full
             self.read.keep_only(self.sessions)
         self._update_sidebar()
@@ -2623,6 +2651,7 @@ class AgentlensApp(App):
                 self.screen.show(live, now)
         self._update_sidebar()
         self._watch_cards()
+        self._batch_check()
         self._summary()
 
     def _focused_driven(self, strict: bool = False) -> DrivenSession | None:
@@ -3369,25 +3398,168 @@ class AgentlensApp(App):
         # A session that has just connected (brought here, continued from History) is ready, not
         # waiting on an answer; its pane takes focus a moment later.
         if before is not None and before not in NEEDS_YOU and before != STARTING and s.state in NEEDS_YOU:
-            what = {QUESTION: "has a question", APPROVAL: "has a plan to approve"}.get(s.state, "is waiting on you")
-            space = self.space_of.get(s.session_id, "")
-            # With a decision card, the alert names the decision, and the decisions screen answers it from there.
             card = self.card_for(s.session_id)
-            decision = ""
+            if s.session_id in self.driven and self.batch_schedule().batched and not (card is not None and card.urgent):
+                # Batched: no alert now. Its card is in the decisions screen, and the next batch calls you for it.
+                # With nothing of yours at work, that's once this pass over the sessions is done (_batch_check),
+                # with the wall as it is now, and together with any others that stopped with it.
+                self._held[s.session_id] = s.since or datetime.now(timezone.utc)
+                self.cards_changed()  # the decisions screen counts what's held
+                return
+            self._alert(s, card)
+
+    def _alert(self, s: LiveSession, card: decisions_mod.Card | None, how: str = attention_mod.BELL) -> None:
+        """A bell and a toast for a session that has started needing you while you're elsewhere."""
+        space = self.space_of.get(s.session_id, "")
+        # With a decision card, the alert names the decision, and the decisions screen answers it from there.
+        decision = ""
+        if card is not None:
+            decision = f"[b]{'Urgent: ' if card.urgent else ''}{escape(shortened(card.question, 160))}[/b]\n"
+        also = f" · {escape(keys_mod.name('decisions'))} lists your decisions" if card is not None else ""
+        # A click anywhere on an alert dismisses it; one on its button also opens the session.
+        toast = Notification(f"{decision}{escape(pane_place(s, space))}\n"
+                             f"[@click=app.open_session({s.session_id!r})] Open it [/]  "
+                             f"[dim]or press {escape(keys_mod.name('jump'))}{also}[/dim]",
+                             title=f"{pane_title(s, space)} {waits_how(s)}", severity="warning", timeout=15,
+                             markup=True)
+        self._alerts[s.session_id] = toast  # kept, so following the alert takes it down (notify doesn't return it)
+        self.post_message(Notify(toast))
+        self.bell()
+        if s.session_id in self.driven:  # an interruption, for the measures (M)
+            attention_mod.ring([s.session_id], how=how)
+
+    # Batched alerts -----------------------------------------------------------------------------
+
+    def batch_schedule(self) -> batching.Schedule:
+        """When the sessions agentlens runs call you, as the settings have it: batched only with decision cards on."""
+        if not self.config.decision_cards:
+            return batching.Schedule()
+        return batching.schedule(self.config.batch_minutes, self.config.batch_times)
+
+    def _schedule_batch(self, now: datetime | None = None) -> None:
+        self._next_batch = self.batch_schedule().next_after(now or datetime.now(timezone.utc))
+
+    def change_batch(self, minutes: int, times: list[str]) -> None:
+        """Your pick on the settings screen: batched every `minutes` on the clock, or at `times` of day; neither,
+        at once. Taken straight away: no longer batched, what was held rings now."""
+        self.config.batch_minutes, self.config.batch_times = minutes, list(times)
+        self._save_config()
+        self._batch_changed()
+
+    def _batch_changed(self) -> None:
+        self._schedule_batch()
+        self._batch_check()
+        self.cards_changed()
+
+    def _anything_at_work(self) -> bool:
+        """Whether a session of yours is at work: on a turn, or waiting on its agents. Any on the wall, one in a
+        terminal too; not one a program runs."""
+        return any(s.state in AT_WORK and not s.by_program for s in self.sessions.values())
+
+    def _batch_check(self, now: datetime | None = None) -> None:
+        """Ring for the sessions held for the batch, once it's time: at the batch time, or straight away once
+        nothing of yours is at work, or it's no longer batched. One whose card has become urgent rings on its own."""
+        now = now or datetime.now(timezone.utc)
+        held = len(self._held)
+        if self._held:
+            # Answered, here or wherever, or read: it doesn't need you any more.
+            self._held = {key: since for key, since in self._held.items()
+                          if key in self.sessions and self.needs_you(self.sessions[key])}
+            for key, card in [(key, self.card_for(key)) for key in self._held]:
+                if card is not None and card.urgent:
+                    del self._held[key]
+                    self._alert(self.sessions[key], card)
+        changed = len(self._held) != held  # for the decisions screen's top line
+        batched = self.batch_schedule().batched
+        due = self._next_batch is not None and now >= self._next_batch
+        if due or (self._next_batch is not None) != batched:
+            self._schedule_batch(now)  # the next one; or the setting has changed
+            changed = True
+        if self._held and (due or batching.rings_at_once(batched, False, self._anything_at_work())):
+            self._ring_batch(attention_mod.BATCH if due else attention_mod.BELL)
+        elif changed:
+            self.cards_changed()
+        if self._batch_toast is not None and not any(
+                key in self.sessions and self.needs_you(self.sessions[key]) for key in self._batch_rung):
+            self._drop_batch_toast()  # all it called you for is answered
+
+    def _ring_batch(self, how: str) -> None:
+        """One ring and one toast for the sessions held, and none held after. At the batch time (`how` BATCH), the
+        toast is the batch's, "3 decisions waiting", which opens the decisions screen; rung at once, one session
+        has its own alert. Not one you're looking at: the one you're on, or its card on the decisions screen."""
+        held = sorted(self._held, key=lambda key: self._held[key])
+        self._held.clear()
+        here = self._focused_session()
+        listing = isinstance(self.screen, DecisionsScreen)
+        cards = {key: self.card_for(key) for key in held}
+        held = [key for key in held if not (here is not None and key == here.session_id)
+                and not (listing and cards[key] is not None)]
+        self.cards_changed()
+        if not held:
+            return
+        if how != attention_mod.BATCH and len(held) == 1:
+            self._alert(self.sessions[held[0]], cards[held[0]], how=how)
+            return
+        decided = [key for key in held if cards[key] is not None]
+        others = len(held) - len(decided)
+        if not others:
+            title = f"{counted(len(decided), 'decision')} waiting"
+        elif decided:
+            title = f"{len(held)} waiting on you: {counted(len(decided), 'decision')} and {counted(others, 'session')}"
+        else:
+            title = f"{counted(others, 'session')} waiting on you"
+        lines = []
+        for key in held[:BATCH_LINES]:
+            s, card = self.sessions[key], cards[key]
+            name = pane_title(s, self.space_of.get(key, ""))
             if card is not None:
-                question = card.question if len(card.question) <= 160 else card.question[:159].rstrip() + "…"
-                decision = f"[b]{'Urgent: ' if card.urgent else ''}{escape(question)}[/b]\n"
-            also = f" · {escape(keys_mod.name('decisions'))} lists your decisions" if card is not None else ""
-            # A click anywhere on an alert dismisses it; one on its button also opens the session.
-            toast = Notification(f"{decision}{escape(pane_place(s, space))}\n"
-                                 f"[@click=app.open_session({s.session_id!r})] Open it [/]  "
-                                 f"[dim]or press {escape(keys_mod.name('jump'))}{also}[/dim]",
-                                 title=f"{pane_title(s, space)} {what}", severity="warning", timeout=15, markup=True)
-            self._alerts[s.session_id] = toast  # kept, so following the alert takes it down (notify doesn't return it)
-            self.post_message(Notify(toast))
-            self.bell()
-            if s.session_id in self.driven:  # an interruption, for the measures (M)
-                attention_mod.ring([s.session_id])
+                lines.append(f"{escape(card.title or name)}: [b]{escape(shortened(card.question, 100))}[/b]")
+            else:
+                lines.append(f"{escape(name)} {waits_how(s)}")
+        if len(held) > BATCH_LINES:
+            lines.append(f"…and {len(held) - BATCH_LINES} more")
+        # Assumptions to review never ring: they hold nothing up. You're called to the list anyway, so they're named.
+        if reviews := len(self._assumption_cards()):
+            lines.append(f"Also {counted(reviews, 'assumption')} to review")
+        jump, listed = escape(keys_mod.name("jump")), escape(keys_mod.name("decisions"))
+        if decided:
+            go = (f"[@click=app.open_decisions] Decide [/]  [dim]or press {listed}"
+                  f"{f' · {jump} goes to each' if others else ''}[/dim]")
+        else:
+            go = (f"[@click=app.jump] Go to {'them' if others > 1 else 'it'} [/]  [dim]or press {jump}"
+                  f"{f' · {listed} lists the assumptions' if reviews else ''}[/dim]")
+        toast = Notification("\n".join([*lines, go]), title=title, severity="warning", timeout=30, markup=True)
+        self._drop_batch_toast()
+        self._batch_toast, self._batch_rung = toast, set(held)
+        self.post_message(Notify(toast))
+        self.bell()
+        attention_mod.ring(held, how=how)  # one interruption, for the measures (M)
+
+    def _drop_batch_toast(self) -> None:
+        toast, self._batch_toast, self._batch_rung = self._batch_toast, None, set()
+        if toast is not None:
+            self._unnotify(toast)
+
+    def batch_line(self) -> str:
+        """What the decisions screen's top line says while batched: what's held and when the next batch is, by
+        the clock. Empty while it rings at once."""
+        at = self._next_batch
+        if not self.batch_schedule().batched or at is None:
+            return ""
+        local = at.astimezone()
+        today = datetime.now(timezone.utc).astimezone().date()
+        when = f"at {local:%H:%M}" if local.date() == today else f"tomorrow at {local:%H:%M}"
+        if self._held:
+            return f"{len(self._held)} queued for the next batch, {when}"
+        return f"nothing queued; the next batch is {when}"
+
+    def action_open_decisions(self) -> None:
+        """The decisions screen, from a batch's toast: opened, and not closed if it's open already."""
+        self._drop_batch_toast()
+        # As b opens it, though from a click while you type in a box too: there b would type.
+        if ((self.config.decision_cards or self.config.assume_and_flag)
+                and not isinstance(self.screen, (DecisionsScreen, ModalScreen))):
+            self.push_screen(DecisionsScreen())
 
     def needs_you(self, s: LiveSession) -> bool:
         """Whether it waits on you, and you haven't read it since it started to. One a program runs
@@ -4145,6 +4317,7 @@ class AgentlensApp(App):
         if isinstance(self.screen, DecisionsScreen):
             self.pop_screen()
         else:
+            self._drop_batch_toast()  # you've followed it
             self.push_screen(DecisionsScreen())
 
     # Assume and flag (experimental) ------------------------------------------------------------
@@ -4365,6 +4538,7 @@ class AgentlensApp(App):
         self._use_keys()
         self._warn_bad_colors()
         self._warn_key_clashes()
+        self._batch_changed()  # when the next batch is, as the file says now
         self.action_refresh()
 
     def action_edit_preferences(self) -> None:
