@@ -327,11 +327,22 @@ your summary at the end, are most of what they read of the goal.
 you can't decide without them, and what their autopilot level leaves to them (on off and balanced, the plan before \
 you start tasks). Each is a card, with its fields. Not to tell them how it's going or that a task is done: its line \
 on your pane says that.
+- That line is a task's title and, once it's done, your finish_task report, in a pane that can be narrow, beside \
+the user's other sessions: keep both to a few words. A title names the task, and a report says what came of it \
+(merged into main, sent for review as change 4512, nothing to change), not how, or what was cleaned up.
 - When every task is done, call goal_done with the summary in its parts, for a user who didn't follow the sessions: \
 summary, what was done, in a few lines; delivered, each thing delivered and where (a branch merged, a change sent \
 for review, a file written), none if nothing was; and to_check, what's left for the user to check or decide, one \
 each, with any answer or choice you made yourself that really matters to them. agentlens keeps all of it and shows \
 it to them as a card, so write each part whole."""
+
+
+# With it on, add_tasks' title and finish_task's report, as the lead's tools describe them: its task lines on the wall
+# (goal_wall.TaskLines) are those, in panes that can be narrow. Off, as before.
+SHORT_TITLE = "Two to four words, under 20 characters: its line on the user's wall starts with it"
+SHORT_REPORT = ("What came of it, in a few words, under 30 characters, for its line on the user's wall: where it went "
+                "(merged into main, sent for review as change 4512) or what was found (nothing to change). No paths, "
+                "commit hashes or clean-up")
 
 
 def lead_instructions(goals: bool) -> list[str]:
@@ -1002,7 +1013,7 @@ class Coordinator:
                 "type": "object", "required": ["tasks"],
                 "properties": {"tasks": {"type": "array", "items": {
                     "type": "object", "required": ["title", "brief"],
-                    "properties": {"title": {"type": "string"},
+                    "properties": {"title": {"type": "string", **({"description": SHORT_TITLE} if goals else {})},
                                    "brief": {"type": "string",
                                              "description": "What its session is to get done, and why: what, not how"},
                                    "after": {"type": "array", "items": {"type": "integer"},
@@ -1034,7 +1045,8 @@ class Coordinator:
                   lambda g, a: self.debate(g, a.get("tasks"), a.get("rounds"), a.get("question", ""))),
             bound("finish_task", "Mark a task done.", {
                 "type": "object", "required": ["task", "report"],
-                "properties": {"task": task_id, "report": {"type": "string", "description": "One line on what it did"}}},
+                "properties": {"task": task_id, "report": {
+                    "type": "string", "description": SHORT_REPORT if goals else "One line on what it did"}}},
                   lambda g, a: self.finish_task(g, a.get("task"), a.get("report", ""))),
             bound("ask_you", "Bring a question to the user, with everything they need to answer it. Your turn ends "
                   "with it.",

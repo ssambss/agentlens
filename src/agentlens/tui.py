@@ -504,7 +504,8 @@ class DrivenPane(SessionPane):
         self.paint_tasks()
 
     def paint_tasks(self) -> None:
-        """A goal's lead, with goals, not sessions on: its tasks, a line each, under its conversation."""
+        """A goal's lead, with goals, not sessions on: its tasks, a line each, under its conversation. They lay
+        themselves out for the pane's width as it's drawn (goal_wall.TaskLines), so a resize needs nothing here."""
         try:
             widget = self.query_one(".goal-tasks", Static)
         except NoMatches:
@@ -4459,10 +4460,10 @@ class AgentlensApp(App):
         view = self.current_space if view is None else view
         return view == GOAL_VIEW + found[0].id or self._task_needs_you(session_id)
 
-    def goal_lines(self, key: str) -> Text | None:
+    def goal_lines(self, key: str) -> goal_wall_mod.TaskLines | None:
         """Under a goal's lead's conversation, with goals, not sessions on: a line for each of its tasks and what it's
-        doing, in the needs-you colour while its pane is on the wall for you. Clicking one that's open opens it. None
-        for any other pane, or a goal with no tasks yet."""
+        doing, in the needs-you colour while its pane is on the wall for you, laid out for the pane's width as it's
+        shown. Clicking one that's open opens it. None for any other pane, or a goal with no tasks yet."""
         if not self.goal_mode():
             return None
         found = self.coordinator.role(key)
@@ -4471,19 +4472,16 @@ class AgentlensApp(App):
         goal = found[0]
         styles = {"you": Style(color=self.waiting_color, bold=True), "running": Style(color=self.palette.claude),
                   "done": Style(dim=True), "planned": Style(dim=True)}
-        text = Text(no_wrap=True, overflow="ellipsis")
-        for i, task in enumerate(goal.tasks):
+        rows = []
+        for task in goal.tasks:
             task_key = self.coordinator.key_of(goal, task)
             s = self.sessions.get(task_key) if task_key in self.driven else None
             view = (goal_wall_mod.TaskView(s.state, s.detail, self._task_needs_you(task_key), s.state in NEEDS_YOU)
                     if s is not None else None)
-            glyph, words, how = goal_wall_mod.task_line(goal, task, view)
+            glyph, says, how = goal_wall_mod.task_line(goal, task, view)
             opens = Style(meta={"@click": f"app.open_session({task_key!r})"}) if s is not None else Style()
-            text.append("\n" if i else "")
-            text.append(f"{glyph} ", style=styles[how])
-            text.append(f"{task.id} {task.title}", style=Style(bold=how != "done") + opens)
-            text.append(f"  {words}", style=(styles[how] if how == "you" else Style(dim=True)) + opens)
-        return text
+            rows.append(goal_wall_mod.Row(glyph, task.id, task.title, says, how, opens))
+        return goal_wall_mod.TaskLines(rows, styles)
 
     def _goal_panes_changed(self, keys: Iterable[str], panes: dict[str, SessionPane]) -> None:
         """Some of the goals' sessions changed: their leads' task lines say so, and with goals, not sessions on, a

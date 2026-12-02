@@ -3,18 +3,23 @@ while they need you, a lead that asks only for real decisions, and the goal's su
 CLI: a fake Claude Code, and the lead's tool calls made here, as it would make them."""
 
 import asyncio
+import io
 import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from conftest import plain
+from rich.console import Console
+from rich.style import Style
+from rich.text import Text
 from test_coordinator import Panes, Prefixes, said, tasks
 from test_driver import app_with_session, done, text, until
+from textual.geometry import Size
 from textual.widgets import Checkbox, Static
 
 from agentlens import coordinator, decisions, goal_wall, tui as tui_mod
 from agentlens.coordinator import DONE, RUNNING
-from agentlens.driver import BACKGROUND, QUESTION, WAITING
+from agentlens.driver import BACKGROUND, PAUSED, QUESTION, WAITING, WORKING
 
 LONG = ("Split parser.py into lexer.py and parser.py, kept the old import path working through a shim, and added "
         "tests for both halves.\nThe CLI now reads files through the new lexer, which halves the time on big inputs.")
@@ -152,20 +157,128 @@ def test_each_task_has_a_line_that_says_what_it_is_doing(tmp_path):
     c, goal = panes.coordinator(tmp_path)
     c.add_tasks(goal, tasks("Parser", "CLI", "Docs", after={"CLI": [1], "Docs": [1, 2]}))
     parser, cli, docs = goal.tasks
-    assert goal_wall.task_line(goal, cli, None) == ("○", "planned, after 1", "planned")
-    assert goal_wall.task_line(goal, docs, None) == ("○", "planned, after 1 and 2", "planned")
+    # What a line says beside its title, the most first: a narrower pane takes a shorter one (below). An empty one
+    # says nothing, as its glyph says how the task stands.
+    assert goal_wall.task_line(goal, cli, None) == ("○", ("planned, after 1", ""), "planned")
+    assert goal_wall.task_line(goal, docs, None) == ("○", ("planned, after 1 and 2", ""), "planned")
     parser.status = RUNNING
-    working = goal_wall.TaskView(BACKGROUND, "the coordinator is reading this")
-    assert goal_wall.task_line(goal, parser, working) == (
-        "●", "waiting on agents: the coordinator is reading this", "running")
+    working = goal_wall.TaskView(BACKGROUND, "the coordinator is reading this")  # ● says it's under way
+    assert goal_wall.task_line(goal, parser, working) == ("●", ("the coordinator is reading this", ""), "running")
+    bash = goal_wall.TaskView(WORKING, "running Bash: make docs")
+    assert goal_wall.task_line(goal, parser, bash) == (
+        "●", ("running Bash: make docs", "running Bash", ""), "running")  # the details go first
+    paused = goal_wall.TaskView(PAUSED, "from last time · type to continue")
+    assert goal_wall.task_line(goal, parser, paused) == (
+        "●", ("paused: from last time · type to continue", "paused", ""), "running")
     asking = goal_wall.TaskView(QUESTION, "asked you a question", needs_you=True, waiting=True)
-    assert goal_wall.task_line(goal, parser, asking) == ("●", "waits on you: asked you a question", "you")
-    yours = goal_wall.TaskView("working", "", needs_you=True)  # you wrote to it: its pane is on the wall
-    assert goal_wall.task_line(goal, parser, yours) == ("●", "working · yours", "you")
-    assert goal_wall.task_line(goal, parser, None) == ("●", "closed", "planned")  # you closed its session
-    parser.status, parser.report = DONE, "split, with tests"
-    assert goal_wall.task_line(goal, parser, None) == ("✓", "done: split, with tests", "done")
-    assert goal_wall.task_line(goal, cli, None) == ("○", "planned", "planned")  # what it waited for is done
+    assert goal_wall.task_line(goal, parser, asking) == (
+        "●", ("waits on you: asked you a question", "waits on you"), "you")  # never nothing
+    yours = goal_wall.TaskView(WORKING, "thinking", needs_you=True)  # you wrote to it: its pane is on the wall
+    assert goal_wall.task_line(goal, parser, yours) == ("●", ("thinking · yours", "yours"), "you")
+    assert goal_wall.task_line(goal, parser, None) == ("●", ("closed", ""), "planned")  # you closed its session
+    parser.status, parser.report = DONE, "Split it, with tests."
+    assert goal_wall.task_line(goal, parser, None) == ("✓", ("Split it, with tests", ""), "done")  # ✓ says done
+    parser.report = ""
+    assert goal_wall.task_line(goal, parser, None) == ("✓", ("",), "done")
+    assert goal_wall.task_line(goal, cli, None) == ("○", ("planned", ""), "planned")  # what it waited for is done
+
+
+def test_a_done_tasks_line_says_its_report_to_the_first_clause_without_paths_or_commits():
+    assert goal_wall.short_report("merged into main") == "merged into main"
+    # As leads wrote them before they were asked for a few words.
+    assert goal_wall.short_report(
+        "Attention log (~/.agentlens/attention.jsonl, always on) and the M measures screen delivered into "
+        "attention-load at 754cbde; worktree and branch cleaned up.") == (
+        "Attention log and the M measures screen delivered into attention-load")
+    assert goal_wall.short_report("New card layout (e73baab) and removal of assume and flag (869f2ad) delivered into "
+                                  "attention-load; worktree, branch and C:\\tmp\\cardwork removed.") == (
+        "New card layout and removal of assume and flag delivered into attention-load")
+    assert goal_wall.short_report("Fixed it. Also tidied the tests.") == "Fixed it"
+    assert goal_wall.short_report("Added the f(x) helper") == "Added the f(x) helper"  # a word's brackets stay
+    assert goal_wall.short_report("Sent for review as change 4512") == "Sent for review as change 4512"
+    assert goal_wall.short_report("") == ""
+
+
+SOME = [goal_wall.Row("✓", 1, "Parser", ("merged into main", ""), "done"),
+        goal_wall.Row("●", 2, "Command line", ("waits on you: asked you a question", "waits on you"), "you"),
+        goal_wall.Row("●", 3, "Docs", ("running Bash: make docs", "running Bash", ""), "running"),
+        goal_wall.Row("○", 4, "Release notes", ("planned, after 2 and 3", ""), "planned")]
+
+
+@pytest.mark.parametrize("width, read", [
+    # Wide: all of it, what they say lined up after the longest title.
+    (80, ["✓ 1 Parser         merged into main",
+          "● 2 Command line   waits on you: asked you a question",
+          "● 3 Docs           running Bash: make docs",
+          "○ 4 Release notes  planned, after 2 and 3"]),
+    # Narrower, each says the most that fits whole: the details go first.
+    (44, ["✓ 1 Parser         merged into main",
+          "● 2 Command line   waits on you",
+          "● 3 Docs           running Bash: make docs",
+          "○ 4 Release notes  planned, after 2 and 3"]),
+    # Lined up, the first would say nothing: each goes two spaces after its own title instead.
+    (32, ["✓ 1 Parser  merged into main",
+          "● 2 Command line  waits on you",
+          "● 3 Docs  running Bash",
+          "○ 4 Release notes"]),
+    # Narrow: the titles, and one that waits on you says so under its title.
+    (20, ["✓ 1 Parser",
+          "● 2 Command line",
+          "    waits on you",
+          "● 3 Docs",
+          "○ 4 Release notes"]),
+    # Too narrow for a title: cut at a word.
+    (16, ["✓ 1 Parser",
+          "● 2 Command line",
+          "    waits on you",
+          "● 3 Docs",
+          "○ 4 Release…"]),
+])
+def test_task_lines_fit_the_width_they_are_shown_at_saying_what_fits_whole(width, read):
+    lines = goal_wall.TaskLines(SOME, {})
+    assert lines.plain(width) == read
+    assert all(len(line) <= width for line in lines.plain(width))
+    console = Console(width=width, record=True, file=io.StringIO())
+    console.print(lines)  # as the pane draws it, at its width
+    assert [line.rstrip() for line in console.export_text().splitlines()] == read
+
+
+def test_task_numbers_line_up_and_a_line_opens_its_session_in_the_needs_you_colour():
+    waiting = Style(color="yellow", bold=True)
+    opens = Style(meta={"@click": "app.open_session('k2')"})
+    rows = [goal_wall.Row("✓", 9, "Parser", ("merged", ""), "done"),
+            goal_wall.Row("●", 10, "CLI", ("waits on you", ), "you", opens)]
+    lines = goal_wall.TaskLines(rows, {"you": waiting})
+    assert lines.plain(40) == ["✓  9 Parser  merged", "● 10 CLI     waits on you"]
+    said = [Text.assemble(*[(text, style) for text, style in [(s.text, s.style) for s in line]])
+            for line in Console(width=40).render_lines(lines, pad=False)]
+    words = next(span for span in said[1].spans if said[1].plain[span.start:span.end] == "waits on you")
+    assert words.style.color == waiting.color and words.style.meta == opens.meta
+    title = next(span for span in said[1].spans if said[1].plain[span.start:span.end] == "CLI")
+    assert title.style.meta == opens.meta and title.style.bold
+
+
+def test_with_it_on_the_lead_is_asked_for_short_titles_and_reports(tmp_path, monkeypatch):
+    import claude_agent_sdk
+
+    made = []
+    real = claude_agent_sdk.create_sdk_mcp_server
+    monkeypatch.setattr(claude_agent_sdk, "create_sdk_mcp_server",
+                        lambda name, tools: made.append(tools) or real(name, tools=tools))
+
+    def asked():
+        schemas = {t.name: t.input_schema["properties"] for t in made[-1]}
+        return (schemas["add_tasks"]["tasks"]["items"]["properties"]["title"].get("description"),
+                schemas["finish_task"]["report"]["description"])
+
+    panes = Panes()
+    c, goal = panes.coordinator(tmp_path)
+    c.lead_options(goal)
+    assert asked() == (None, "One line on what it did")  # off: as before
+    c.goals_not_sessions = lambda: True
+    c.lead_options(goal)
+    assert asked() == (coordinator.SHORT_TITLE, coordinator.SHORT_REPORT)
+    assert "keep both to a few words" in coordinator.GOALS_NOT_SESSIONS
 
 
 # In the app ----------------------------------------------------------------------------------------------------
@@ -176,9 +289,17 @@ def shown(app) -> set[str]:
 
 
 def lines(app, key) -> list[str]:
-    """The lines under a pane's conversation, as they read: a goal's lead's tasks."""
+    """The lines under a pane's conversation, as they read at the width they're shown at: a goal's lead's tasks."""
     widget = app.query_one(f"#s-{key}").query_one(".goal-tasks", Static)
-    return plain(widget.render()).rstrip().splitlines() if widget.display else []
+    return widget.content.plain(widget.content_size.width) if widget.display else []
+
+
+def drawn(app, key) -> list[str]:
+    """A goal's lead's task lines as the screen shows them, under the line above them."""
+    box = app.query_one(f"#s-{key}").query_one(".goal-tasks", Static)
+    strips = app.screen._compositor.render_strips(Size(*app.size))
+    r = box.content_region
+    return [strips[y].crop(r.x, r.right).text.rstrip() for y in range(r.y, r.bottom)]
 
 
 def counts(app) -> list[str]:
@@ -218,9 +339,9 @@ def test_a_goals_sessions_stay_off_the_wall_until_one_needs_you(projects, tmp_pa
 
             # Its reply went to the lead: its pane stays off the wall, and the lead's has a line for each task.
             assert shown(app) == {lead.key}
-            await until(pilot, lambda: lines(app, lead.key)[:1] == [
-                "● 1 Parser  waiting on agents: the coordinator is reading this"])
-            assert lines(app, lead.key)[1:] == ["○ 2 CLI  planned", "○ 3 Docs  planned, after 1"]
+            await until(pilot, lambda: lines(app, lead.key)[:1] == ["● 1 Parser  the coordinator is reading this"])
+            assert lines(app, lead.key)[1:] == ["○ 2 CLI     planned", "○ 3 Docs    planned, after 1"]
+            assert drawn(app, lead.key) == lines(app, lead.key)  # as the screen shows them
             # The lead's own system prompt says so, and how it ends the goal.
             told = fakes[0].options.system_prompt["append"]
             assert coordinator.GOALS_NOT_SESSIONS in told and coordinator.LEAD_DECIDES in told
@@ -238,7 +359,7 @@ def test_a_goals_sessions_stay_off_the_wall_until_one_needs_you(projects, tmp_pa
             cli = next(d for d in app.driven.values() if d not in (lead, parser))
             await until(pilot, lambda: cli.state == QUESTION and cli.key in shown(app))
             assert shown(app) == {lead.key, cli.key}
-            await until(pilot, lambda: lines(app, lead.key)[1] == "● 2 CLI  waits on you: asked you a question")
+            await until(pilot, lambda: lines(app, lead.key)[1] == "● 2 CLI     waits on you: asked you a question")
             cli.choose(1)  # answered: it goes on, and its reply goes to the lead
             await until(pilot, lambda: cli.key not in shown(app))
 
@@ -248,6 +369,34 @@ def test_a_goals_sessions_stay_off_the_wall_until_one_needs_you(projects, tmp_pa
             await pilot.pause(0.2)
             assert parser.key in shown(app)
             await until(pilot, lambda: lines(app, lead.key)[0].startswith("● 1 Parser  waits on you"))
+
+    asyncio.run(go())
+
+
+def test_in_a_narrow_pane_one_that_waits_on_you_says_so_under_its_title_and_opens_from_there(projects, tmp_path):
+    scripts = Prefixes({
+        "Split the parser": [text("I'll plan it."), done()],
+        "Do Command line.": [text("Looking."), ("ask", "AskUserQuestion", QUESTION_ASKED), text("Kept."), done()],
+    })
+    app, folder, fakes = app_with_session(projects, tmp_path, scripts)
+    app.config.coordinator, app.config.goals_not_sessions, app.config.autopilot = True, True, "autonomous"
+    app.config.columns = 3  # in a window that isn't full screen
+
+    async def go():
+        async with app.run_test(size=(110, 40)) as pilot:
+            lead = app.start_goal(str(folder), "Split the parser", "acceptEdits", "")
+            await until(pilot, lambda: lead.state == WAITING)
+            goal = app.coordinator.role(lead.key)[0]
+            app.coordinator.add_tasks(goal, tasks("Parser", "Command line"))
+            app.coordinator.start_task(goal, 2)
+            cli = next(d for d in app.driven.values() if d is not lead)
+            await until(pilot, lambda: cli.state == QUESTION and cli.key in shown(app))
+            await until(pilot, lambda: lines(app, lead.key)[1:] == ["● 2 Command line", "    waits on you"])
+            assert drawn(app, lead.key) == lines(app, lead.key)  # as the screen shows them, nothing cut
+            box = app.query_one(f"#s-{lead.key}").query_one(".goal-tasks", Static).content_region
+            await pilot.click(offset=(box.x + 6, box.y + 2))  # on "waits on you"
+            await until(pilot, lambda: isinstance(app.screen, tui_mod.ZoomScreen))
+            assert app.screen.session_id == cli.key
 
     asyncio.run(go())
 

@@ -706,16 +706,34 @@ pane only while it needs you. Turn it on in the settings, under Experimental. It
 coordinator on.
 
 ```
-✓ 1 Parser  done: split into lexer and parser, with tests
-● 2 CLI  waits on you: asked you a question
-● 3 Docs  working
+✓ 1 Parser         merged into main
+● 2 CLI            waits on you: asked you a question
+● 3 Docs           running Bash: make docs
 ○ 4 Release notes  planned, after 2 and 3
 ```
 
-The lines sit under the lead's conversation: `✓` for a task that's done, with what the lead
-said of it, `●` for one under way, with what its session is doing, and `○` for one that hasn't
-started, with what it waits for. A task whose pane is on the wall for you is in the colour of
-a session that waits on you. Clicking a line opens that session full size.
+The lines sit under the lead's conversation: `✓` for a task that's done, with what came of it,
+`●` for one under way, with what its session is doing, and `○` for one that hasn't started,
+with what it waits for. A task whose pane is on the wall for you is in the colour of a session
+that waits on you. Clicking a line opens that session full size.
+
+The lead keeps a task's title and what it says when the task is done to a few words, so the
+lines fit beside your other sessions, in a window that isn't full screen too. Where a line
+still doesn't fit, it says less rather than being cut mid-word: the details go first
+(`running Bash: make docs`, then `running Bash`), then the words, as the glyph says how the
+task stands. One that waits on you always says so, under its title when there's no room
+beside it. The same lines, 30 and 20 characters wide:
+
+```
+✓ 1 Parser  merged into main     ✓ 1 Parser
+● 2 CLI  waits on you            ● 2 CLI
+● 3 Docs  running Bash               waits on you
+○ 4 Release notes                ● 3 Docs
+                                 ○ 4 Release notes
+```
+
+A report a lead wrote at length, before it was asked for a few words, shows to its first
+clause, without what's in brackets or which commit.
 
 A task's own pane shows while it waits on you: a question, a plan, a permission prompt, or a
 turn that came to you rather than to the lead. One that asked you something leaves the wall
