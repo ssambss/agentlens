@@ -16,7 +16,7 @@ from agentlens.attention import (ANSWERED, APPROVED, COMMIT, CORRECTED, DELIVERE
                                  SAID)
 from agentlens.autopilot import Decision
 from agentlens.driver import APPROVAL, WAITING, WORKING
-from agentlens.tui_attention import AttentionScreen, duration
+from agentlens.tui_attention import AttentionScreen, duration, table
 
 T0 = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)  # a Wednesday
 DAY = (T0 - timedelta(hours=1), T0 + timedelta(hours=23))
@@ -52,6 +52,17 @@ def test_interruptions_are_rings_per_hour_open_and_a_batch_is_one():
     m = attention.measure(events, *DAY)
     assert (m.rings, m.per_hour) == (3, 3.0)
     assert attention.measure([ev(RING, 5)], *DAY).per_hour is None  # never open long enough to say
+
+
+def test_lines_of_a_kind_it_no_longer_writes_are_skipped_and_the_rest_still_count():
+    """Assume and flag wrote "assumed" and "assumption-changed" lines; a log from then measures as it would without."""
+    events = [ev(RING, 5, sessions=["d-a"], how="bell"), ev(PILOT, 6, ref="p"),
+              ev("assumed", 7, ref="a", what="kept the cache in memory"), ev("assumption-changed", 8, ref="a")]
+    m = attention.measure(events, *DAY)
+    assert (m.rings, m.piloted) == (1, 1)
+    assert not hasattr(m, "assumed") and not hasattr(attention, "assumed")
+    shown = table(events, T0 + timedelta(hours=1)).plain  # M's table, with those lines in the log
+    assert "Assumptions" not in shown and "Interruptions" in shown
 
 
 def test_response_time_is_from_when_it_asked_to_your_first_answer():

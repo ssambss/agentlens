@@ -41,7 +41,7 @@ USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), 
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
-              "set-decision-cards": "decision_cards", "set-assume": "assume_and_flag",
+              "set-decision-cards": "decision_cards",
               "set-goal-wall": "goals_not_sessions"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
@@ -229,22 +229,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             times.display = picked == AT_TIMES
             yield times
             yield Static(id="set-batch-note", classes="settings-note")
-            yield row("Assumptions", Checkbox("Assume and flag", cfg.assume_and_flag, compact=True, id="set-assume"))
-            yield Static("The sessions agentlens runs make the choices that can easily be undone themselves and "
-                         "keep working, stopping only for what can't be undone or what they can't go on without you. "
-                         "Each report ends with what they assumed, which Decisions "
-                         f"({keys_mod.name('decisions')}) lists as cards for you to review: fine, or change this. On "
-                         "balanced and autonomous, a goal's lead answers such questions from its sessions itself, and "
-                         "lists those too. From the next time a session's Claude Code starts.", classes="settings-note")
             yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
                                             id="set-goal-wall", disabled=not cfg.coordinator))
             yield Static("With the coordinator on, a goal shows on the wall as its lead's pane, with a line for each "
                          "task; a task's own pane shows only while it needs you, or once you've written to it, and the "
-                         "goal's entry under Coordinators shows them all. The lead answers what can be undone itself "
-                         f"and lists it, as assume and flag has it do, and asks you only for real decisions, as cards "
-                         f"in Decisions ({keys_mod.name('decisions')}). When the goal is done, its summary is a card "
-                         "there too: what was done, what was delivered where, what was assumed, and what's left for "
-                         "you to check. What the lead is told comes from when its Claude Code next starts.",
+                         "goal's entry under Coordinators shows them all. On balanced and autonomous the lead answers "
+                         "what can easily be undone itself, as autopilot would, and asks you only for real decisions, "
+                         f"as cards in Decisions ({keys_mod.name('decisions')}). When the goal is done, its summary is "
+                         "a card there too: what was done, what was delivered where, and what's left for you to check. "
+                         "What the lead is told comes from when its Claude Code next starts.",
                          classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.

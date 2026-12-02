@@ -9,11 +9,10 @@ The lead does no work itself: it has Read, Grep and Glob, and agentlens's own to
 board (below). The limits are in code, not in its instructions: how many sessions run at once
 and per goal, how much of your five-hour window is used before it stops starting them, and how
 many times in a row it may answer one session. How much it decides itself follows your
-autopilot level, and with assume and flag on (agentlens.assumptions), on balanced and autonomous
-it answers its sessions' questions that can be undone itself and lists those answers for you
-to review: LEAD_ASSUMES and answer_yourself. With goals, not sessions on (agentlens.goal_wall), it
-does that too, asks you only for real decisions, as cards, and ends the goal with a summary in
-parts: GOALS_NOT_SESSIONS, and goal_done's.
+autopilot level. With goals, not sessions on (agentlens.goal_wall), on balanced and autonomous
+it answers its sessions' questions that can easily be undone itself, as autopilot would
+(LEAD_DECIDES and answer_yourself), asks you only for real decisions, as cards, and ends the
+goal with a summary in parts: GOALS_NOT_SESSIONS, and goal_done's.
 
 Its messages to the sessions are ordinary messages, with a note saying it sent them, as
 autopilot's are. The goals are kept in ~/.agentlens/goals.json.
@@ -30,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import assumptions, autopilot, decisions, goal_wall, keys as keys_mod
+from agentlens import autopilot, decisions, goal_wall, keys as keys_mod
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
 
@@ -298,86 +297,57 @@ which they read in your pane."""
 ASK_CARD_QUESTION = "The decision itself, in a line: what led to it goes in the card's other fields"
 
 
-# Assume and flag (agentlens.assumptions), for a goal's lead while that setting is on, instead of what every other
-# session agentlens runs is told (assumptions.INSTRUCTION). On balanced and autonomous, the lead answers its sessions'
-# questions that can be undone itself, and lists each such answer as an assumption, which the app reads at the end
-# of its reply and keeps for the goal, by task; changing one comes back to the lead to pass on. On off it brings
-# them to the user, as without the setting. What it decides itself and what's the user's is set here.
-LEAD_ASSUMES = f"""Assume and flag is on: the user wants to be stopped only for what needs them. Your sessions \
-are told to make the choices that can easily be undone themselves, and list them for the user, so fewer of \
-their replies ask you anything. For what they still ask:
+# Goals, not sessions (agentlens.goal_wall), for a goal's lead while that setting is on: the user follows the goal from
+# its pane, so what it brings them, and its summary at the end, are most of what they read of it. LEAD_DECIDES has it
+# handle the details itself; GOALS_NOT_SESSIONS (after it, and after CARD_INSTRUCTIONS, which it's told then too) says
+# what it brings them and how it ends the goal. Its levels and limits are as without it. On balanced and autonomous it
+# answers its sessions' questions that can easily be undone itself, as autopilot would, and doesn't list those
+# answers: one that really matters goes in the summary, under what's left to check. On off it brings them to the user.
+LEAD_DECIDES = """The user wants to be stopped only for what needs them. For what your sessions ask you:
 
 - On balanced and autonomous, when a session asks something whose answer can easily be undone or changed later, \
-answer it yourself with message_task: the option it recommends, or the sensible default that fits the goal and \
-what the user decided. Keep each such answer as an assumption (below), and don't bring it to the user. Bring \
-them with ask_you only what can't easily be undone, what goes against what they decided, and what you can't \
-decide without them. On balanced, show them the plan before starting tasks, as before.
+answer it yourself with message_task, as autopilot would: the option it recommends, or the sensible default that \
+fits the goal and what the user decided. Don't bring it to the user. Bring them with ask_you only what can't \
+easily be undone, what goes against what they decided, and what you can't decide without them. On balanced, show \
+them the plan before starting tasks, as before.
 - On off, as without this: bring the user every reply that needs an answer.
-- Your own choices for the goal that can easily be undone (how you split it, the order of the tasks) are \
-assumptions too: make them and carry on.
+- Your own choices for the goal that can easily be undone (how you split it, the order of the tasks) are yours to \
+make: make them and carry on.
 
-End each reply that ends your turn with the assumptions you made since your last such reply, in exactly this \
-shape, one line each, saying what you chose and what you passed over. Start the line of an answer you gave a \
-session with its task:
-
-{assumptions.HEADING}:
-- Task <number>: <what you told it, and the alternative you passed over>
-- <a choice of your own, and the alternative you passed over>
-
-If you made none, end with "{assumptions.HEADING}: {assumptions.NONE}". Don't list your sessions' own: the user \
-sees those. agentlens lists yours for the user to review. If they want one changed, their message says so: pass \
-it on to the session in their words."""
+Don't list those answers and choices for the user. If one really matters to them, say so in the goal's summary, \
+under what's left for them to check."""
 
 
-# Goals, not sessions (agentlens.goal_wall), for a goal's lead while that setting is on, after LEAD_ASSUMES (which it's
-# told then too) and CARD_INSTRUCTIONS (likewise): the user follows the goal from its pane, so what it brings them, and
-# its summary at the end, are most of what they read of it. Its levels and limits are as without it.
 GOALS_NOT_SESSIONS = """Goals, not sessions is on: the user follows the goal, not its sessions. agentlens shows them \
 your pane with a line for each task, and a task's own pane only while it needs them. So what you bring them, and \
 your summary at the end, are most of what they read of the goal.
 
-- Handle the details yourself, as above: answer what can easily be undone, and list it as an assumption.
+- Handle the details yourself, as above: answer what can easily be undone.
 - Use ask_you only for real decisions: what can't easily be undone, what goes against what the user decided, what \
 you can't decide without them, and what their autopilot level leaves to them (on off and balanced, the plan before \
 you start tasks). Each is a card, with its fields. Not to tell them how it's going or that a task is done: its line \
 on your pane says that.
 - When every task is done, call goal_done with the summary in its parts, for a user who didn't follow the sessions: \
 summary, what was done, in a few lines; delivered, each thing delivered and where (a branch merged, a change sent \
-for review, a file written), none if nothing was; assumptions, every assumption made across the goal's tasks, yours \
-and those its sessions listed in their replies, each starting with its task ("Task 2: ...") if it was one's; and \
-to_check, what's left for the user to check or decide, one each. agentlens keeps all of it and shows it to them as \
-a card, so write each part whole."""
+for review, a file written), none if nothing was; and to_check, what's left for the user to check or decide, one \
+each, with any answer or choice you made yourself that really matters to them. agentlens keeps all of it and shows \
+it to them as a card, so write each part whole."""
 
 
-# LEAD_ASSUMES for a lead with goals, not sessions on and assume and flag off: the same, but its sessions aren't told to
-# decide for themselves or list what they assumed, so it isn't told they are.
-LEAD_DECIDES = LEAD_ASSUMES.replace(
-    "Assume and flag is on: the user wants to be stopped only for what needs them. Your sessions are told to make the "
-    "choices that can easily be undone themselves, and list them for the user, so fewer of their replies ask you "
-    "anything. For what they still ask:",
-    "The user wants to be stopped only for what needs them. For what your sessions ask you:").replace(
-    "Don't list your sessions' own: the user sees those. ", "")
+def lead_instructions(goals: bool) -> list[str]:
+    """What a goal's lead is told on top of INSTRUCTIONS with goals, not sessions on: to handle the details itself,
+    and what it brings the user and how it ends the goal. Nothing with it off."""
+    return [LEAD_DECIDES, GOALS_NOT_SESSIONS] if goals else []
 
 
-def lead_instructions(assume: bool, goals: bool = False) -> list[str]:
-    """What a goal's lead is told on top of INSTRUCTIONS, for the settings that are on. `goals`: goals, not sessions,
-    which has it handle the details itself as assume and flag does, whatever that setting says."""
-    decides = [LEAD_ASSUMES] if assume else [LEAD_DECIDES] if goals else []
-    return [*decides, *([GOALS_NOT_SESSIONS] if goals else [])]
-
-
-def answer_yourself(assume: bool, level: str, task: Task) -> str:
-    """With a session's reply, what the lead is told of answering it: with assume and flag or goals, not sessions on
-    (`assume`), on balanced and autonomous, what can be undone is its own to answer, and to list. Nothing on off, or
-    with both settings off: as without them. Said with each reply, as the level is, so it holds when either changes
-    after the lead started. It names neither setting, as either can be the one that's on."""
-    if not assume or level == "off":
+def answer_yourself(goals: bool, level: str, task: Task) -> str:
+    """With a session's reply, what the lead is told of answering it: with goals, not sessions on, on balanced and
+    autonomous, what can easily be undone is its own to answer. Nothing on off, or with the setting off: as without
+    it. Said with each reply, as the level is, so it holds when either changes after the lead started."""
+    if not goals or level == "off":
         return ""
-    return (f"The user wants to be stopped only for what needs them: if it asks something whose answer can easily be "
-            f"undone, answer it yourself with "
-            f"message_task rather than asking the user, and end your reply with that answer under "
-            f"\"{assumptions.HEADING}:\", as \"- Task {task.id}: <what you told it, and the alternative you passed "
-            "over>\".")
+    return ("The user wants to be stopped only for what needs them: if it asks something whose answer can easily be "
+            "undone, answer it yourself with message_task rather than asking the user.")
 
 
 class Coordinator:
@@ -399,17 +369,17 @@ class Coordinator:
                  at_work: Callable[[str], bool] | None = None,
                  call_you: Callable[[str, str], None] = lambda key, why: None, file: Path | None = None,
                  models: Callable[[], list[str]] = lambda: [], cards: Callable[[], bool] = lambda: False,
-                 assume: Callable[[], bool] = lambda: False, goals_not_sessions: Callable[[], bool] = lambda: False) -> None:
+                 goals_not_sessions: Callable[[], bool] = lambda: False) -> None:
         """`at_work`: whether an open session is running Claude Code, not paused (as alive, if not given).
         `call_you`: has the session at `key` call you, saying why, if it waits quietly or is paused: one
         mid-turn is left as it is, as that turn's end says what it says. `cards`: whether decision cards are
-        on, so a lead's ask_you takes a card's fields (from when its Claude Code next starts). `assume`: whether
-        your assume and flag setting is on (LEAD_ASSUMES). `goals_not_sessions`: whether goals, not sessions is on, so a lead's
+        on, so a lead's ask_you takes a card's fields (from when its Claude Code next starts). `goals_not_sessions`:
+        whether goals, not sessions is on, so a lead answers what can easily be undone itself (answer_yourself), and its
         goal_done takes a summary in parts (agentlens.goal_wall), from when its Claude Code next starts."""
         self.open_task, self.send, self.alive, self.yours_since = open_task, send, alive, yours_since
         self.level, self.usage, self.close, self.file = level, usage, close, file
         self.at_work, self.call_you, self.models, self.cards = at_work or alive, call_you, models, cards
-        self.assume, self.goals_not_sessions = assume, goals_not_sessions
+        self.goals_not_sessions = goals_not_sessions
         self.goals = load(file)
         self.keys: dict[str, tuple[str, int | None]] = {}  # pane key -> (goal, task); no task: the lead
         self.lead_keys: dict[str, str] = {}  # goal -> its lead's pane key
@@ -660,7 +630,7 @@ class Coordinator:
         else:
             ended = f"ended a turn, with an error: {failed}" if failed else "ended a turn"
         level = self.level()
-        answer = answer_yourself(self.assume(), level, task)
+        answer = answer_yourself(self.goals_not_sessions(), level, task)
         text = (f"{task.title} (task {task.id}) {ended}. The user's autopilot level: {level}."
                 f"{' ' + answer if answer else ''}\n\nIts reply{', the end of it' if len(reply) > REPLY_CHARS else ''}:\n---\n"
                 f"{reply[-REPLY_CHARS:] or '(no text)'}\n---")
@@ -1074,7 +1044,7 @@ class Coordinator:
                                   **(decisions.FIELDS if cards else {})}},
                   lambda g, a: self.ask_you(g, a.get("question", ""), a if cards else None)),
             bound("goal_done", "Say the goal is done, with the summary in its parts: what was done, what was "
-                  "delivered where, the assumptions made, and what's left for the user to check." if goals else
+                  "delivered where, and what's left for the user to check." if goals else
                   "Say the goal is done, with a short summary for the user.",
                   {"type": "object", "required": ["summary"],
                    "properties": {"summary": {"type": "string", **({"description": goal_wall.SUMMARY_ABOUT}

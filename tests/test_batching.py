@@ -343,29 +343,3 @@ def test_no_longer_batched_what_was_held_rings_now(projects, tmp_path):
             assert [r["how"] for r in rings()] == [attention.BELL]
 
     asyncio.run(go())
-
-
-def test_assumptions_to_review_never_ring_but_a_batch_names_them(projects, tmp_path):
-    app, folder, rang = batched_app(projects, tmp_path, {
-        "build it": [("pause", 10)], "speed up the parser": [("pause", 1.0), text(CARD), done()]})
-    app.config.assume_and_flag = True
-
-    async def go():
-        async with app.run_test(size=(160, 50)) as pilot:
-            await started(app, pilot, folder, prompt="build it")
-            app.assumed.add(["Kept the cache in memory rather than on disk"], session_id="s-1", title="Cache")
-            app.cards_changed()
-            app._batch_check(now=app._next_batch)  # a batch time with only an assumption to review: no ring
-            assert rang == [] and rings() == []
-            parser = await started(app, pilot, folder, prompt="speed up the parser")
-            await started(app, pilot, folder)
-            await until(pilot, lambda: parser.key in app._held)
-            app._batch_check(now=app._next_batch)
-            await pilot.pause(0.1)
-            assert rang == [1]
-            (toast,) = alerts(app)
-            assert toast.title == "1 decision waiting" and "Also 1 assumption to review" in toast.message
-            (ring,) = rings()
-            assert ring["sessions"] == [parser.key]  # what it rang for: the decision, not the assumption
-
-    asyncio.run(go())

@@ -4,15 +4,15 @@ CLI: a fake Claude Code, and the lead's tool calls made here, as it would make t
 
 import asyncio
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import pytest
 from conftest import plain
 from test_coordinator import Panes, Prefixes, said, tasks
 from test_driver import app_with_session, done, text, until
 from textual.widgets import Checkbox, Static
 
-from agentlens import assumptions, coordinator, decisions, goal_wall, tui as tui_mod
-from agentlens.assumptions import Assumption
+from agentlens import coordinator, decisions, goal_wall, tui as tui_mod
 from agentlens.coordinator import DONE, RUNNING
 from agentlens.driver import BACKGROUND, QUESTION, WAITING
 
@@ -20,8 +20,6 @@ LONG = ("Split parser.py into lexer.py and parser.py, kept the old import path w
         "tests for both halves.\nThe CLI now reads files through the new lexer, which halves the time on big inputs.")
 PARTS = {"delivered": [{"what": "Parser split", "where": "merged into attention-load"},
                        {"what": "CLI change", "where": "sent for review as change 4512"}],
-         "assumptions": ["Task 1: kept the old import path as a shim rather than breaking callers",
-                         "Ran the tasks one after the other, not side by side"],
          "to_check": ["Whether the shim should stay past the next release", "The review of change 4512"]}
 
 
@@ -36,7 +34,7 @@ def test_with_the_setting_on_goal_done_keeps_the_whole_summary_in_its_parts(tmp_
     kept = coordinator.load(tmp_path / "goals.json")[goal.id]  # after a restart too
     assert kept.summary["done"] == LONG and not kept.reviewed  # whole, with its own lines
     assert kept.summary["delivered"] == PARTS["delivered"]
-    assert kept.summary["assumptions"] == PARTS["assumptions"] and kept.summary["to_check"] == PARTS["to_check"]
+    assert kept.summary["to_check"] == PARTS["to_check"]
     assert datetime.fromisoformat(kept.summary["at"]) <= datetime.now(timezone.utc)
     # The line under the lead's title: where it starts, and where the rest is.
     assert goal.finished == ("Split parser.py into lexer.py and parser.py, kept the old import path working through "
@@ -50,11 +48,13 @@ def test_with_the_setting_on_goal_done_keeps_the_whole_summary_in_its_parts(tmp_
 
 
 def test_a_summary_given_as_lines_rather_than_lists_is_read_as_lists(tmp_path):
-    kept = goal_wall.summary_from("  Done.  ", {"delivered": "- Parser split\n- Docs", "assumptions": "- one\n\n- two",
-                                                "to_check": None}, datetime.now(timezone.utc))
+    kept = goal_wall.summary_from("  Done.  ", {"delivered": "- Parser split\n- Docs", "to_check": "- one\n\n- two",
+                                                "assumptions": ["a lead told before still lists these"]},
+                                  datetime.now(timezone.utc))
     assert kept["done"] == "Done."
     assert kept["delivered"] == [{"what": "Parser split", "where": ""}, {"what": "Docs", "where": ""}]
-    assert kept["assumptions"] == ["one", "two"] and kept["to_check"] == []
+    assert kept["to_check"] == ["one", "two"]
+    assert "assumptions" not in kept  # the summary has no such part now
 
 
 def test_with_the_setting_off_goal_done_is_as_before(tmp_path):
@@ -87,53 +87,62 @@ def test_the_leads_tools_take_the_summary_in_parts_and_ask_with_cards_while_it_i
 
 def test_a_lead_handles_the_details_and_asks_only_for_real_decisions_while_it_is_on():
     assert coordinator.lead_instructions(False) == []  # off: as before
-    assert coordinator.lead_instructions(True) == [coordinator.LEAD_ASSUMES]
-    # Whatever assume and flag says, it handles the details: told so as assume and flag tells it, without what that
-    # says of its sessions, which are told nothing new.
-    told = coordinator.lead_instructions(False, goals=True)
+    told = coordinator.lead_instructions(True)
     assert told == [coordinator.LEAD_DECIDES, coordinator.GOALS_NOT_SESSIONS]
-    decides = coordinator.LEAD_DECIDES
-    assert decides != coordinator.LEAD_ASSUMES and "Your sessions are told" not in decides
-    assert "the user sees those" not in decides and "answer it yourself with message_task" in decides
-    assert coordinator.lead_instructions(True, goals=True) == [coordinator.LEAD_ASSUMES, coordinator.GOALS_NOT_SESSIONS]
-
-
-def test_the_note_with_each_reply_is_right_whichever_setting_has_the_lead_answer_itself(tmp_path):
-    panes = Panes()  # autonomous: balanced has the same note
-    c, goal = panes.coordinator(tmp_path)
-    c.assume = lambda: True  # as the app has it with goals, not sessions on, and assume and flag off
-    c.add_tasks(goal, tasks("Parser"))
-    c.start_task(goal, 1)
-    c.link("k1", goal, goal.task(1))
-    c.turn_ended("k1", False, "Split it. Should the lexer keep its old name?")
-    told = panes.sent[-1][1]
-    assert "answer it yourself with message_task" in told and "- Task 1: <what you told it" in told
-    assert "Assume and flag" not in told and "assume and flag" not in told
-    assert coordinator.answer_yourself(True, "off", goal.task(1)) == ""  # off: every reply that needs it is yours
-    goals = coordinator.GOALS_NOT_SESSIONS
+    decides, goals = told
+    assert "answer it yourself with message_task, as autopilot would" in decides
+    assert "On balanced and autonomous" in decides and "On off, as without this" in decides
+    assert "ask_you only what can't easily be undone" in decides
+    # It lists nothing for the user to review: what really matters goes in the summary, under what's left to check.
+    assert "Don't list those answers and choices" in decides and "under what's left for them to check" in decides
+    assert "Assumptions" not in decides + goals and "assumption" not in decides + goals
     assert "Use ask_you only for real decisions" in goals and "can't easily be undone" in goals
     assert "what their autopilot level leaves to them" in goals  # the levels are as they were
-    for part in ("summary", "delivered", "assumptions", "to_check"):
+    for part in ("summary", "delivered", "to_check"):
         assert part in goals
+    assert "really matters to them" in goals and "really matters to them" in goal_wall.FIELDS["to_check"]["description"]
+    assert set(goal_wall.FIELDS) == {"delivered", "to_check"}
 
 
-def test_the_summary_card_has_every_part_and_the_goals_assumptions_when_the_lead_gave_none(tmp_path):
+@pytest.mark.parametrize("level, on, answers", [
+    ("off", True, False),  # off stays as it was: every reply that needs an answer is the user's
+    ("balanced", True, True),
+    ("autonomous", True, True),
+    ("balanced", False, False),  # goals, not sessions off: as before
+    ("autonomous", False, False),
+])
+def test_the_lead_answers_what_can_be_undone_itself_on_balanced_and_autonomous(tmp_path, level, on, answers):
+    panes = Panes(level)
+    c, goal = panes.coordinator(tmp_path)
+    c.goals_not_sessions = lambda: on
+    c.add_tasks(goal, tasks("Parser"))
+    panes.yours["lead"] = datetime.now(timezone.utc) + timedelta(seconds=1)  # you've seen the plan
+    c.start_task(goal, 1)
+    c.link("k1", goal, goal.task(1))
+    assert c.turn_ended("k1", False, "Split it. Keep the old names, or rename them?") == (
+        True, "the coordinator is reading this")
+    key, told, _, _ = panes.sent[-1]
+    assert key == "lead" and f"The user's autopilot level: {level}." in told
+    assert ("answer it yourself with message_task rather than asking the user." in told) == answers
+    assert "Assumptions" not in told  # nothing to list
+
+
+def test_the_summary_card_has_every_part(tmp_path):
     panes = Panes()
     c, goal = panes.coordinator(tmp_path)
     c.goal_done(goal, LONG, PARTS)
-    card = goal_wall.summary_card(goal, key="lead", title="◆ Split the parser", book=[])
+    card = goal_wall.summary_card(goal, key="lead", title="◆ Split the parser")
     assert card.kind == goal_wall.KIND and card.question == LONG and card.key == "lead"
     assert card.sections == [
         ("Delivered", ["Parser split → merged into attention-load", "CLI change → sent for review as change 4512"]),
-        ("Assumed", PARTS["assumptions"]), ("For you to check", PARTS["to_check"])]
+        ("For you to check", PARTS["to_check"])]
     assert [o.label for o in card.options] == [goal_wall.REVIEWED_LABEL, goal_wall.CLOSE_LABEL]
     assert decisions.KINDS[goal_wall.KIND] == "Goal done"
 
-    c.goal_done(goal, "Done.", {})
-    book = [Assumption("a", datetime.now(timezone.utc), "s", "Parser", "", "kept the shim", goal=goal.id, task=1),
-            Assumption("b", datetime.now(timezone.utc), "s", "Split", "", "one task at a time", goal=goal.id)]
-    card = goal_wall.summary_card(goal, key="", title="◆ Split the parser", book=book)
-    assert card.sections == [("Assumed", ["Task 1: kept the shim", "one task at a time"])]
+    # A summary kept from before, with its assumptions part: shown without it.
+    goal.summary = {**goal.summary, "assumptions": ["kept the shim"]}
+    card = goal_wall.summary_card(goal, key="lead", title="◆ Split the parser")
+    assert "Assumed" not in [label for label, _ in card.sections]
 
 
 # What shows on the wall ----------------------------------------------------------------------------------------
@@ -298,8 +307,6 @@ def test_the_goals_summary_shows_as_a_card_in_decisions_at_its_end(projects, tmp
                 "  The CLI now reads files through the new lexer, which halves the time on big inputs.",
                 "  Delivered         - Parser split → merged into attention-load",
                 "                    - CLI change → sent for review as change 4512",
-                "  Assumed           - Task 1: kept the old import path as a shim rather than breaking callers",
-                "                    - Ran the tasks one after the other, not side by side",
                 "  For you to check  - Whether the shim should stay past the next release",
                 "                    - The review of change 4512",
                 "",
@@ -397,21 +404,34 @@ def test_the_setting_is_off_by_default_and_needs_the_coordinator(projects, tmp_p
     asyncio.run(go())
 
 
-def test_a_leads_assumptions_are_kept_for_review_with_the_setting_on_and_assume_and_flag_off(projects, tmp_path):
-    reply = "Started both.\n\nAssumptions:\n- Task 1: told it to keep the shim, not drop it\n- Split it in two"
-    scripts = Prefixes({"Split the parser": [("pause", 0.3), text(reply), done()]})
-    app, folder, _ = app_with_session(projects, tmp_path, scripts)
-    app.config.coordinator, app.config.goals_not_sessions = True, True
+def test_nothing_is_kept_for_review_from_a_list_of_what_a_lead_or_session_assumed(projects, tmp_path,
+                                                                                 isolated_home):
+    """Assume and flag is gone: no session or lead is told to list what it assumed, a reply that lists some anyway
+    makes no card, and the file it kept them in is neither read nor written, but left as it is."""
+    kept = isolated_home / "assumptions.json"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text('[{"id": "a", "text": "from before"}]', encoding="utf-8")
+    listed = "\n\nAssumptions:\n- Task 1: told it to keep the shim, not drop it\n- Split it in two"
+    scripts = Prefixes({"Split the parser": [("pause", 0.3), text("Started it." + listed), done()],
+                        "Do Parser.": [text("Split." + listed), done()]})
+    app, folder, fakes = app_with_session(projects, tmp_path, scripts)
+    app.config.coordinator, app.config.goals_not_sessions, app.config.decision_cards = True, True, True
+    app.config.autopilot = "autonomous"
 
     async def go():
         async with app.run_test(size=(160, 44)) as pilot:
             lead = app.start_goal(str(folder), "Split the parser", "acceptEdits", "")
             goal = app.coordinator.role(lead.key)[0]
+            await until(pilot, lambda: lead.state == WAITING)
             app.coordinator.add_tasks(goal, tasks("Parser"))
-            await until(pilot, lambda: lead.state == WAITING and len(app.assumed.items) == 2)
-            first, second = app.assumed.items
-            assert (first.by_lead, first.task, first.text) == (True, 1, "told it to keep the shim, not drop it")
-            assert (second.goal, second.task, second.text) == (goal.id, 0, "Split it in two")
-            assert [c.kind for c in app.open_cards()] == [assumptions.KIND, assumptions.KIND]
+            app.coordinator.start_task(goal, 1)
+            await until(pilot, lambda: len(fakes) == 2 and any("Split." in m for m in fakes[0].sent))
+            await pilot.pause(0.2)
+            for fake in fakes:  # the lead and its session: nothing asks for the list
+                assert "Assumptions" not in fake.options.system_prompt.get("append", "")
+            assert "Assumptions" not in next(m for m in fakes[0].sent if "Split." in m).split("Its reply")[0]
+            assert app.open_cards() == []
+            assert not hasattr(app, "assumed")
+            assert kept.read_text(encoding="utf-8") == '[{"id": "a", "text": "from before"}]'
 
     asyncio.run(go())

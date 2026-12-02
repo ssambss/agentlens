@@ -63,7 +63,7 @@ class Card:
     by: str = CLAUDE
     kind: str = DECISION
     # For a kind of entry with more to say, after what happened: lists under a heading each, one item a line (a goal's
-    # summary: what was delivered, what was assumed, what's left to check).
+    # summary: what was delivered, what's left to check).
     sections: list[tuple[str, list[str]]] = field(default_factory=list)
     # Where the screen lists it: the session's pane (Enter opens it), what the wall calls that, and since when.
     key: str = ""

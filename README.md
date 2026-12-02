@@ -184,8 +184,7 @@ Everything else is on the settings screen (`,`), saved as you pick:
   and Space goes to a session that needs you), and a way into the keys list.
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
   [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you,
-  [assume and flag](#assume-and-flag), [batched alerts](#batched-alerts), and
+  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts), and
   [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
   off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
@@ -608,9 +607,7 @@ What's queued is what started needing you since the last batch. One you answer o
 then, in its pane or from the list, leaves the queue. At the batch time, one you're already
 looking at doesn't call you: the session you're on, or its card on the list while it's open.
 One that waits on you without a card, like a turn that ended with nothing to decide, waits for
-the batch too, and the toast names it: `j` goes to it. [Assumptions to
-review](#assume-and-flag) never call you, as they hold nothing up, but a batch's toast says
-how many there are, since it sends you to the list anyway.
+the batch too, and the toast names it: `j` goes to it.
 
 Only the sessions agentlens runs are batched, goal leads and goal sessions too. Sessions in a
 terminal or an editor call you at once, as they always did, though while one of them works, it
@@ -665,8 +662,6 @@ Approvals                 3           12          15
   "<its subject>"`, since a rebase changes a commit's sha but not its subject. Below the
   measures, the approvals of this week and last are listed, `✗` on the reverted ones, and
   `x` marks the one you're on reverted, or not: what you mark stands over what git says.
-- **Assumptions**, with [assume and flag](#assume-and-flag) on: how many the sessions made,
-  and how many of those you had changed. Their rows show once there are any.
 
 What it can't see:
 
@@ -683,74 +678,13 @@ It's kept in `~/.agentlens/attention.jsonl`, one line an event, on this PC only:
 from it leaves your machine. It's always on, so the measures have a baseline to compare
 with. Past 4 MB, it keeps the last three weeks.
 
-### Assume and flag
-
-Every question a session stops to ask holds its work up until you get to it. With assume
-and flag on, the sessions agentlens runs ask you less: they make the choices that can easily
-be undone themselves, keep working, and tell you what they assumed. Turn it on in the
-settings, under Experimental. Each session is told, in its system prompt:
-
-- to make choices that can easily be undone or changed later itself, taking the option it
-  would recommend or the sensible default for what you asked, and to note each as an
-  assumption
-- to stop and ask only when going on would do something that can't easily be undone
-  (deleting what can't be got back, pushing, merging, releasing, deploying, anything others
-  see), or when it can't go on without your answer
-- to end each report with what it assumed since its last, in a fixed shape:
-
-```
-Assumptions:
-- Kept the cache in memory rather than on disk
-- Named the setting cache_minutes, not cache_ttl
-```
-
-or `Assumptions: none`. When a turn ends, agentlens reads that list, and `b` lists each
-assumption as a card for you to review, among the [decisions](#decision-cards) by when it was
-made. That works with decision cards off too: then `b` lists only the assumptions.
-
-```
-Assumption  Config loader split  config-split · agentlens                                  14:32
-  You asked  Split the config loader so the cache settings live in one place
-
-  Kept the cache in memory rather than on disk
-  1  Fine         it stays as it is, and leaves the list
-  2  Change this  Claude undoes it and asks you what you want instead; i types what you want
-                  instead
-```
-
-`1` says it's fine and takes it off the list. `2` has it changed: the session that made it
-gets your message, "You assumed: … Change that: undo it, and ask me what I want instead.".
-To say what you want instead, type it with `i`, and that's what the message says. A session
-that's paused starts again for it, and one you've closed is continued here from History.
-Enter opens the session. While some are waiting, the line at the top of the wall counts them
-(`3 assumptions to review`, beside `2 to decide`), and clicking it opens the list.
-[Measures](#measures) (`M`) counts them, next to last week: how many were made, and how many
-you had changed.
-
-A goal's lead is told its own version. On balanced and autonomous, when one of its sessions
-asks something whose answer can easily be undone, the lead answers it itself, with the option
-the session recommends or a sensible default for the goal, and lists that answer as an
-assumption too, by the task it answered (`◆ Split the parser · coordinator, answering task 2
-(Parser)` on its card). It
-still brings you what can't easily be undone, what goes against what you decided, and what
-it can't decide without you. On off, it brings you every reply that needs an answer, as
-without assume and flag. Changing one of its answers goes to the lead, which passes it on to
-the session in your words. Its own choices for the goal, like how it split it, are listed
-the same way.
-
-The sessions are told from the next time their Claude Code starts: a new session, or one
-that was paused. It's off unless you turn it on, and off, sessions are told nothing and
-nothing is read. Sessions in a terminal or an editor aren't told anything either. The
-assumptions and what you said of each are kept in `~/.agentlens/assumptions.json`, the newest
-500.
-
 ### Goals, not sessions
 
 A goal the [coordinator](#coordinator) runs puts a pane on the wall for each session it
 starts, beside its lead's, and each one draws your eye as it works. With goals, not sessions
 on, you follow the goal instead: its lead's pane, with a line for each task, and a task's own
-pane only while it needs you. Turn it on in the settings, under Experimental, below assume
-and flag. It needs the coordinator on.
+pane only while it needs you. Turn it on in the settings, under Experimental. It needs the
+coordinator on.
 
 ```
 ✓ 1 Parser  done: split into lexer and parser, with tests
@@ -771,16 +705,16 @@ yourself, it's yours and stays (its line says `· yours`), as does one whose lea
 The goal's entry under Coordinators in the spaces list still shows all of its panes, and the
 spaces list counts the panes that show.
 
-The lead handles the details itself. Whether or not [assume and flag](#assume-and-flag) is on,
-it's told what that setting tells it: on balanced and autonomous, it answers its sessions'
-questions that can easily be undone, and lists those answers as assumptions for you to review
-in `b`. It asks you only for real decisions: what can't easily be undone, what goes against
+The lead handles the details itself: on balanced and autonomous, it answers its sessions'
+questions that can easily be undone, as [autopilot](#autopilot) would, and doesn't list those
+answers for you to go through. One that really matters to you goes in the goal's summary,
+under what's left for you to check. It asks you only for real decisions: what can't easily be undone, what goes against
 what you decided, what it can't decide without you, and what your autopilot level leaves to
 you (on off and balanced, the plan before it starts anything). Each question is a
 [decision card](#decision-cards) in `b`, whether decision cards are on or off. Your autopilot
 level and the coordinator's limits are as they were.
 
-When the goal is done, the lead gives a summary in four parts, and `b` shows it as a card:
+When the goal is done, the lead gives a summary in three parts, and `b` shows it as a card:
 
 ```
 Goal done  ◆ Split the parser  agentlens                                                   14:32
@@ -788,7 +722,6 @@ Goal done  ◆ Split the parser  agentlens                                      
   The CLI reads files through the new lexer, which halves the time on big inputs.
   Delivered         - Parser split → merged into main
                     - CLI change → sent for review as change 4512
-  Assumed           - Task 1: kept the old import path as a shim rather than breaking callers
   For you to check  - Whether the shim should stay past the next release
 
   1  Reviewed        it leaves the list; the lead's pane stays until you close it
@@ -796,9 +729,8 @@ Goal done  ◆ Split the parser  agentlens                                      
                      keeps its conversation
 ```
 
-That's what was done, what was delivered where, the assumptions made across its tasks (the
-lead's, and those its sessions listed; if the lead lists none, the ones agentlens kept for the
-goal), and what's left for you to check. It's kept whole. The line under the lead's title has
+That's what was done, what was delivered where, and what's left for you to check, with any
+answer or choice of the lead's own that really matters to you. It's kept whole. The line under the lead's title has
 room for only the start of it, and says where the rest is: `Goal done: Split parser.py into
 lexer.py and parser.py, with tests for both. · its summary is in Decisions (b)`. `1` marks it
 reviewed, and `2` also closes the lead's pane, whose conversation stays in History. An answer
@@ -837,9 +769,6 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   you turn it on.
 - **The coordinator**'s lead and its sessions are sessions like the others. What agentlens
   passes between them is the sessions' own replies. Off unless you turn it on.
-- **Assume and flag** sends nothing of its own: its instruction goes with each session's
-  system prompt, which the session sends anyway, and the assumptions are read from replies
-  on your machine. Off unless you turn it on.
 - **Goals, not sessions** adds a few paragraphs to what a goal's lead is told, on top of
   Claude Code's own system prompt, and the goal's summary is kept on your machine. Nothing
   else is sent. Off unless you turn it on.

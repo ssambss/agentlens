@@ -6,11 +6,12 @@ With it on (the goals_not_sessions setting, while the coordinator is), you follo
   task's own pane shows only while it needs you: it waits on you (a question, a plan, a permission prompt, or a turn
   that came to you), you've written to it, or it's yours (you stopped it, or its lead was closed). The goal's entry
   under Coordinators in the spaces list still shows all of them.
-- The lead handles the details itself, as assume and flag has it do (coordinator.LEAD_ASSUMES), and asks you only
-  for real decisions, each as a decision card (coordinator.CARD_INSTRUCTIONS), whatever those two settings say.
-- goal_done takes an end-of-goal summary in parts (FIELDS): what was done, what was delivered where, the
-  assumptions made across its tasks, and what's left for you to check. It's kept whole in goals.json, and the
-  decisions screen (b) shows it as a card (summary_card) until you mark it reviewed.
+- The lead handles the details itself: on balanced and autonomous it answers its sessions' questions that can easily
+  be undone, as autopilot would (coordinator.LEAD_DECIDES), and asks you only for real decisions, each as a decision
+  card (coordinator.CARD_INSTRUCTIONS), whatever the decision cards setting says.
+- goal_done takes an end-of-goal summary in parts (FIELDS): what was done, what was delivered where, and what's left
+  for you to check, which has any answer or choice of the lead's that really matters to you. It's kept whole in
+  goals.json, and the decisions screen (b) shows it as a card (summary_card) until you mark it reviewed.
 
 Off, all of this is as without it. Only the sessions agentlens runs are a goal's; nothing more leaves your machine.
 """
@@ -24,7 +25,6 @@ from typing import TYPE_CHECKING
 from agentlens import decisions
 
 if TYPE_CHECKING:
-    from agentlens.assumptions import Assumption
     from agentlens.coordinator import Goal, Task
 
 # Its cards on the decisions screen: the kind, and the two options. Typed there, an answer is your message to the lead.
@@ -39,11 +39,9 @@ FIELDS = {
                       "type": "object", "required": ["what", "where"],
                       "properties": {"what": {"type": "string", "description": "What was delivered"},
                                      "where": {"type": "string", "description": "Where it is now"}}}},
-    "assumptions": {"type": "array", "items": {"type": "string"},
-                    "description": "Every assumption made across the goal's tasks, yours and those its sessions "
-                                   "listed, one each, starting with its task (\"Task 2: ...\") if it was one's"},
     "to_check": {"type": "array", "items": {"type": "string"},
-                 "description": "What's left for the user to check or decide, one each"},
+                 "description": "What's left for the user to check or decide, one each: an answer or a choice you "
+                                "made yourself goes here only if it really matters to them"},
 }
 SUMMARY_ABOUT = "What was done, for a user who hasn't followed the sessions: a few lines"
 
@@ -80,8 +78,8 @@ def summary_from(summary: object, parts: dict, at: datetime) -> dict:
                        (_text(item).lstrip("-*• ").strip(), "") if isinstance(item, str) else ("", ""))
         if what or where:
             delivered.append({"what": what, "where": where})
-    return {"done": _text(summary), "delivered": delivered, "assumptions": _items(parts.get("assumptions")),
-            "to_check": _items(parts.get("to_check")), "at": at.isoformat()}
+    return {"done": _text(summary), "delivered": delivered, "to_check": _items(parts.get("to_check")),
+            "at": at.isoformat()}
 
 
 def delivered_line(item: dict) -> str:
@@ -89,14 +87,13 @@ def delivered_line(item: dict) -> str:
     return f"{what} → {where}" if what and where else what or where
 
 
-def summary_card(goal: Goal, *, key: str, title: str, book: list[Assumption]) -> decisions.Card:
-    """A goal's end-of-goal summary as the decisions screen lists it, all of it. Its assumptions are the lead's
-    list; with none there, the ones agentlens kept for the goal (`book`), each by its task."""
+def summary_card(goal: Goal, *, key: str, title: str) -> decisions.Card:
+    """A goal's end-of-goal summary as the decisions screen lists it, all of it. A summary kept before it lost its
+    assumptions part shows without them, as the rest does."""
     s = goal.summary
-    assumed = list(s.get("assumptions") or []) or [f"Task {a.task}: {a.text}" if a.task else a.text for a in book]
     sections = [(label, items) for label, items in (
         ("Delivered", [delivered_line(d) for d in s.get("delivered") or [] if isinstance(d, dict)]),
-        ("Assumed", assumed), ("For you to check", list(s.get("to_check") or []))) if items]
+        ("For you to check", list(s.get("to_check") or []))) if items]
     try:
         at = datetime.fromisoformat(str(s.get("at") or "")) if s.get("at") else None
     except ValueError:

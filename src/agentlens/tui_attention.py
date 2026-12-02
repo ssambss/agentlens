@@ -66,9 +66,6 @@ def table(events: list[dict], now: datetime) -> Text:
     row("  you marked it wrong", lambda m: m.wrong, "dim")
     row("Approvals", lambda m: m.approvals)
     row("  reverted", lambda m: m.reverted, "dim")
-    if any(m.assumed or m.assumptions_changed for _, m in columns):
-        row("Assumptions made", lambda m: m.assumed)
-        row("  you changed", lambda m: m.assumptions_changed, "dim")
     return text
 
 

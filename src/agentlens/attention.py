@@ -18,7 +18,7 @@ What it measures, for today and this week next to last week:
   marked reverted (M, x).
 
 Other features record with one call: `ring(keys, how="batch")`, `approved(session, "decision",
-what)`, `assumed(session, what)`, `changed_assumption(session, ref, what)`, or `record(kind, ...)`.
+what)`, or `record(kind, ...)`.
 """
 
 from __future__ import annotations
@@ -51,8 +51,6 @@ COMMIT = "commit"  # a commit a session made: sha, subject, repo
 DELIVERED = "delivered"  # what a delivering command (a push, a merge) took: range, repo
 REVERTED = "reverted"  # an approval whose commit a later one reverted: ref (its id), by (that commit)
 MARKED = "marked"  # marked by hand: ref, as (wrong: an answer of autopilot's; reverted: an approval), on
-ASSUMED = "assumed"  # an assumption a session went on with: ref, what
-ASSUMPTION_CHANGED = "assumption-changed"  # you changed one: ref, what
 
 STOPPED, WROTE, WRONG = "stopped", "wrote", "wrong"  # how you corrected autopilot
 PLAN, DECISION, DELIVER = "plan", "decision", "deliver"  # what you approved
@@ -156,18 +154,6 @@ def approved(session: Any, how: str, what: str = "", by: str = "you", at: dateti
     record(APPROVED, session.key, at=at, id=ref, how=how, by=by, what=what[:200], cwd=session.cwd,
            **_about(session))
     return ref
-
-
-def assumed(session: Any, what: str, at: datetime | None = None) -> str:
-    """A session went on with an assumption, to be flagged to you rather than asked. Returns its ref."""
-    ref = uuid.uuid4().hex[:12]
-    record(ASSUMED, session.key, at=at, ref=ref, what=what[:200], **_about(session))
-    return ref
-
-
-def changed_assumption(session: Any, ref: str, what: str = "", at: datetime | None = None) -> None:
-    """You changed an assumption a session went on with (`ref`, as assumed gave it)."""
-    record(ASSUMPTION_CHANGED, session.key, at=at, ref=ref, what=what[:200])
 
 
 def pilot_ref(session_id: str, at: datetime) -> str:
@@ -311,8 +297,6 @@ class Measures:
     corrected: int = 0  # answers you corrected any of the three ways
     approvals: int = 0
     reverted: int = 0
-    assumed: int = 0
-    assumptions_changed: int = 0
 
     @property
     def per_hour(self) -> float | None:
@@ -384,10 +368,6 @@ def measure(events: list[dict], start: datetime, end: datetime, now: datetime | 
             m.asked += 1
         elif kind == PILOT:
             m.piloted += 1
-        elif kind == ASSUMED:
-            m.assumed += 1
-        elif kind == ASSUMPTION_CHANGED:
-            m.assumptions_changed += 1
     for e in events:  # marks by hand: the last one for each answer or approval stands
         if e["kind"] == MARKED and e.get("as") == WRONG and _within(e.get("answered"), start, end):
             ref = str(e.get("ref"))
