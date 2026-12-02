@@ -12,7 +12,7 @@ from test_coordinator import Panes, Prefixes, said
 from test_driver import app_with_session, done, make, settle, started, text, until
 from textual.widgets import Checkbox
 
-from agentlens import autopilot, coordinator, decisions, tui as tui_mod
+from agentlens import attention, autopilot, coordinator, decisions, tui as tui_mod
 from agentlens.autopilot import Decision
 from agentlens.decisions import AUTOPILOT, CLAUDE, COORDINATOR, REQUEST, Card, Option
 from agentlens.driver import APPROVAL, PERMISSION, QUESTION, WAITING, WORKING, PendingRequest
@@ -238,6 +238,11 @@ def test_a_leads_ask_you_takes_a_cards_fields_while_cards_are_on(tmp_path, monke
 
 # In the app --------------------------------------------------------------------------------------------
 
+def approvals() -> list[tuple[str, str, str]]:
+    """The approvals the attention log has (M's measures): how, what, and by whom."""
+    return [(e["how"], e.get("what", ""), e["by"]) for e in attention.load() if e["kind"] == attention.APPROVED]
+
+
 def shown(app) -> list[str]:
     """The decisions screen's cards, as they read."""
     listing = app.screen.query_one("#decisions-list")
@@ -278,6 +283,7 @@ def test_a_card_in_a_reply_is_answered_from_the_decisions_screen(projects, tmp_p
 
             await pilot.press("2")  # sent as your answer, as if you'd typed it in its box
             await until(pilot, lambda: fakes[0].sent[-1] == "In-memory")
+            assert approvals() == [(attention.DECISION, "In-memory", "you")]  # a decision you picked
             assert [(e.text, e.tag) for e in driven.events if e.kind == "you"][-1] == ("In-memory", "")
             await until(pilot, lambda: app.screen.shown == [])  # answered: it leaves the list
             assert "Nothing to decide" in plain(app.screen.query_one("#decisions-head").render())
@@ -349,6 +355,7 @@ def test_your_own_answer_typed_on_the_decisions_screen_goes_to_a_leads_question(
             box.value = "Keep it, but mark it deprecated"
             await pilot.press("enter")
             await until(pilot, lambda: fakes[0].sent[-1] == "Keep it, but mark it deprecated")
+            assert approvals() == []  # your own words: a message of yours, not a pick
             assert lead.events[-1].tag == ""  # yours, not the coordinator's
             await until(pilot, lambda: app.screen.shown == [] and not box.display)
             await until(pilot, lambda: lead.state == WAITING and goal.asking == "" and goal.card == {})
@@ -379,6 +386,7 @@ def test_autopilot_fills_in_a_card_for_a_turn_it_leaves_you(projects, tmp_path):
             assert "card by autopilot" in shown_card.splitlines()[0]
             await pilot.press("1")
             await until(pilot, lambda: fakes[0].sent[-1] == "Redis")
+            assert approvals() == [(attention.DECISION, "Redis", "you")]
             you = [e for e in driven.events if e.kind == "you"][-1]
             assert you.tag != BY_AUTOPILOT and you.tag == ""  # your pick, not autopilot's answer
             assert driven.piloted == 0  # and autopilot counts again from it
@@ -425,6 +433,9 @@ def test_questions_permission_prompts_and_plans_are_answered_from_their_cards(pr
             await pilot.press("1")  # approve the plan
             await settle(lambda: fakes[2].decisions)
             assert isinstance(fakes[2].decisions[0], PermissionResultAllow)
+            # Each pick an approval, once: the plan as a plan you approved.
+            assert approvals() == [(attention.DECISION, "Blue", "you"), (attention.DECISION, "Deny", "you"),
+                                   (attention.PLAN, "", "you")]
             await until(pilot, lambda: app.screen.shown == [])
 
     asyncio.run(go())

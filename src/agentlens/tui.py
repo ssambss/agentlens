@@ -4086,8 +4086,11 @@ class AgentlensApp(App):
             self.cards_changed()
             return False
         p = driven.pending
+        approving_plan = p is not None and p.kind == "plan" and number == 1  # counted as a plan you approved
+        if number and not approving_plan:
+            attention_mod.approved(driven, attention_mod.DECISION, what=said)  # a decision you picked
         if p is not None and number:
-            if p.kind == "plan" and number == 1:
+            if approving_plan:
                 driven.approve_plan()
             elif p.kind == "plan":
                 driven.deny()  # keep planning
