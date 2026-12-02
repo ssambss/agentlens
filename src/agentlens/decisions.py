@@ -16,7 +16,8 @@ Cards come from:
 A card can be urgent: waiting on it holds up other work, or it's time-sensitive. Whoever writes it says so.
 
 Other kinds of entry can join the list: a source gives cards of a kind of its own (KINDS names it on the
-screen), with an `answer` of their own when a pick does something other than tell the session.
+screen), with an `answer` of their own when a pick does something other than tell the session, and `sections`
+when it has lists to show (a goal's summary, agentlens.goal_wall).
 """
 
 from __future__ import annotations
@@ -61,6 +62,9 @@ class Card:
     urgent_why: str = ""
     by: str = CLAUDE
     kind: str = DECISION
+    # For a kind of entry with more to say, after what happened: lists under a heading each, one item a line (a goal's
+    # summary: what was delivered, what was assumed, what's left to check).
+    sections: list[tuple[str, list[str]]] = field(default_factory=list)
     # Where the screen lists it: the session's pane (Enter opens it), what the wall calls that, and since when.
     key: str = ""
     title: str = ""

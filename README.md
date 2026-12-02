@@ -185,8 +185,9 @@ Everything else is on the settings screen (`,`), saved as you pick:
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
   [coordinator](#coordinator) for a goal that takes several,
   [decision cards](#decision-cards) for their questions to you,
-  [assume and flag](#assume-and-flag), and [batched alerts](#batched-alerts), off until you
-  turn them on.
+  [assume and flag](#assume-and-flag), [batched alerts](#batched-alerts), and
+  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
+  off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -459,7 +460,8 @@ the settings screen. That name is your goal's first words, or the goal a session
 over, and the lead's pane goes by it too. Claude Code's own title for the lead doesn't
 replace it, since Claude Code titles the lead from what agentlens tells it. The lead's
 bottom border says `coordinator · 2 running · 1/3 done`, and each of its sessions' says
-`task 2 of 3 · coordinator`.
+`task 2 of 3 · coordinator`. With [goals, not sessions](#goals-not-sessions) on, only the
+lead's pane shows, with a line for each task, until one of them needs you.
 
 Two or more of a goal's sessions can argue a question out between themselves, when the goal
 turns on views that differ: designs to choose from, say, or a cause one session found and
@@ -724,6 +726,77 @@ nothing is read. Sessions in a terminal or an editor aren't told anything either
 assumptions and what you said of each are kept in `~/.agentlens/assumptions.json`, the newest
 500.
 
+### Goals, not sessions
+
+A goal the [coordinator](#coordinator) runs puts a pane on the wall for each session it
+starts, beside its lead's, and each one draws your eye as it works. With goals, not sessions
+on, you follow the goal instead: its lead's pane, with a line for each task, and a task's own
+pane only while it needs you. Turn it on in the settings, under Experimental, below assume
+and flag. It needs the coordinator on.
+
+```
+✓ 1 Parser  done: split into lexer and parser, with tests
+● 2 CLI  waits on you: asked you a question
+● 3 Docs  working
+○ 4 Release notes  planned, after 2 and 3
+```
+
+The lines sit under the lead's conversation: `✓` for a task that's done, with what the lead
+said of it, `●` for one under way, with what its session is doing, and `○` for one that hasn't
+started, with what it waits for. A task whose pane is on the wall for you is in the colour of
+a session that waits on you. Clicking a line opens that session full size.
+
+A task's own pane shows while it waits on you: a question, a plan, a permission prompt, or a
+turn that came to you rather than to the lead. One that asked you something leaves the wall
+again once you've answered it and it's back at work for the lead. Once you've written to one
+yourself, it's yours and stays (its line says `· yours`), as does one whose lead you closed.
+The goal's entry under Coordinators in the spaces list still shows all of its panes, and the
+spaces list counts the panes that show.
+
+The lead handles the details itself. Whether or not [assume and flag](#assume-and-flag) is on,
+it's told what that setting tells it: on balanced and autonomous, it answers its sessions'
+questions that can easily be undone, and lists those answers as assumptions for you to review
+in `b`. It asks you only for real decisions: what can't easily be undone, what goes against
+what you decided, what it can't decide without you, and what your autopilot level leaves to
+you (on off and balanced, the plan before it starts anything). Each question is a
+[decision card](#decision-cards) in `b`, whether decision cards are on or off. Your autopilot
+level and the coordinator's limits are as they were.
+
+When the goal is done, the lead gives a summary in four parts, and `b` shows it as a card:
+
+```
+Goal done  ◆ Split the parser  agentlens  14:32
+    Split parser.py into lexer.py and parser.py, with tests for both.
+    The CLI reads files through the new lexer, which halves the time on big inputs.
+    Delivered:
+      - Parser split → merged into main
+      - CLI change → sent for review as change 4512
+    Assumed:
+      - Task 1: kept the old import path as a shim rather than breaking callers
+    For you to check:
+      - Whether the shim should stay past the next release
+    1  Reviewed  it leaves the list; the lead's pane stays until you close it
+    2  Close its lead  it leaves the list, and the lead's pane closes as w closes one; ...
+```
+
+That's what was done, what was delivered where, the assumptions made across its tasks (the
+lead's, and those its sessions listed; if the lead lists none, the ones agentlens kept for the
+goal), and what's left for you to check. It's kept whole. The line under the lead's title has
+room for only the start of it, and says where the rest is: `Goal done: Split parser.py into
+lexer.py and parser.py, with tests for both. · its summary is in Decisions (b)`. `1` marks it
+reviewed, and `2` also closes the lead's pane, whose conversation stays in History. An answer
+you type with `i` goes to the lead as your message, to ask for more: new tasks open the goal
+again, and a new summary comes when it's done. While a summary waits, the line at the top of
+the wall counts it (`1 goal done`), and clicking that opens the list. A summary isn't urgent,
+since a finished goal holds nothing up. So with [batched alerts](#batched-alerts), the lead's
+call at the goal's end waits for the batch like any other, unless nothing of yours is at work.
+
+The lead is told all this from the next time its Claude Code starts: a new goal, or one whose
+lead was paused. Off, it's all as before: every pane of a goal shows, and the lead asks and
+ends the goal as it did. The summaries are kept with the goals in `~/.agentlens/goals.json`.
+Only goals' sessions change, which agentlens runs. Sessions in a terminal or an editor stay
+as they are.
+
 ## What leaves your machine
 
 agentlens reads your sessions on your machine. The sessions you start in it are your own
@@ -750,6 +823,9 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 - **Assume and flag** sends nothing of its own: its instruction goes with each session's
   system prompt, which the session sends anyway, and the assumptions are read from replies
   on your machine. Off unless you turn it on.
+- **Goals, not sessions** adds a few paragraphs to what a goal's lead is told, on top of
+  Claude Code's own system prompt, and the goal's summary is kept on your machine. Nothing
+  else is sent. Off unless you turn it on.
 
 ## Command line
 

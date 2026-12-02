@@ -47,7 +47,7 @@ from textual.worker import WorkerFailed, get_current_worker
 from agentlens import activity as activity_mod, advise, analysis as analysis_mod, clipboard, commands as commands_mod
 from agentlens import assumptions as assumptions_mod, attention as attention_mod
 from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
-from agentlens import batching, decisions as decisions_mod
+from agentlens import batching, decisions as decisions_mod, goal_wall as goal_wall_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
@@ -487,6 +487,7 @@ class DrivenPane(SessionPane):
         yield Static(classes="headline")
         yield Feed()
         yield Static(classes="subagents")
+        yield Static(classes="goal-tasks")  # a goal's lead's, with goals, not sessions on: a line for each task
         yield Composer(self.session_id)
 
     def paint(self, force: bool = False) -> None:
@@ -498,6 +499,20 @@ class DrivenPane(SessionPane):
                 self.query_one(Composer).show(driven, app.palette)
             except NoMatches:
                 pass
+        self.paint_tasks()
+
+    def paint_tasks(self) -> None:
+        """A goal's lead, with goals, not sessions on: its tasks, a line each, under its conversation."""
+        try:
+            widget = self.query_one(".goal-tasks", Static)
+        except NoMatches:
+            return  # not composed yet; on_mount paints
+        lines = self.app.goal_lines(self.session_id)  # type: ignore[attr-defined]
+        if not self._changed("goal-tasks", lines):
+            return
+        if lines is not None:
+            widget.update(lines)
+        widget.display = lines is not None
 
 
 class SpacesTree(Tree[str]):
@@ -1443,11 +1458,17 @@ def card_text(card: decisions_mod.Card, place: str, palette: Palette, today) -> 
         text.append(f"  · {CARD_BY[card.by]}", style="dim")
     if card.urgent:
         text.append("  urgent" + (f": {card.urgent_why}" if card.urgent_why else ""), style=f"bold {palette.error}")
-    text.append(f"\n    {card.question}", style="bold")
+    for line in card.question.splitlines() or [""]:  # a goal's summary keeps its own lines
+        text.append(f"\n    {line}", style="bold")
     for label, value in (("Goal", card.goal), ("What happened", card.happened)):
         if value:
             text.append(f"\n    {label}: ", style="dim")
             text.append(value)
+    for label, items in card.sections:
+        text.append(f"\n    {label}:", style="dim")
+        for item in items:
+            first, *rest = item.splitlines() or [""]
+            text.append(f"\n      - {first}" + "".join(f"\n        {more}" for more in rest))
     for n, option in enumerate(card.options, start=1):
         text.append(f"\n    {n}  ", style=f"bold {palette.you}")
         text.append(option.label, style="bold")
@@ -1528,6 +1549,8 @@ class DecisionsScreen(PacedScreen):
                              "it shows here as a card, to answer without opening it.")
             if app.config.assume_and_flag:
                 shows.append("What the sessions assume shows here too, to say it's fine or have it changed.")
+            if app.goal_mode():
+                shows.append("A goal's lead asks you here, and its summary shows here once the goal is done.")
             head.append(" ".join(["Nothing to decide right now.", *shows]), style="dim")
         self.query_one("#decisions-head", Static).update(head)
         listing.clear_options()
@@ -1725,6 +1748,8 @@ class AgentlensApp(App):
         SessionPane .headline { height: 2; text-wrap: nowrap; text-overflow: ellipsis; }
         SessionPane Feed { height: 1fr; scrollbar-size-vertical: 1; }
         SessionPane .subagents { height: auto; max-height: 4; text-wrap: nowrap; text-overflow: ellipsis; }
+        SessionPane .goal-tasks { height: auto; max-height: 11; text-wrap: nowrap; text-overflow: ellipsis;
+                                  border-top: solid $panel-lighten-2; display: none; }
         #empty, #looking { padding: 2 4; color: $text-muted; }
         #zoom-head { height: 2; padding: 0 2; background: $panel; }
         #zoom-head-top { height: 1; }
@@ -1909,6 +1934,7 @@ class AgentlensApp(App):
         self.view_mode = "conversation"
         self.palette = Palette()
         self.coordinator_color = "#0178D4"  # the coordinator's (a goal's lead, its goal's name); set from the theme
+        self.waiting_color = "#FEA62B"  # a pane's that waits on you, for a goal's task lines; likewise
         self.analysis: Analysis | None = None
         # Sessions read whole, for History and the report screens; kept between launches too.
         self.session_cache = SessionCache(SessionStore())
@@ -1962,12 +1988,13 @@ class AgentlensApp(App):
             close=self._close_task, call_you=self._call_you_if_quiet,
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
             models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
-            assume=lambda: self.config.assume_and_flag)
+            assume=lambda: self.config.assume_and_flag or self.goal_mode(), goals_not_sessions=self.goal_mode)
         # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
         self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
         self._cards_seen: tuple[tuple[str, str], ...] = ()  # the open cards as last shown: id and question
         self.card_sources.append(self._assumption_cards)  # assume and flag's, for you to review
+        self.card_sources.append(self._goal_summary_cards)  # goals, not sessions: each goal's summary, at its end
         self._kept_yours: set[str] = set()  # a goal's sessions it kept open, as you'd written to them: told once
         self.meter_colors = ("#0178D4", "#FEA62B", "#B93C5B")  # normal, nearly full, full; set from the theme
         self.catalog = commands_mod.load_cached()  # slash commands for boxes whose session hasn't started
@@ -2077,9 +2104,8 @@ class AgentlensApp(App):
             return False  # in a text box these keys type; the box's hint says to press Esc first
         if action in self.FINDINGS_AND_ADVICE:
             return self.config.findings_and_advice
-        if action == "decisions":  # experimental: the settings turn it on, decision cards or assume and flag
-            return (self.config.decision_cards or self.config.assume_and_flag) and not isinstance(self.screen,
-                                                                                                    ModalScreen)
+        if action == "decisions":  # experimental: the settings turn it on, any of those that give it cards
+            return self.decisions_on() and not isinstance(self.screen, ModalScreen)
         if action == "jump":  # on every screen but a dialog, while a session you're not in needs you
             here = self._focused_session(strict=True)
             elsewhere = self._needing - {here.session_id} if here else self._needing
@@ -2145,6 +2171,7 @@ class AgentlensApp(App):
 
         self.meter_colors = (pick("primary", "#0178D4"), pick("warning", "#FEA62B"), pick("error", "#B93C5B"))
         self.coordinator_color = pick("al-coordinator", pick("primary", "#0178D4"))
+        self.waiting_color = pick("al-waiting", pick("warning", "#FEA62B"))
 
     def _theme_changed(self, theme) -> None:
         self.config.theme = theme.name
@@ -2190,6 +2217,8 @@ class AgentlensApp(App):
             self.cards_changed()  # the assumptions to review show while it's on
         elif name in ("batch_minutes", "batch_times"):  # an import: the settings screen uses change_batch
             self._batch_changed()
+        if name in ("coordinator", "goals_not_sessions"):
+            self._goal_mode_changed()
 
     def _autopilot_for_all(self, level: str) -> None:
         """Your setting changed: the sessions here without their own level take it, from their next
@@ -2649,6 +2678,7 @@ class AgentlensApp(App):
             self._notify_if_needed(live)
             if isinstance(self.screen, ZoomScreen) and self.screen.session_id == key:
                 self.screen.show(live, now)
+        self._goal_panes_changed(keys, panes)
         self._update_sidebar()
         self._watch_cards()
         self._batch_check()
@@ -3557,8 +3587,7 @@ class AgentlensApp(App):
         """The decisions screen, from a batch's toast: opened, and not closed if it's open already."""
         self._drop_batch_toast()
         # As b opens it, though from a click while you type in a box too: there b would type.
-        if ((self.config.decision_cards or self.config.assume_and_flag)
-                and not isinstance(self.screen, (DecisionsScreen, ModalScreen))):
+        if self.decisions_on() and not isinstance(self.screen, (DecisionsScreen, ModalScreen)):
             self.push_screen(DecisionsScreen())
 
     def needs_you(self, s: LiveSession) -> bool:
@@ -3707,7 +3736,7 @@ class AgentlensApp(App):
                     self._space_nodes[name] = tree.root.add_leaf(name, data=name)
         width = tree.label_width()
         for name in names:
-            members = [s for sid, s in self.sessions.items() if self._in_view(sid, name)]
+            members = [s for sid, s in self.sessions.items() if self._in_view(sid, name) and self.on_wall(sid, name)]
             label = Text()
             label.append("▶ " if name == self.current_space else "  ", style="bold")
             if name.startswith(GOAL_VIEW):
@@ -3751,12 +3780,16 @@ class AgentlensApp(App):
         index = (names.index(self.current_space) if self.current_space in names else 0) + delta
         self._set_space(names[index % len(names) if wrap else max(0, min(len(names) - 1, index))])
 
+    def _shows(self, session_id: str) -> bool:
+        """Whether a session's pane shows on the wall: in the view you're in, past the filters, and as goals, not
+        sessions has it (on_wall)."""
+        s = self.sessions.get(session_id)
+        return (s is not None and self._in_view(session_id) and (not self.only_needs_you or self.needs_you(s))
+                and (not self.only_working or s.state in AT_WORK) and self.on_wall(session_id))
+
     def _apply_visibility(self) -> None:
         for pane in self.query_one("#grid", Grid).query(SessionPane):
-            s = self.sessions.get(pane.session_id)
-            in_space = self._in_view(pane.session_id)
-            pane.display = (s is not None and in_space and (not self.only_needs_you or self.needs_you(s))
-                            and (not self.only_working or s.state in AT_WORK))
+            pane.display = self._shows(pane.session_id)
         self._layout()
         self._summary()
         if self.focused is None or (isinstance(self.focused, SessionPane) and not self.focused.display):
@@ -3783,10 +3816,15 @@ class AgentlensApp(App):
                         style=Style(color=self.palette.notice, bold=True, meta={"@click": "app.autopilot_log"}))
         # Likewise: the decisions screen, for what's to decide and the assumptions to review that it lists too.
         assumed = sum(1 for card_id, _ in self._cards_seen if card_id.startswith(f"{assumptions_mod.KIND}:"))
-        if cards := len(self._cards_seen) - assumed:
+        ended = sum(1 for card_id, _ in self._cards_seen if card_id.startswith(f"{goal_wall_mod.KIND}:"))
+        if cards := len(self._cards_seen) - assumed - ended:
             text.append("  ·  ")
             text.append(f"{cards} to decide", style=Style(color=self.palette.you, bold=True,
                                                           meta={"@click": "app.decisions"}))
+        if ended:  # goals, not sessions: their summaries, to read
+            text.append("  ·  ")
+            text.append(f"{counted(ended, 'goal')} done", style=Style(color=self.coordinator_color, bold=True,
+                                                                       meta={"@click": "app.decisions"}))
         if assumed:
             text.append("  ·  ")
             text.append(f"{counted(assumed, 'assumption')} to review",
@@ -4200,12 +4238,13 @@ class AgentlensApp(App):
 
     def _card_instructions(self, driven: DrivenSession) -> list[str]:
         """What a session agentlens runs is told on top of Claude Code's system prompt with decision cards on, as its
-        Claude Code starts: the card's shape, or for a goal's lead, to fill in ask_you's card fields."""
-        if not self.config.decision_cards:
-            return []
+        Claude Code starts: the card's shape, or for a goal's lead, to fill in ask_you's card fields. With goals, not
+        sessions on, a lead is told that with decision cards off too."""
         found = self.coordinator.role(driven.key)
-        return [coordinator_mod.CARD_INSTRUCTIONS if found is not None and found[1] is None else
-                decisions_mod.INSTRUCTION]
+        lead = found is not None and found[1] is None
+        if not (self.config.decision_cards or lead and self.goal_mode()):
+            return []
+        return [coordinator_mod.CARD_INSTRUCTIONS if lead else decisions_mod.INSTRUCTION]
 
     def _use_cards(self, driven: DrivenSession) -> None:
         """A session takes your decision-cards setting: it reads a card at the end of each reply, and has autopilot
@@ -4217,11 +4256,12 @@ class AgentlensApp(App):
     def card_for(self, key: str) -> decisions_mod.Card | None:
         """The decision the session at `key` waits on you for, as a card; None if it waits on none, or with
         decision cards off. A question, plan or permission prompt, from what it carries; else, while it waits
-        on you after a turn, the card its lead asked you with, or its reply's (or autopilot's for it)."""
+        on you after a turn, the card its lead asked you with, or its reply's (or autopilot's for it). With goals, not
+        sessions on, a goal's lead's too, with decision cards off."""
         driven = self.driven.get(key)
-        if driven is None or not self.config.decision_cards:
-            return None
         found = self.coordinator.role(key)
+        if driven is None or not (self.config.decision_cards or found and found[1] is None and self.goal_mode()):
+            return None
         goal = found[0] if found is not None else None
         if driven.pending is not None:
             card = decisions_mod.from_request(driven.pending, decisions_mod.last_said(driven.said_this_turn()))
@@ -4325,25 +4365,26 @@ class AgentlensApp(App):
     def _instructions(self, driven: DrivenSession) -> list[str]:
         """What a session agentlens runs is told on top of Claude Code's system prompt, for the settings that are
         on, as its Claude Code starts: with assume and flag, to decide what can be undone and list it, or for a goal's
-        lead, the lead's own version of that (coordinator.LEAD_ASSUMES)."""
+        lead, the lead's own version of that (coordinator.LEAD_ASSUMES). With goals, not sessions on, a lead is told
+        that whatever assume and flag says, and to ask only for real decisions and end with a summary in parts."""
+        found = self.coordinator.role(driven.key)
+        if found is not None and found[1] is None and (self.config.assume_and_flag or self.goal_mode()):
+            return coordinator_mod.lead_instructions(self.config.assume_and_flag, goals=self.goal_mode())
         if not self.config.assume_and_flag:
             return []
-        found = self.coordinator.role(driven.key)
-        if found is not None and found[1] is None:
-            return coordinator_mod.lead_instructions(True)
         return [assumptions_mod.INSTRUCTION]
 
     def _replied(self, driven: DrivenSession, reply: str) -> None:
         """A turn ended: with assume and flag on, keep the assumptions its reply ends with, for you to review. A
-        goal's lead's are the goal's, each by the task it answered, if it says."""
-        if not self.config.assume_and_flag:
+        goal's lead's are the goal's, each by the task it answered, if it says: with goals, not sessions on too."""
+        found = self.coordinator.role(driven.key)
+        goal, task = found if found is not None else (None, None)
+        if not (self.config.assume_and_flag or goal is not None and task is None and self.goal_mode()):
             return
         texts = assumptions_mod.parse(reply)
         if not texts:
             return
         where = " · ".join(dict.fromkeys(part for part in (driven.worktree, config_mod.repo_name(driven.cwd)) if part))
-        found = self.coordinator.role(driven.key)
-        goal, task = found if found is not None else (None, None)
         made = dict(session_id=driven.session_id or "", where=where, cwd=driven.cwd, goal=goal.id if goal else "")
         added = []
         if goal is not None and task is None:  # the lead: its answers to its sessions, and its own
@@ -4372,10 +4413,12 @@ class AgentlensApp(App):
     def _assumption_cards(self) -> list[decisions_mod.Card]:
         """The assumptions to review, as cards for the decisions screen (b), among the decisions by when they were
         made: 1 says it's fine, 2 has it changed (Claude undoes it and asks you), and an answer you type there is
-        what you want instead."""
-        if not self.config.assume_and_flag:
-            return []
-        return [self._assumption_card(a) for a in self.assumed.to_review()]
+        what you want instead. With goals, not sessions on and assume and flag off, the goals' leads' only."""
+        if self.config.assume_and_flag:
+            return [self._assumption_card(a) for a in self.assumed.to_review()]
+        if self.goal_mode():
+            return [self._assumption_card(a) for a in self.assumed.to_review() if a.goal and (a.by_lead or not a.task)]
+        return []
 
     def _assumption_card(self, a: assumptions_mod.Assumption) -> decisions_mod.Card:
         driven = self._driven_by_id(a.session_id)
@@ -4432,6 +4475,141 @@ class AgentlensApp(App):
         """The pane here for a session, paused or not, unless it ended."""
         return next((d for d in self.driven.values() if session_id and d.session_id == session_id
                      and d.state not in (FAILED, ENDED)), None)
+
+    # Goals, not sessions (experimental) --------------------------------------------------------
+
+    def goal_mode(self) -> bool:
+        """Whether goals, not sessions is on: with the coordinator, whose goals it's about (agentlens.goal_wall)."""
+        return self.config.coordinator and self.config.goals_not_sessions
+
+    def decisions_on(self) -> bool:
+        """Whether the decisions screen (b) is on: a setting that gives it cards is."""
+        return self.config.decision_cards or self.config.assume_and_flag or self.goal_mode()
+
+    def _goal_mode_changed(self) -> None:
+        """It was turned on or off, or the coordinator was. The leads here ask you and end their goals as it says
+        from when their Claude Code next starts; the wall, their tasks' lines and the decisions screen follow it now."""
+        for driven in self.driven.values():
+            found = self.coordinator.role(driven.key)
+            if found is not None and found[1] is None:
+                driven.options_extra = self.coordinator.lead_options(found[0])
+        self._update_sidebar()
+        self._apply_visibility()
+        for pane in self.query(DrivenPane):
+            pane.paint_tasks()
+        self.cards_changed()
+
+    def _task_needs_you(self, key: str) -> bool:
+        """Whether one of a goal's sessions needs you, so its pane shows with goals, not sessions on: it waits on you
+        (a question, a plan, a permission prompt, or a turn that came to you, read or not), you've written to it, or
+        it's yours (you stopped it, or its lead was closed). Any other session does, as far as this goes."""
+        found = self.coordinator.role(key)
+        driven, s = self.driven.get(key), self.sessions.get(key)
+        if found is None or found[1] is None or driven is None or s is None:
+            return True
+        return s.state in NEEDS_YOU or driven.last_yours is not None or self.coordinator.yours(*found)
+
+    def on_wall(self, session_id: str, view: str | None = None) -> bool:
+        """Whether a session can show in a view (by default, the one you're in) as goals, not sessions has it: one of
+        a goal's sessions only while it needs you, but in its goal's own entry under Coordinators, which shows all of
+        the goal. Any other session can, and every one with the setting off."""
+        if not self.goal_mode():
+            return True
+        found = self.coordinator.role(session_id)
+        if found is None or found[1] is None:
+            return True
+        view = self.current_space if view is None else view
+        return view == GOAL_VIEW + found[0].id or self._task_needs_you(session_id)
+
+    def goal_lines(self, key: str) -> Text | None:
+        """Under a goal's lead's conversation, with goals, not sessions on: a line for each of its tasks and what it's
+        doing, in the needs-you colour while its pane is on the wall for you. Clicking one that's open opens it. None
+        for any other pane, or a goal with no tasks yet."""
+        if not self.goal_mode():
+            return None
+        found = self.coordinator.role(key)
+        if found is None or found[1] is not None or not found[0].tasks:
+            return None
+        goal = found[0]
+        styles = {"you": Style(color=self.waiting_color, bold=True), "running": Style(color=self.palette.claude),
+                  "done": Style(dim=True), "planned": Style(dim=True)}
+        text = Text(no_wrap=True, overflow="ellipsis")
+        for i, task in enumerate(goal.tasks):
+            task_key = self.coordinator.key_of(goal, task)
+            s = self.sessions.get(task_key) if task_key in self.driven else None
+            view = (goal_wall_mod.TaskView(s.state, s.detail, self._task_needs_you(task_key), s.state in NEEDS_YOU)
+                    if s is not None else None)
+            glyph, words, how = goal_wall_mod.task_line(goal, task, view)
+            opens = Style(meta={"@click": f"app.open_session({task_key!r})"}) if s is not None else Style()
+            text.append("\n" if i else "")
+            text.append(f"{glyph} ", style=styles[how])
+            text.append(f"{task.id} {task.title}", style=Style(bold=how != "done") + opens)
+            text.append(f"  {words}", style=(styles[how] if how == "you" else Style(dim=True)) + opens)
+        return text
+
+    def _goal_panes_changed(self, keys: Iterable[str], panes: dict[str, SessionPane]) -> None:
+        """Some of the goals' sessions changed: their leads' task lines say so, and with goals, not sessions on, a
+        pane that starts or stops needing you shows or goes at once, not at the next listing."""
+        if not self.goal_mode():
+            return  # off, the wall is as without it: the lines aren't there, and the filters go by the listing
+        leads, stale = set(), False
+        for key in keys:
+            found = self.coordinator.role(key)
+            if found is None or found[1] is None:
+                continue
+            leads.add(self.coordinator.lead_keys.get(found[0].id, ""))
+            pane = panes.get(key)
+            stale = stale or (pane is not None and pane.display != self._shows(key))
+        for lead in leads:
+            if isinstance(lead_pane := panes.get(lead), DrivenPane):
+                lead_pane.paint_tasks()
+        if stale:
+            self._apply_visibility()
+
+    def _goal_summary_cards(self) -> list[decisions_mod.Card]:
+        """With goals, not sessions on, each done goal's summary, as a card for the decisions screen (b) until you mark
+        it reviewed: 1 does, 2 does and closes its lead's pane, and an answer you type goes to the lead as your
+        message, which can give it more to do. Enter opens the lead while it's open here."""
+        if not self.goal_mode():
+            return []
+        cards = []
+        for goal in self.coordinator.goals.values():
+            if not goal.done or not goal.summary or goal.reviewed:
+                continue
+            lead = self._lead_of(goal)
+            book = [a for a in self.assumed.items if a.goal == goal.id]
+            card = goal_wall_mod.summary_card(goal, key=lead.key if lead is not None else "",
+                                              title=f"◆ {goal.title or 'a goal'}", book=book)
+            card.answer = lambda number, said, goal_id=goal.id: self._summary_answered(goal_id, number, said)
+            cards.append(card)
+        return cards
+
+    def _lead_of(self, goal: coordinator_mod.Goal) -> DrivenSession | None:
+        """A goal's lead, if its pane is open here, paused or not."""
+        driven = self.driven.get(self.coordinator.lead_keys.get(goal.id, ""))
+        return driven if driven is not None and driven.state not in (FAILED, ENDED) else None
+
+    def _summary_answered(self, goal_id: str, number: int, said: str) -> None:
+        """Your answer to a goal's summary card: 1 reviewed, 2 reviewed and its lead closed, or what you typed, your
+        message to the lead: to its pane if it's open here, else continued here from History."""
+        goal = self.coordinator.goals.get(goal_id)
+        if goal is None:
+            return
+        goal.reviewed = True
+        self.coordinator.save()
+        lead = self._lead_of(goal)
+        if number == 2 and lead is not None:
+            self._close_driven(lead)
+        elif not number:
+            if lead is not None:
+                self.run_worker(lead.send(said), group="driven", exclusive=False)
+            elif goal.lead_session_id:
+                lead = self.open_driven(goal.cwd, resume=goal.lead_session_id, prompt=said, focus=False)
+            if lead is None:
+                self.notify(f"Its lead isn't open here, and couldn't be continued: History ({keys_mod.name('history')}) "
+                            "has it.", title="Couldn't send that", timeout=6)
+            else:
+                self.notify(said, title=f"Sent to the coordinator of {goal.title or 'a goal'}", timeout=4)
 
     # Analysis screens -----------------------------------------------------------------------
 
@@ -4624,7 +4802,7 @@ class AgentlensApp(App):
         ]
         hidden = () if self.config.findings_and_advice else ("Report", "Advise", "Profile", "Rules")
         hidden += () if self.config.coordinator else ("New goal",)
-        hidden += () if self.config.decision_cards or self.config.assume_and_flag else ("Decisions",)
+        hidden += () if self.decisions_on() else ("Decisions",)
         for title, help_text, callback in commands:
             if title not in hidden:
                 yield SystemCommand(title, help_text, callback)

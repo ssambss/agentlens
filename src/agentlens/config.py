@@ -48,6 +48,9 @@ HEADER = """\
 #   commands. Early versions, off unless you turn them on: Ctrl+D on the settings screen shows the switch.
 # autopilot: for the sessions agentlens runs, off, balanced or autonomous (p gives one its own).
 #   When a turn ends, Sonnet reads the reply and answers it for you, or leaves it to you. Experimental.
+# goals_not_sessions: with the coordinator on, a goal is its lead's pane on the wall, a line for each task, and a
+#   task's own pane shows only while it needs you; the lead asks only for real decisions, as cards, and ends the
+#   goal with a summary card in b. Experimental.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # assume_and_flag: the sessions agentlens runs make the choices that can be undone themselves and list them
@@ -201,6 +204,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 # The settings that go to another PC (settings_file): how agentlens looks and behaves, and your editor.
 # Not this PC's spaces (its folders), its Claude Code, or its sessions.
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
+            "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
             "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards", "assume_and_flag",
             "batch_minutes", "batch_times")
@@ -255,6 +259,9 @@ class Config:
     coordinator: bool = False  # experimental: G starts a goal that a lead Claude runs across sessions
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
+    # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
+    # while it needs you, and the goal ends with a summary card (agentlens.goal_wall).
+    goals_not_sessions: bool = False
     decision_cards: bool = False  # experimental: questions to you as cards, which b lists (agentlens.decisions)
     # Experimental: the sessions agentlens runs decide what can be undone themselves and list it as assumptions.
     assume_and_flag: bool = False
@@ -378,6 +385,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         autopilot=data["autopilot"] if data.get("autopilot") in AUTOPILOT_LEVELS else defaults.autopilot,
         coordinator=bool(data.get("coordinator", defaults.coordinator)),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
+        goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         assume_and_flag=bool(data.get("assume_and_flag", defaults.assume_and_flag)),
         batch_minutes=_days(data.get("batch_minutes"), defaults.batch_minutes),
