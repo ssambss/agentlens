@@ -1451,11 +1451,12 @@ class UsageScreen(PacedScreen):
         checked = f"Checked {usage.checked.astimezone():%H:%M}. " if usage.checked else ""
         if usage.checked and usage.last_run:
             checked = f"These are from when agentlens last ran ({usage.checked.astimezone():%b %d, %H:%M}). "
-        every = (f"agentlens asks again every {app.config.usage_minutes:g} min (usage_minutes in the settings "
-                 "file; 0 turns the meter off)" if app.config.usage_minutes > 0 else
-                 "The meter is off (usage_minutes: 0 in the settings file)")
+        every = (f"agentlens asks again every {app.config.usage_minutes:g} min while Claude Code is at work on "
+                 "this PC (usage_minutes in the settings file; 0 turns the meter off), since each ask counts as a "
+                 "Claude Code session of yours. Your other computers and claude.ai show up once it asks again"
+                 if app.config.usage_minutes > 0 else "The meter is off (usage_minutes: 0 in the settings file)")
         text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
-                    f"is sent. {every}, and sessions agentlens runs update the session meter as they work. "
+                    f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
                     f"{keys_mod.name('refresh')} checks now.", style="dim")
         try:
             self.query_one("#body", Static).update(text)
@@ -1726,7 +1727,7 @@ class AgentlensApp(App):
         self._driven_tails: dict[str, Session | None] = {}
         self.client_factory = default_client_factory  # tests swap in a fake Claude Code
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
-        self._usage_timer = None  # asks /usage every usage_minutes
+        self._usage_timer = None  # every usage_minutes, asks /usage if it's due
         self._spend = budget_mod.Spend()
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
@@ -3671,11 +3672,23 @@ class AgentlensApp(App):
             self._usage_timer.stop()
         self._usage_timer = None
         if self.config.usage_minutes > 0:
-            self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self.refresh_usage)
+            self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_tick)
+
+    @work(thread=True, exclusive=True, group="usage-tick")
+    def _usage_tick(self) -> None:
+        """The timed check: asks /usage only when it's due, as each ask is a Claude Code session."""
+        if self.usage_checking:
+            return
+        def written(since: datetime) -> bool:
+            return bool(budget_mod.transcripts(self.root, since))
+
+        if usage_mod.due(self.usage, datetime.now(timezone.utc), written):
+            self.call_from_thread(self.refresh_usage)
 
     def refresh_usage(self) -> None:
         if not self.usage_checking:
             self.usage_checking = True
+            self.usage.asked = datetime.now(timezone.utc)
             self.start_job("usage", "checking your plan usage", paced=True)
             self._check_usage()
 

@@ -498,9 +498,11 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 `claude`, sending what any Claude Code session sends. Besides those, through your own
 `claude` CLI:
 
-- **The usage meter** runs Claude Code's `/usage` every few minutes, which asks Anthropic
-  how much of your plan's limits you've used. Nothing from your sessions is sent. Turn it
-  off in the settings.
+- **The usage meter** runs Claude Code's `/usage` every few minutes while Claude Code is at
+  work on your PC, which asks Anthropic how much of your plan's limits you've used. Nothing
+  from your sessions is sent, but each run is a short Claude Code session, and it counts
+  wherever your sessions are counted. While nothing runs it doesn't ask. Turn it off in the
+  settings.
 - **Autopilot**, in a session you've turned it on for, sends Claude's reply when a turn
   ends, the session before it and its title, to Sonnet: your messages, Claude's replies
   (shortened), and the tools it ran (one short line each). It sends the session's start and

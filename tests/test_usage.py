@@ -116,6 +116,68 @@ def test_the_meter_dims_a_reading_from_the_last_launch():
     assert [s.style for s in usage.meter(fresh, NOW, colors).spans if s.start == 0] == []
 
 
+def test_the_meter_dims_only_once_checks_have_failed_for_a_while():
+    colors = ("blue", "yellow", "red")
+    quiet = Usage(checked=NOW - timedelta(hours=9), asked=NOW - timedelta(hours=9))  # nothing ran overnight
+    quiet.merge([Window("five_hour", 0.49)])
+    failing = Usage(checked=NOW - timedelta(minutes=30), asked=NOW - timedelta(minutes=5), error="timed out")
+    failing.merge([Window("five_hour", 0.49)])
+    assert [s.style for s in usage.meter(quiet, NOW, colors).spans if s.start == 0] == []
+    assert [s.style for s in usage.meter(failing, NOW, colors).spans if s.start == 0] == ["dim"]
+
+
+def test_the_timed_check_asks_only_when_something_ran_here_or_a_limit_reset():
+    """Each /usage is a Claude Code session of its own, counted with yours: every 5 minutes around
+    the clock it was some 2,000 a week for each running agentlens."""
+    asked = NOW - timedelta(minutes=5)
+    since: list[datetime] = []
+
+    def nothing(when: datetime) -> bool:
+        since.append(when)
+        return False
+
+    assert usage.due(Usage(), NOW, nothing)  # never asked: the launch's first check
+    known = Usage(checked=asked, asked=asked)
+    known.merge([Window("five_hour", 0.49, NOW + timedelta(hours=2)), Window("seven_day", 0.05, NOW + timedelta(days=3)),
+                 Window("budget", 0.4, NOW - timedelta(minutes=1))])  # the budget is worked out here, not asked
+    assert not usage.due(known, NOW, nothing) and since == [asked]
+    assert usage.due(known, NOW, lambda when: True)  # a transcript was written since
+    known.windows["five_hour"].resets_at = NOW - timedelta(minutes=1)  # the session window reset
+    assert usage.due(known, NOW, nothing)
+    known.asked = NOW  # and it asked since
+    assert not usage.due(known, NOW + timedelta(minutes=5), nothing)
+
+
+def test_the_wall_asks_again_only_once_a_transcript_is_written(projects, no_usage_probe, monkeypatch):
+    import asyncio
+
+    from conftest import common, human, text, write_jsonl
+
+    from agentlens.config import Config
+    from agentlens.tui import AgentlensApp
+
+    asks: list[int] = []
+    monkeypatch.setattr("agentlens.usage.run_probe", lambda claude, timeout=60: asks.append(1) or PRINTED)
+    app = AgentlensApp(provider=lambda: [], root=projects, interval=60, config=Config(usage_minutes=0.005))  # 0.3 s
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            for _ in range(100):  # the launch's check, once the first listing is in
+                await pilot.pause(0.05)
+                if asks and not app.usage_checking:
+                    break
+            await pilot.pause(1.5)  # several ticks, with nothing at work
+            assert len(asks) == 1
+            write_jsonl(projects / "demo" / "s1.jsonl", common([human(0), text(1)], "s1"))
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if len(asks) > 1:
+                    break
+            assert len(asks) == 2
+
+    asyncio.run(go())
+
+
 def test_the_wall_starts_with_the_last_reading_and_saves_the_new_one(projects, no_usage_probe):
     import asyncio
 

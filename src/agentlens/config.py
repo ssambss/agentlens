@@ -34,7 +34,8 @@ HEADER = """\
 #   coordinator: a goal's lead, unless it needs you, and the goal's name on its sessions' borders
 #   you, claude, tool, error, notice: the conversation; card: behind your messages
 # usage_minutes: how often the usage meter (top right) asks your Claude Code's /usage how much
-#   of your plan's limits is used. No model call; 0 turns the meter off.
+#   of your plan's limits is used, while Claude Code is at work on this PC: each ask counts as a
+#   Claude Code session of yours. No model call; 0 turns the meter off.
 # budget_dollars: a monthly spending limit, shown in the meter beside the plan's. What your sessions
 #   cost is estimated from this PC's transcripts at list prices; 0 shows no budget.
 # budget_since: the budget counts from this date (YYYY-MM-DD) if it falls in the month; empty counts the whole month.

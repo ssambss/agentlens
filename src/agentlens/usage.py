@@ -3,6 +3,9 @@
 Both sources are your own Claude Code; agentlens never reads or passes credentials:
 - `claude -p /usage`, now and then. Claude Code asks Anthropic for your plan usage and
   prints it: no model call, no tokens, no transcript (--no-session-persistence), no hooks.
+  It is still a Claude Code session of its own wherever Anthropic counts your sessions, so
+  the timed check asks only when the numbers can have moved (see `due`). Checking every
+  5 minutes around the clock came to some 2,000 sessions a week for each running agentlens.
 - The rate-limit events sessions agentlens runs receive after each model call, which keep
   the 5-hour window current between checks.
 
@@ -15,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -60,6 +63,7 @@ class Usage:
     windows: dict[str, Window] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)  # the rest of /usage: what's contributing to your limits
     checked: datetime | None = None  # last time /usage answered
+    asked: datetime | None = None  # last time agentlens asked it, answered or not
     error: str = ""
     last_run: bool = False  # what the last launch saw, shown until this one's first check answers
 
@@ -109,6 +113,20 @@ def load_cached(now: datetime, path: Path | None = None) -> Usage:
     usage = Usage(notes=notes, checked=checked, last_run=checked is not None)
     usage.merge(w for w in windows if w.resets_at is None or w.resets_at > now)
     return usage
+
+
+def due(usage: Usage, now: datetime, written_since: Callable[[datetime], bool]) -> bool:
+    """Whether the timed check should ask /usage now: Claude Code wrote a transcript on this PC
+    since it last asked (a session or subagent of yours, or one a program ran), or a limit it
+    shows has reset since. Nothing else here moves the numbers. Your other computers and
+    claude.ai do, but this PC can't see them, and the meter shows what it has until something
+    runs here or you check (U, then R)."""
+    if usage.asked is None:
+        return True
+    if any(w.resets_at is not None and usage.asked < w.resets_at <= now
+           for w in usage.windows.values() if w.key != "budget"):
+        return True
+    return written_since(usage.asked)
 
 
 def label_for(key: str) -> str:
@@ -260,7 +278,10 @@ def resets_text(w: Window, now: datetime, short: bool = False) -> str:
 def meter(usage: Usage, now: datetime, colors: tuple[str, str, str], width: int = 8) -> Text:
     """One line for the top of the wall: `Session ████▌░░░ 57% in 2h 10m   Week ▍░░░░░░░ 5% Mon 08:00`."""
     text = Text(no_wrap=True, overflow="ellipsis")
-    stale = usage.last_run or (usage.checked is not None and now - usage.checked > timedelta(minutes=20))
+    # Dimmed: the last launch's reading, or checks that have failed for a while. An old reading
+    # while nothing ran on this PC isn't: the check didn't ask, as nothing here moved the numbers.
+    stale = usage.last_run or (usage.checked is not None and usage.asked is not None
+                               and usage.asked - usage.checked > timedelta(minutes=20))
     for i, w in enumerate(usage.ordered()):
         if i:
             text.append("   ")
