@@ -48,6 +48,8 @@ HEADER = """\
 #   commands. Early versions, off unless you turn them on: Ctrl+D on the settings screen shows the switch.
 # autopilot: for the sessions agentlens runs, off, balanced or autonomous (p gives one its own).
 #   When a turn ends, Sonnet reads the reply and answers it for you, or leaves it to you. Experimental.
+# autopilot_learns: an answer of autopilot's you mark wrong (D, x) with a line on what it should have done
+#   becomes a short rule in ~/.agentlens/autopilot-rules.txt, which every autopilot check gets. Experimental.
 # goals_not_sessions: with the coordinator on, a goal is its lead's pane on the wall, a line for each task, and a
 #   task's own pane shows only while it needs you; the lead asks only for real decisions, as cards, and ends the
 #   goal with a summary card in b. Experimental.
@@ -204,7 +206,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
-            "findings_and_advice", "autopilot", "coordinator", "new_offers_goal", "decision_cards",
+            "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "new_offers_goal", "decision_cards",
             "batch_minutes", "batch_times")
 
 
@@ -254,6 +256,7 @@ class Config:
     keys: dict[str, str] = field(default_factory=dict)  # the keys you changed, by keys.ACTIONS id
     findings_and_advice: bool = False  # experimental: Report, Profile, Rules and Advice
     autopilot: str = "off"  # experimental: one of autopilot.LEVELS, for sessions without their own
+    autopilot_learns: bool = False  # experimental: rules from the answers you mark wrong (agentlens.learned)
     coordinator: bool = False  # experimental: G starts a goal that a lead Claude runs across sessions
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
@@ -379,6 +382,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         keys=keys_mod.changed({}, {str(k): keys_mod.normalize(str(v)) for k, v in keys.items() if v}),
         findings_and_advice=bool(data.get("findings_and_advice", defaults.findings_and_advice)),
         autopilot=data["autopilot"] if data.get("autopilot") in AUTOPILOT_LEVELS else defaults.autopilot,
+        autopilot_learns=bool(data.get("autopilot_learns", defaults.autopilot_learns)),
         coordinator=bool(data.get("coordinator", defaults.coordinator)),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),

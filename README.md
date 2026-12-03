@@ -182,7 +182,8 @@ Everything else is on the settings screen (`,`), saved as you pick:
   installed. Under the picker you can see the exact command it will run.
 - **Keys**: a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
   and Space goes to a session that needs you), and a way into the keys list.
-- **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, the
+- **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
+  [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
   [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts), and
   [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
@@ -380,7 +381,9 @@ every session, newest first, each with what Claude asked and what it said for yo
 ```
 
 Enter opens that session, and `x` marks the answer you're on as wrong, for the
-[measures](#measures) (`x` again takes that back). The turns it left you are only counted, at the top ("today it
+[measures](#measures) (`x` again takes that back). With
+[learning](#autopilot-learns-from-the-answers-you-mark-wrong) on, it asks you first for a line on
+what it should have done. The turns it left you are only counted, at the top ("today it
 answered 7 and left 3 for you"), since their replies say what they need. `●` marks the
 answers since you last looked, and until you do, the line at the top of the wall says how
 many (`autopilot answered 4`; clicking it opens the list). They're kept in
@@ -394,6 +397,39 @@ their own copy, signed in as themselves. Anthropic's
 that, and [Use the Claude Agent SDK with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 covers it on Pro, Max, Team and Enterprise plans. That article also says how this use
 counts against your plan, including the `claude -p` that autopilot and the usage meter run.
+
+### Autopilot learns from the answers you mark wrong
+
+When you mark one of autopilot's answers wrong, you can tell it what it should have done, and
+it takes that as a rule for next time. Turn on *Learn from answers you mark wrong* under
+Experimental in the settings (`,`); it's off unless you do.
+
+Then `x` on an answer in `D` opens a box under the list for one line, like "I push in this
+repo myself". Enter marks the answer wrong; Enter with nothing typed only marks it, as `x`
+does with learning off, and Esc leaves it as it was. From your line, with what Claude asked
+and what autopilot said, Claude writes one short rule, in your words, for that repository or
+for every session:
+
+```
+[agentlens] Pushes in this repo are always mine: leave them to me.
+Never pick between libraries for me.
+```
+
+A new rule that says the same as one you have, takes it in, or goes against it, takes its
+place, so the list stays short; past twenty, the oldest goes. A toast says what it learned.
+From then on, every autopilot check gets the rules for its session, after its own: where
+yours say otherwise, it goes by yours.
+
+`L` in `D` lists them. Enter changes the one you're on, `n` writes one of your own, and
+`del` or `x` deletes one. They're in `~/.agentlens/autopilot-rules.txt` too, one a line, to
+read or edit: a line that starts with `[name]` is for the repository of that folder name,
+any other for every session. Taking a mark back leaves the rule it taught; delete that in
+`L`. It learns only from answers you mark wrong with a line: not from turns you stop, or
+from what you write to a session while a turn runs.
+
+Learning is one short `claude -p` for each line you give, on Sonnet with no tools, like
+autopilot's checks. Turned off, autopilot's checks are as they were and nothing is learned;
+the rules stay in their file for when you turn it on again.
 
 ### Coordinator
 
@@ -694,7 +730,8 @@ What it can't see:
 - A push or a merge in a session's later turns isn't tied to an earlier go-ahead.
 
 It's kept in `~/.agentlens/attention.jsonl`, one line an event, on this PC only: nothing
-from it leaves your machine. It's always on, so the measures have a baseline to compare
+from it leaves your machine, but for the line you give with an answer you mark wrong while
+[autopilot learns](#autopilot-learns-from-the-answers-you-mark-wrong) from them. It's always on, so the measures have a baseline to compare
 with. Past 4 MB, it keeps the last three weeks.
 
 ### Goals, not sessions
@@ -801,6 +838,11 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   session's own, which it sent when it ran. Off unless you turn it on. With
   [decision cards](#decision-cards) on, the same check is also asked to write a card for a
   turn it leaves you: nothing more is sent for it.
+- **Autopilot learning from the answers you mark wrong** sends, for each answer you mark
+  wrong with a line, what Claude asked (autopilot's one-line summary), what autopilot said,
+  your line, the session's title and its repository's name, with the rules you have, to Sonnet,
+  to write a rule. The rules then go with every autopilot check, in every session they apply
+  to, so a mark in one session shapes the answers in others. Off unless you turn it on.
 - **Decision cards** add a few paragraphs to what the sessions agentlens runs are told, on
   top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
   you turn it on.

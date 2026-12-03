@@ -53,6 +53,7 @@ from agentlens import batching, decisions as decisions_mod, goal_wall as goal_wa
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
+from agentlens import learned as learned_mod
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     SessionCache,
@@ -94,6 +95,7 @@ from agentlens.tui_driven import (
 )
 from agentlens.textbox import MessageBox, TextInput
 from agentlens.tui_attention import AttentionScreen
+from agentlens.tui_learned import LearnedScreen
 from agentlens.tui_keys import KeysScreen
 from agentlens.tui_settings import SettingsScreen
 from agentlens.feed import Palette, activity_log, conversation, palette_from
@@ -1349,26 +1351,42 @@ class SessionDetailScreen(QuietFocusScreen):
 
 class AutopilotScreen(PacedScreen):
     """What autopilot answered for you, in every session, newest first: what Claude asked, and what
-    it said. Enter opens that session. The turns it left you are only counted: their replies say it."""
+    it said. Enter opens that session. The turns it left you are only counted: their replies say it.
+    With learning on (agentlens.learned), marking one wrong asks for a line on what it should have
+    done, in the box below the list, which autopilot learns a rule from; L lists its rules."""
 
     TITLE = "Autopilot"
     SUB_TITLE = ""
-    BINDINGS = [Binding("escape", "app.pop_screen", "Back"), bind("mark", "mark_wrong", "Mark wrong")]
+    BINDINGS = [Binding("escape", "back", "Back"), bind("mark", "mark_wrong", "Mark wrong"),
+                bind("autopilot-rules", "rules", "Its rules")]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.marking: autopilot_mod.Entry | None = None  # the answer the box below marks wrong
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Static(id="pilot-head")
         yield OptionList(id="pilot-answers")
+        yield TextInput(id="pilot-why")
         yield KeyFooter()
 
     def on_mount(self) -> None:
         app: AgentlensApp = self.app  # type: ignore[assignment]
         self.seen = app.pilot_seen  # new: since you last looked, though you're looking now
         self.shown: list[autopilot_mod.Entry] = []
-        self.wrong = attention_mod.marks(attention_mod.load(), attention_mod.WRONG)  # what you marked wrong (x)
+        events = attention_mod.load()
+        self.wrong = attention_mod.marks(events, attention_mod.WRONG)  # what you marked wrong (x)
+        self.why = learned_mod.why_marked(events)  # and the line you gave with it
+        self.query_one("#pilot-why").display = False
         app.saw_autopilot()
         self.paint()
         self.query_one("#pilot-answers", OptionList).focus()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action in ("mark_wrong", "rules"):  # in the box, the keys type
+            return self.marking is None
+        return True
 
     def paint(self) -> None:
         app: AgentlensApp = self.app  # type: ignore[assignment]
@@ -1382,6 +1400,9 @@ class AutopilotScreen(PacedScreen):
         if self.shown:
             head.append(f"Enter opens the session; {keys_mod.name('mark')} marks the answer you're on wrong, or not.",
                         style="dim")
+            if app.config.autopilot_learns:
+                head.append(f" With a line on what it should have done, autopilot learns a rule from it: "
+                            f"{keys_mod.name('autopilot-rules')} lists them.", style="dim")
         else:
             head.append(f"\nNothing yet. Once it answers a turn in a session it's on for "
                         f"({keys_mod.name('autopilot')}, or the settings), what Claude asked and what it said "
@@ -1410,20 +1431,66 @@ class AutopilotScreen(PacedScreen):
             text.append(f"  {e.where}", style="dim")
         text.append(f"\n    {e.asked or 'Claude stopped there'}\n")
         text.append(f"    → {e.said}", style=palette.you)
-        if self.wrong.get(attention_mod.pilot_ref(e.session_id, e.at)):
+        ref = attention_mod.pilot_ref(e.session_id, e.at)
+        if self.wrong.get(ref):
             text.append("\n    ✗ you marked this wrong", style=palette.error)
+            if self.why.get(ref):
+                text.append(f": {self.why[ref]}", style=palette.error)
         return text
 
     def action_mark_wrong(self) -> None:
-        """Mark the answer you're on wrong, for the measures (M), or take that back."""
+        """Mark the answer you're on wrong, for the measures (M), or take that back. With learning on, the box
+        below asks first for a line on what it should have done."""
         option = self.query_one("#pilot-answers", OptionList).highlighted_option
         if option is None or not self.shown:
             return
         e = self.shown[int(option.id or 0)]
         ref = attention_mod.pilot_ref(e.session_id, e.at)
-        self.wrong[ref] = not self.wrong.get(ref)
-        attention_mod.mark(ref, attention_mod.WRONG, self.wrong[ref], answered=e.at)
+        if not self.wrong.get(ref) and self.app.config.autopilot_learns:  # type: ignore[attr-defined]
+            self.marking = e
+            box = self.query_one("#pilot-why", TextInput)
+            box.placeholder = ("What should it have done? A line autopilot learns a rule from. Enter marks it wrong, "
+                               "with or without one; Esc doesn't")
+            box.value = ""
+            box.display = True
+            box.focus()
+            self.refresh_bindings()
+            return
+        self._mark(e, not self.wrong.get(ref))
+
+    def _mark(self, e: autopilot_mod.Entry, wrong: bool, why: str = "") -> None:
+        ref = attention_mod.pilot_ref(e.session_id, e.at)
+        if not wrong and self.why.get(ref):
+            self.notify(f"The rule autopilot learned from it stays: {keys_mod.name('autopilot-rules')} lists them, "
+                        "to change or delete it.", title="Mark taken back", timeout=6)
+        self.wrong[ref], self.why[ref] = wrong, why if wrong else ""
+        attention_mod.mark(ref, attention_mod.WRONG, wrong, answered=e.at, why=why)
         self.paint()
+
+    @on(Input.Submitted, "#pilot-why")
+    def _marked(self, event: Input.Submitted) -> None:
+        e, why = self.marking, " ".join(event.value.split())
+        if e is None:
+            return
+        self._close_box()
+        self._mark(e, True, why)
+        if why:
+            self.app.learn_from(e, why)  # type: ignore[attr-defined]
+
+    def _close_box(self) -> None:
+        self.marking = None
+        self.query_one("#pilot-why", TextInput).display = False
+        self.query_one("#pilot-answers", OptionList).focus()
+        self.refresh_bindings()
+
+    def action_back(self) -> None:
+        if self.marking is not None:
+            self._close_box()
+        else:
+            self.app.pop_screen()
+
+    def action_rules(self) -> None:
+        self.app.push_screen(LearnedScreen())
 
     @on(OptionList.OptionSelected, "#pilot-answers")
     def _open(self, event: OptionList.OptionSelected) -> None:
@@ -2005,6 +2072,7 @@ class AgentlensApp(App):
         # them on in the settings reads it then.
         self._preload_due = PRELOAD_SECONDS is not None and self.config.findings_and_advice
         self.jobs = activity_mod.Jobs()  # what it's doing in the background, for the line at the top
+        self._learnings = 0  # cases autopilot was sent to learn from, for their jobs' keys
         self._seen_states: dict[str, str] = {}
         self._alerts: dict[str, Notification] = {}  # sessions whose alert you haven't followed yet: its toast
         # Batched alerts (the setting, with decision cards on): sessions agentlens runs that started needing you
@@ -2518,6 +2586,7 @@ class AgentlensApp(App):
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
         driven.instructions = lambda: [*self._goal_instructions(driven), *self._card_instructions(driven)]
+        driven.learned = lambda: learned_mod.for_session(driven.cwd) if self.config.autopilot_learns else []
         self.driven[driven.key] = driven
         if resume and self.coordinator.adopt(driven.key, resume):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
@@ -4266,6 +4335,46 @@ class AgentlensApp(App):
         if not isinstance(self.screen, AttentionScreen):
             self.push_screen(AttentionScreen())
 
+    def action_autopilot_rules(self) -> None:
+        if not isinstance(self.screen, LearnedScreen):
+            self.push_screen(LearnedScreen())
+
+    def learn_from(self, entry: autopilot_mod.Entry, why: str) -> None:
+        """An answer of autopilot's you marked wrong, with your line on what it should have done: Claude turns it
+        into a rule, merged with the others (agentlens.learned)."""
+        self._learnings += 1
+        key = f"learn-{self._learnings}"
+        self.start_job(key, "autopilot is learning a rule", paced=True)
+        case = learned_mod.Case(entry.asked, entry.said, why, entry.title, learned_mod.repo_of_where(entry.where))
+        self._learn(key, case)
+
+    @work(thread=True, group="learn")
+    def _learn(self, key: str, case: learned_mod.Case) -> None:
+        try:
+            done, failed = learned_mod.learn(case, self._claude()), ""
+        except (RuntimeError, OSError, ValueError) as e:
+            done, failed = None, str(e) or type(e).__name__
+        self.call_from_thread(self._learned, key, done, failed)
+
+    def _learned(self, key: str, done: learned_mod.Learned | None, failed: str) -> None:
+        self.finish_job(key)
+        for screen in self.screen_stack:
+            if isinstance(screen, LearnedScreen):
+                screen.paint()
+        rules = keys_mod.name("autopilot-rules")
+        if done is None:
+            self.notify(f"Couldn't turn your line into a rule ({failed[:200]}). The answer is still marked wrong; "
+                        f"{rules} in its list lets you write the rule yourself.", title="Autopilot learned nothing",
+                        severity="warning", timeout=10)
+            return
+        more = []
+        if done.replaced:
+            more.append(f"It takes the place of {counted(len(done.replaced), 'rule')} it merged.")
+        if done.dropped:
+            more.append(f"The oldest {counted(len(done.dropped), 'rule')} went, to keep it to {learned_mod.MOST}.")
+        self.notify(" ".join([done.rule.line, *more, f"{rules} in its list changes or deletes it."]),
+                    title="Autopilot learned a rule", timeout=10)
+
     def open_pilot_entry(self, entry: autopilot_mod.Entry) -> None:
         """The session one of its answers was in, zoomed in, if it's still open here."""
         key = next((d.key for d in self.driven.values() if d.session_id == entry.session_id), None)
@@ -4694,6 +4803,8 @@ class AgentlensApp(App):
              f"({keys_mod.name('autopilot-log')})", self.action_autopilot_log),
             ("Measures", "How often your sessions call on you, how fast you answer, autopilot's answers you "
              f"corrected, approvals reverted ({keys_mod.name('measures')})", self.action_measures),
+            ("Autopilot's rules", "What it learned from the answers you marked wrong, to change or delete "
+             "(experimental, in settings)", self.action_autopilot_rules),
             ("Decisions", "What your sessions wait on you to decide, as cards to answer from the list "
              f"({keys_mod.name('decisions')})", self.action_decisions),
             ("Profile", "Your derived working style and stated preferences", self.action_profile),

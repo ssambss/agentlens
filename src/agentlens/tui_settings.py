@@ -41,7 +41,7 @@ USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), 
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
-              "set-decision-cards": "decision_cards",
+              "set-decision-cards": "decision_cards", "set-autopilot-learns": "autopilot_learns",
               "set-goal-wall": "goals_not_sessions"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
@@ -194,6 +194,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "for you, saying what it needs. Questions, permission prompts and plans are always yours. "
                          f"{keys_mod.name('autopilot')} gives the session you're on its own, and its border says so. "
                          "Each check sends that reply and the session to Claude, through your own claude.",
+                         classes="settings-note")
+            yield row("", Checkbox("Learn from answers you mark wrong", cfg.autopilot_learns, compact=True,
+                                   id="set-autopilot-learns"))
+            yield Static(f"In what autopilot answered ({keys_mod.name('autopilot-log')}), {keys_mod.name('mark')} on "
+                         "an answer asks for a line on what it should have done. Claude turns it into a short rule, "
+                         "merged with the others, for that repository or every session, and each check gets them. "
+                         f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
+                         "~/.agentlens/autopilot-rules.txt too. The answer and your line go to Claude, through your own "
+                         "claude, and the rules go with every check, so a mark in one session shapes answers in others.",
                          classes="settings-note")
             new_key, goal_key = keys_mod.name("new-session"), keys_mod.name("new-goal")
             yield row("Goals", Checkbox("Coordinator", cfg.coordinator, compact=True, id="set-coordinator"),

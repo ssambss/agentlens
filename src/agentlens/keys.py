@@ -118,6 +118,12 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
                "of autopilot's you corrected and the approvals reverted"),
         Action("mark", "x", "in what autopilot answered (D): mark the answer you're on wrong, or not; in the "
                "measures (M): mark the approval you're on reverted, or not", frozenset({"autopilot", "measures"})),
+        Action("autopilot-rules", "L", "in what autopilot answered (D): the rules it learned from the answers you "
+               "marked wrong, to change or delete (experimental, in settings)", frozenset({"autopilot"})),
+        Fixed("enter", "in autopilot's rules: change the one you're on"),
+        Action("autopilot-rule-add", "n", "in autopilot's rules: write one of your own", frozenset({"autopilot-rules"})),
+        Action("autopilot-rule-delete", "delete,x", "in autopilot's rules: delete the one you're on",
+               frozenset({"autopilot-rules"})),
         Action("decisions", "b", "decisions: what your sessions wait on you to decide, as cards, oldest first. A "
                "number picks that option and sends it as your answer, enter opens the session (experimental, "
                "decision cards in settings)"),

@@ -18,6 +18,9 @@ What it decided is kept in ~/.agentlens/autopilot.jsonl, for the list of what it
 
 With decision cards on (agentlens.decisions), a turn it leaves you whose reply has no card gets one
 from the same call: its answer has the card's fields too (CARD_SCHEMA). Nothing more is sent for it.
+
+With learning on (agentlens.learned), the rules it learned from the answers you marked wrong come with
+each check, those for the session's repository and every session's, after its own (LEARNED).
 """
 
 from __future__ import annotations
@@ -156,6 +159,10 @@ Claude's reason for it, in a line. undo: whether the choice can be undone later,
 as far as the session shows. urgent: true only if waiting on the answer holds up other work or it's \
 time-sensitive, and urgent_why says why. With "continue" or "wait", or when the reply only reports or answers, \
 leave card out."""
+
+# Before the rules it learned from answers you marked wrong (agentlens.learned), which are in your words.
+LEARNED = ("The developer's own rules, from answers of yours they marked wrong, in their words (\"I\", \"me\" and "
+           "\"mine\" are the developer). Follow them; where one says otherwise than the rules above, go by it:")
 
 
 @dataclass(frozen=True)
@@ -333,13 +340,20 @@ def earlier(events: list[Event]) -> str:
     return "\n\n".join([first, *gap, *reversed(kept)])
 
 
-def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False) -> str:
+def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False,
+           learned: list[str] | tuple[str, ...] = ()) -> str:
     """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it. `card`:
-    ask for a decision card too, should it leave the turn to you."""
-    return _prompt(level, title, events, reply) + (f"\n\n{CARD_ASK}" if card else "")
+    ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned that apply
+    to this session; none, the prompt is as it was before it learned any."""
+    return _prompt(level, title, events, reply, learned) + (f"\n\n{CARD_ASK}" if card else "")
 
 
-def _prompt(level: str, title: str, events: list[Event], reply: str) -> str:
+def _learned(rules: list[str] | tuple[str, ...]) -> str:
+    return "".join(["\n\n", LEARNED, *(f"\n- {rule}" for rule in rules)]) if rules else ""
+
+
+def _prompt(level: str, title: str, events: list[Event], reply: str,
+            learned: list[str] | tuple[str, ...] = ()) -> str:
     last = max((i for i, e in enumerate(events) if e.kind == "you"), default=len(events))
     this_turn = events[last:]
     ran = _ran(this_turn)
@@ -367,7 +381,7 @@ done in it.
 
 {RULES[level]}
 
-{ALWAYS_YOURS[level]}
+{ALWAYS_YOURS[level]}{_learned(learned)}
 
 Answer with action "continue" and the message to send it, short and in the developer's own words, like \
 the ones they typed above. Those marked "You (autopilot)" were yours: don't reuse their wording. Send an \
@@ -416,14 +430,15 @@ def parse(output: str) -> Decision:
 
 
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
-           timeout: int = TIMEOUT, card: bool = False) -> Decision:
+           timeout: int = TIMEOUT, card: bool = False, learned: list[str] | tuple[str, ...] = ()) -> Decision:
     """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread.
-    `card`: ask for a decision card too, should it leave the turn to you."""
+    `card`: ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned
+    that apply to this session."""
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")
     try:
-        done = subprocess.run(command(claude, card), input=prompt(level, title, events, reply, card),
+        done = subprocess.run(command(claude, card), input=prompt(level, title, events, reply, card, learned),
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                               env=claude_env(), cwd=workdir())
     except subprocess.TimeoutExpired:

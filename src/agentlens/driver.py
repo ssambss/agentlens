@@ -308,6 +308,8 @@ class DrivenSession:
         self.own_autopilot = False  # its level is this session's own, set with p, rather than your setting's
         self.piloted = 0  # autopilot's messages since yours
         self.decide = decide or self._decide
+        # The rules autopilot learned that apply to this session, while learning is on (the app's: agentlens.learned).
+        self.learned: Callable[[], list[str]] = lambda: []
         self._piloting: asyncio.Task | None = None  # autopilot reading the turn that just ended
         self._interrupted = False  # you stopped the turn under way: autopilot leaves it to you
         # A turn of the main conversation is under way, until its result: one a message sent to it starts, or
@@ -711,7 +713,8 @@ class DrivenSession:
     async def _decide(self, level: str, title: str, events: list[Event], reply: str):
         # With decision cards on, a reply that has none gets one from the same call, should it be yours.
         card = self.decision_cards and self.card is None
-        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path, card=card)
+        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path, card=card,
+                                       learned=self.learned())
 
     async def _pilot(self) -> None:
         """Have autopilot answer the turn that has just ended, or leave it for you saying why. It reads the

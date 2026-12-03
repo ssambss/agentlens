@@ -1,0 +1,248 @@
+"""Experimental: autopilot learns from the answers you mark wrong, as short rules you can read and edit.
+
+When you mark one of its answers wrong in the list of what it answered (D, x), you can add a line on
+what it should have done. Claude turns that case (what Claude asked, what autopilot answered, your
+line) into one short rule, merged with the ones there are, and every autopilot check then gets the
+rules for its session in its prompt. They're kept in ~/.agentlens/autopilot-rules.txt, one a line:
+"[name] rule" is for the repository of that folder name only, any other line for every session. You
+can edit that file, or see, change and delete them in agentlens (D, then L).
+
+Only with "Learn from answers you mark wrong" on in the settings (Experimental): off, autopilot's
+prompt is as it was and nothing is learned. Only answers you mark wrong with a line teach it: not
+turns you stop, nor messages you write while one runs. Taking a mark back leaves the rule.
+
+Learning sends the case to Claude, through your own `claude` (Sonnet, no tools), and the rules go
+with every autopilot check: what you mark in one session shapes its answers in others.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentlens import attention, autopilot
+from agentlens.config import repo_name
+from agentlens.preferences import home, write_whole
+from agentlens.terminal import claude_env
+
+MOST = 20  # rules kept: past this, the oldest go
+RULE_CHARS = 200  # of each
+CASE_CHARS = 1500  # of what Claude asked, what autopilot said and your line, each
+TIMEOUT = 120
+EVERYWHERE = ("everywhere", "all", "*")  # a line's [name] that means every session, as you might write it
+SCOPED = re.compile(r"^\[([^\]]*)\]\s*(.*)$")
+BULLET = re.compile(r"^[-*]\s+")
+
+HEADER = f"""\
+# What autopilot learned from the answers you marked wrong in agentlens (D, x with a line), one rule a line.
+# A line that starts with [name] is for the repository of that folder name only; any other is for every session.
+# With "Learn from answers you mark wrong" on (settings, Experimental), each autopilot check gets the ones for
+# its session. Change or delete any here, or in agentlens (D, then L). It keeps the newest {MOST}, and writes
+# this file again when it learns one, so lines starting with # are only these notes.
+"""
+
+SYSTEM = ("You keep the short rules a developer's autopilot follows when it answers their Claude Code sessions "
+          "for them.")
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rule": {"type": "string"},
+        "scope": {"type": "string", "enum": ["repo", "everywhere"]},
+        "replaces": {"type": "array", "items": {"type": "integer"}},
+    },
+    "required": ["rule", "scope", "replaces"],
+}
+
+
+@dataclass(frozen=True)
+class Rule:
+    text: str
+    repo: str = ""  # the folder name of the repository it's for; empty, every session
+
+    @property
+    def line(self) -> str:
+        """As the file and the list write it."""
+        return f"[{self.repo}] {self.text}" if self.repo else self.text
+
+    def applies(self, repo: str) -> bool:
+        return not self.repo or self.repo.lower() == repo.lower()
+
+
+@dataclass(frozen=True)
+class Case:
+    """An answer of autopilot's you marked wrong, with your line on what it should have done."""
+
+    asked: str  # what Claude asked, or where it stopped, as the list of its answers says it
+    said: str  # what autopilot answered
+    why: str  # your line
+    title: str = ""  # the session's
+    repo: str = ""  # its repository's folder name
+
+
+@dataclass(frozen=True)
+class Learned:
+    rule: Rule
+    replaced: list[Rule]  # the rules it took the place of
+    dropped: list[Rule]  # the oldest, gone to keep the list to MOST
+    rules: list[Rule]  # all of them now, oldest first
+
+
+def path() -> Path:
+    return home() / "autopilot-rules.txt"
+
+
+def parse_line(line: str) -> Rule | None:
+    """A rule as a line of the file or the list's box writes it; None for a note, or nothing."""
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    repo = ""
+    if found := SCOPED.match(line):
+        repo, line = found.group(1).strip(), found.group(2)
+        repo = "" if repo.lower() in EVERYWHERE else repo
+    text = " ".join(BULLET.sub("", line.strip()).split())[:RULE_CHARS]
+    return Rule(text, repo) if text else None
+
+
+def load(file: Path | None = None) -> list[Rule]:
+    """The rules, oldest first."""
+    try:
+        lines = (file or path()).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rules: list[Rule] = []
+    for line in lines:
+        rule = parse_line(line)
+        if rule is not None and rule not in rules:
+            rules.append(rule)
+    return rules
+
+
+def save(rules: list[Rule], file: Path | None = None) -> None:
+    file = file or path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    kept = list(dict.fromkeys(rules))[-MOST:]
+    write_whole(file, HEADER + "\n" + "".join(f"{r.line}\n" for r in kept))
+
+
+def repo_of_where(where: str) -> str:
+    """The repository in where an answer was, as the list of its answers has it: "worktree · repo"."""
+    return where.split(" · ")[-1].strip()
+
+
+def why_marked(events: list[dict]) -> dict[str, str]:
+    """Your line on what each answer you marked wrong should have been, by its ref, from the attention log."""
+    lines: dict[str, str] = {}
+    for e in events:
+        if e["kind"] == attention.MARKED and e.get("as") == attention.WRONG:
+            lines[str(e.get("ref") or "")] = str(e.get("why") or "") if e.get("on") else ""
+    return lines
+
+
+def for_session(cwd: str, file: Path | None = None) -> list[str]:
+    """The rules for a session in this folder: every session's, and its repository's."""
+    repo = repo_name(cwd)
+    return [r.text for r in load(file) if r.applies(repo)]
+
+
+def prompt(case: Case, rules: list[Rule]) -> str:
+    listed = "\n".join(f"{i}. {r.text}" + ("" if not r.repo else f"  (only in {r.repo})")
+                       for i, r in enumerate(rules, 1)) or "(none yet)"
+    return f"""Autopilot answers the turns of the developer's Claude Code sessions for them when it can, and leaves \
+them the rest. The developer marked one of its answers wrong and said what it should have done. Turn that into one \
+short rule for next time, in the developer's own words and voice ("I", "me", "mine"), like "pushes in this repo \
+are always mine" or "never pick between libraries for me".
+
+The answer they marked wrong:
+Session: {case.title or "(untitled)"}, in the repository {case.repo or "(unknown)"}
+What Claude asked, or where it stopped: {autopilot._clip(case.asked, CASE_CHARS) or "(not recorded)"}
+What autopilot answered for them: {autopilot._clip(case.said, CASE_CHARS)}
+What the developer says it should have done: {autopilot._clip(case.why, CASE_CHARS)}
+
+The rules autopilot has now, numbered:
+{listed}
+
+rule: the rule, as short as the examples: one line, a dozen words or so, never more than {RULE_CHARS} characters. \
+Say what to do, or what to leave to the developer, so it fits the next case like this one; no broader than what \
+the developer said, and nothing they didn't.
+scope: "repo" when it's about this repository or the work in it, "everywhere" when it's about how the developer \
+works in any session.
+replaces: the numbers of the rules above that yours says again, takes in, or goes against. Yours takes their \
+place, so word it to keep what they say that's still right. Keep the list short: with {MOST} rules there already, \
+merge yours with the closest. Empty when none of them is about the same thing."""
+
+
+def command(claude: str) -> list[str]:
+    # Autopilot's session name, so the wall leaves these runs off too.
+    return [claude, "-p", "--no-session-persistence", "-n", autopilot.SESSION_NAME, "--model", autopilot.MODEL,
+            "--effort", autopilot.EFFORT, "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM,
+            "--output-format", "json", "--json-schema", json.dumps(SCHEMA)]
+
+
+def parse(output: str, rules: list[Rule], repo: str) -> tuple[Rule, list[Rule]]:
+    """Claude's answer: the new rule, and the rules of `rules` it takes the place of."""
+    result = json.loads(output)
+    if not isinstance(result, dict) or result.get("is_error") or result.get("subtype") != "success":
+        detail = result.get("result") if isinstance(result, dict) else None
+        raise RuntimeError(str(detail or "claude didn't answer"))
+    answer = result.get("structured_output")
+    if not isinstance(answer, dict):
+        raise RuntimeError("claude's answer wasn't the shape asked for")
+    text = " ".join(str(answer.get("rule") or "").split())[:RULE_CHARS]
+    if not text:
+        raise RuntimeError("claude gave no rule")
+    rule = Rule(text, repo if answer.get("scope") == "repo" and repo else "")
+    numbers = answer.get("replaces") if isinstance(answer.get("replaces"), list) else []
+    replaced = [rules[n - 1] for n in dict.fromkeys(numbers) if isinstance(n, int) and 1 <= n <= len(rules)]
+    return rule, replaced
+
+
+def merge(now: list[Rule], rule: Rule, replaced: list[Rule]) -> Learned:
+    """The rules with `rule` in place of `replaced`, newest last, kept to MOST. `now` is read again after
+    Claude answered: a rule you changed or deleted meanwhile stays as you left it."""
+    kept = [r for r in now if r not in replaced and r != rule] + [rule]
+    return Learned(rule, [r for r in replaced if r in now], kept[:-MOST], kept[-MOST:])
+
+
+_learning = threading.Lock()  # one at a time, so two cases marked together both land
+
+
+def learn(case: Case, cli_path: str | None = None, timeout: int = TIMEOUT, file: Path | None = None) -> Learned:
+    """Turn a case into a rule, merged with the ones there are, and save them. Blocking: run it in a thread."""
+    claude = cli_path or shutil.which("claude")
+    if not claude:
+        raise RuntimeError("`claude` CLI not found on PATH")
+    with _learning:
+        rules = load(file)
+        try:
+            done = subprocess.run(command(claude), input=prompt(case, rules), capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=timeout, env=claude_env(),
+                                  cwd=autopilot.workdir())
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"no answer in {timeout} seconds") from None
+        if not done.stdout.strip():
+            raise RuntimeError(done.stderr.strip()[-300:] or f"claude exited with {done.returncode}")
+        rule, replaced = parse(done.stdout, rules, case.repo)
+        learned = merge(load(file), rule, replaced)
+        save(learned.rules, file)
+        return learned
+
+
+def change(old: Rule | None, new: Rule | None, file: Path | None = None) -> list[Rule]:
+    """Put `new` in place of `old`, where it was: `new` None deletes it, `old` None adds one. The rules now."""
+    rules = load(file)
+    if new == old:
+        return rules
+    if old in rules:
+        at = rules.index(old)
+        rules[at:at + 1] = [] if new is None or new in rules else [new]  # one it says again: that one stays
+    elif new is not None and new not in rules:
+        rules.append(new)  # one you added
+    save(rules, file)
+    return load(file)
