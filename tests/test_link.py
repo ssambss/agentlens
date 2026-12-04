@@ -170,6 +170,36 @@ def test_another_machines_sessions_show_on_the_wall_and_take_what_you_type(proje
     asyncio.run(go())
 
 
+def test_machines_taken_off_or_put_in_the_settings_file_from_here_come_and_go_at_once(projects, isolated_home,
+                                                                                    tmp_path):
+    fake = FakeMachine()
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"term-1": session("term-1")}
+    app = viewer(projects, isolated_home, fake)
+
+    def editing(machines):
+        def edit(path):  # what you'd change in your editor
+            cfg = config_mod.load(path)
+            cfg.machines = machines
+            config_mod.save(cfg)
+        return edit
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: len(app.query(SessionPane)) == 1)
+            app.edit_file = editing([])
+            app.action_edit_settings()
+            await until(pilot, lambda: not app.query(SessionPane))
+            assert app.machines == {} and "mursu" not in str(app.query_one("#summary").render())
+            app.edit_file = editing([config_mod.Machine("kettu", "me@kettu")])
+            app.action_edit_settings()
+            await until(pilot, lambda: [p.session_id for p in app.query(SessionPane)] == ["r-kettu-term-1"])
+            assert config_mod.load(isolated_home / "config.yaml").machines == [config_mod.Machine("kettu", "me@kettu")]
+        await fake.server.close()
+    asyncio.run(go())
+
+
 def test_another_machines_usage_reading_and_spending_count_here(projects, isolated_home, tmp_path, monkeypatch):
     def no_claude(claude, timeout=60):
         raise RuntimeError("no Claude Code here")  # a check here would be newer, and its reading this one's

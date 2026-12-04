@@ -2263,7 +2263,7 @@ class AgentlensApp(App):
         self._schedule_batch()
         # By the clock, not a timer: a PC that slept past a batch time rings for it as it wakes.
         self.set_interval(batching.TICK_SECONDS, self._batch_check)
-        self._start_machines()
+        self._sync_machines()
         if self.serve_link:
             self.run_worker(self._serve_link(), group="link", exclusive=True)
 
@@ -4439,7 +4439,15 @@ class AgentlensApp(App):
 
     # Your other machines ---------------------------------------------------------------------
 
-    def _start_machines(self) -> None:
+    def _sync_machines(self) -> None:
+        """Connected to the machines the settings list, as they list them now: one taken off them, or reached
+        another way, is let go of first, and its sessions leave the wall with it."""
+        listed = {machine.name: machine for machine in self.config.machines}
+        dropped = [remote for name, remote in self.machines.items() if listed.get(name) != remote.machine]
+        for remote in dropped:
+            del self.machines[remote.name]
+            self._told_unreachable.discard(remote.name)
+            self.run_worker(remote.stop(), group="machines", exclusive=False)
         for machine in self.config.machines:
             if machine.name in self.machines:
                 continue
@@ -4447,6 +4455,11 @@ class AgentlensApp(App):
                 machine, on_change=self._remote_changed, on_status=self._remote_status, on_usage=self._remote_usage,
                 on_budget=self._remote_budget, on_notice=self._remote_notice, connect=self.remote_connect)
             remote.start()
+        if dropped:
+            now = datetime.now(timezone.utc)
+            self._apply(self._monitored, now)
+            self._show_budget(now)  # without its share
+            self._paint_usage()
 
     def _remote_changed(self, machine: remote_mod.RemoteMachine, keys: set[str], panes: bool) -> None:
         """What another machine's wall changed: its panes here, all of them if some came or went, else the
@@ -5152,6 +5165,7 @@ class AgentlensApp(App):
         self.edit_file(path)
         self.config = config_mod.load(path)
         self._apply_colors()  # they may have changed
+        self._sync_machines()  # and the machines whose sessions show here
         self._use_keys()
         self._warn_bad_colors()
         self._warn_key_clashes()
