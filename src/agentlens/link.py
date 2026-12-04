@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -465,6 +466,18 @@ class _Budgets:
                 self.out.send({"type": "notice", "text": f"Couldn't count this machine's spending: {e}"})
 
 
+def find_claude(user_home: Path | None = None) -> None:
+    """ssh runs `agentlens link` in a shell that hasn't read your profile, so its PATH can lack the folder Claude
+    Code's installer puts claude in, and the sessions here couldn't be listed: that folder goes on it."""
+    if shutil.which("claude"):
+        return
+    user_home = user_home or Path.home()
+    for folder in (user_home / ".local" / "bin", user_home / ".claude" / "local"):
+        if shutil.which("claude", path=str(folder)):
+            os.environ["PATH"] = os.pathsep.join([str(folder), os.environ.get("PATH", "")])
+            return
+
+
 def run(stdin: BinaryIO | None = None, stdout: BinaryIO | None = None, root: Path | None = None,
         path: Path | None = None) -> int:
     """Pass lines between the other machine (stdin, stdout) and the agentlens running here, or with none
@@ -477,6 +490,7 @@ def run(stdin: BinaryIO | None = None, stdout: BinaryIO | None = None, root: Pat
     budgets = _Budgets(out, root)
     found = connect_app(path)
     if found is None:
+        find_claude()
         return _alone(stdin, out, budgets, root)
     sock, said, hello = found
     out.send(hello)

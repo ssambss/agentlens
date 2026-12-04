@@ -1,12 +1,14 @@
 """Your other machines' sessions on this wall: the link between two agentlens, without ssh or a real Claude Code."""
 
 import asyncio
-import io
 import json
 import os
+import shutil
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from claude_agent_sdk import PermissionResultAllow
 from conftest import T0, common, human, text, write_jsonl
@@ -344,6 +346,7 @@ def test_with_no_agentlens_running_link_shows_the_open_sessions_to_read(tmp_path
     monkeypatch.setattr("agentlens.live.open_sessions", lambda: [
         {"sessionId": "s1", "status": "idle", "name": "s1", "kind": "interactive", "cwd": "D:\\work\\demo",
          "startedAt": int(T0.timestamp() * 1000)}])
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))  # as it was, after: link may add claude's folder
     read, write = os.pipe()
     out = Collected()
     runner = threading.Thread(target=link.run, kwargs={"stdin": os.fdopen(read, "rb"), "stdout": out,
@@ -361,6 +364,20 @@ def test_with_no_agentlens_running_link_shows_the_open_sessions_to_read(tmp_path
         assert "can only be read" in out.of("notice")[0]["text"]
     runner.join(10)
     assert not runner.is_alive()
+
+
+def test_link_finds_claude_where_its_installer_puts_it_though_ssh_left_that_off_path(tmp_path, monkeypatch):
+    folder = tmp_path / ".local" / "bin"
+    folder.mkdir(parents=True)
+    claude = folder / ("claude.exe" if sys.platform == "win32" else "claude")
+    claude.write_text("")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "usr" / "bin"))  # what ssh's shell had, without your profile
+    monkeypatch.chdir(tmp_path)
+    link.find_claude(tmp_path)
+    assert Path(shutil.which("claude") or "") == claude
+    link.find_claude(tmp_path)  # on it once
+    assert os.environ["PATH"].count(str(folder)) == 1
 
 
 # The settings -----------------------------------------------------------------------------------------
