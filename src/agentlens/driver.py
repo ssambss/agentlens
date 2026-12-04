@@ -462,21 +462,23 @@ class DrivenSession:
             self._set(WAITING, why)
 
     async def send(self, text: str, note: str = "", first: Awaitable | None = None, by_autopilot: bool = False,
-                   by: str = "") -> None:
+                   by: str = "", images: list[PastedImage] | None = None) -> None:
         """Your message, and a note for Claude with it that the pane doesn't show as yours: what the
         sessions it names are. `first`: what Claude reading it waits for, those sessions starting.
         `by_autopilot`: autopilot's message, which the pane shows as its own. `by`: another sender's
-        tag, the coordinator's (coordinator.COORDINATOR, coordinator.BOARD), shown as theirs."""
+        tag, the coordinator's (coordinator.COORDINATOR, coordinator.BOARD), shown as theirs.
+        `images`: the ones to go with it, instead of those pasted into its box (from another machine's)."""
         text = text.strip()
         if self._stopping is not None:
             # Claude Code stopped and is still shutting down: once it has, the session is paused, and this starts
             # it again. Sent meanwhile, it went nowhere.
             await asyncio.shield(self._stopping)
         starting = self._connecting is not None and not self._connecting.done()
-        images = [] if text.startswith("/") else self.images  # a command leaves them for the next message
+        given = images
+        images = [] if text.startswith("/") else self.images if given is None else given  # a command leaves them
         if not (text or images) or (self._client is None and not self.parked and not starting):
             return
-        if images:
+        if images and given is None:
             self.images = []
         self.card = None  # whoever sent it, this answers the turn the card was for
         by = AUTOPILOT if by_autopilot else by

@@ -111,6 +111,10 @@ class LiveSession:
     # agentlens or another. by_program: another one, like a Claude's test script (see run_by_program).
     via_sdk: frozenset[datetime] = frozenset()
     by_program: bool = False
+    # A session on another of your machines (agentlens.remote): which one, and its repository's name as that
+    # machine found it. Empty for this machine's.
+    machine: str = ""
+    repo: str = ""
 
     @property
     def label(self) -> str:

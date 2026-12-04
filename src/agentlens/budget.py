@@ -145,7 +145,8 @@ class Spend:
         return sum(seen.values())
 
 
-def window(spent: float, limit: float, now: datetime) -> Window:
+def window(spent: float, limit: float, now: datetime, label: str = "Budget (this PC)") -> Window:
+    """`label`: whose spending it counts: this PC's, or its and your other machines' (agentlens.remote)."""
     used = spent / limit if limit > 0 else 0.0
     return Window(KEY, min(1.0, used), next_month(now), status="rejected" if used >= 1 else "allowed",
-                  label="Budget (this PC)", detail=f"${spent:,.0f}/${limit:,.0f}")
+                  label=label, detail=f"${spent:,.0f}/${limit:,.0f}")

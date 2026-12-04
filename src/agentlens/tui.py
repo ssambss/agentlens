@@ -54,6 +54,9 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import learned as learned_mod
+from agentlens import link as link_mod, remote as remote_mod
+from agentlens.clipboard import PastedImage
+from agentlens.remote import RemoteDriven
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     SessionCache,
@@ -227,6 +230,9 @@ STREAMING_PANES = 3  # with more replies streaming at once, the panes you're not
 PRELOAD_SECONDS: float | None = 2.0
 # A report screen opened on history read longer ago than this shows it at once, and reads it again quietly.
 HISTORY_FRESH = timedelta(minutes=1)
+# The timed usage check doesn't ask while another machine's /usage is younger than this share of the time
+# between checks: that one has asked for both, and each ask is a Claude Code session of yours.
+FRESH_ELSEWHERE = 0.9
 
 
 # What a session hears when it moves while working: detached as agentlens quits, or brought back
@@ -424,11 +430,13 @@ class SessionPane(Vertical, can_focus=True):
         state_class = STATE_CLASS[data.state if data.state not in NEEDS_YOU or app.needs_you(data) else OTHER]
         for cls in set(STATE_CLASS.values()):
             self.set_class(cls == state_class, cls)
-        suffix = " · run by a program" if data.by_program else {"background": " · bg", "agentlens": " · here"}.get(
-            data.kind, "")
+        # Another machine's: its name, and bg there. One its agentlens runs is no more "here" than its others.
+        kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": " · here"}
+        suffix = (f" · {data.machine}" if data.machine else "") + (
+            " · run by a program" if data.by_program else kinds.get(data.kind, ""))
         if data.model:  # after here or bg: the model it runs on, as the zoom names it
             suffix += f" · {model_name(data.model)}"
-        driven = app.driven.get(self.session_id)
+        driven = app.typeable(self.session_id)
         title: str | Text = pane_place(data, self.space) + suffix
         # A goal's lead and its sessions: double lines in the state's colour, the lead's in the coordinator's
         # own, and the goal's name first, in the coordinator's colour.
@@ -494,10 +502,16 @@ class DrivenPane(SessionPane):
         yield Static(classes="goal-tasks")  # a goal's lead's, with goals, not sessions on: a line for each task
         yield Composer(self.session_id)
 
+    def on_mount(self) -> None:
+        super().on_mount()
+        # Again once its box is composed, for what it asks you and the line above it: another machine's session
+        # that asked before its pane came is shown again only when something about it changes.
+        self.call_after_refresh(self.paint)
+
     def paint(self, force: bool = False) -> None:
         super().paint(force)
         app: AgentlensApp = self.app  # type: ignore[assignment]
-        driven = app.driven.get(self.session_id)
+        driven = app.typeable(self.session_id)
         if driven is not None:
             try:
                 self.query_one(Composer).show(driven, app.palette)
@@ -791,7 +805,7 @@ class ZoomScreen(QuietFocusScreen):
                 yield ChangedFiles(id="zoom-files")
                 with SubagentScroll(id="zoom-map"):
                     yield Selectable(id="zoom-subs-body")
-        if self.session_id in getattr(self.app, "driven", {}):
+        if self.app.typeable(self.session_id) is not None:  # type: ignore[attr-defined]
             yield Composer(self.session_id, id="zoom-composer")
         yield KeyFooter()
 
@@ -804,8 +818,17 @@ class ZoomScreen(QuietFocusScreen):
         composers = list(self.query(Composer))
         if composers:
             self.call_after_refresh(composers[0].focus_input)
+            self.call_after_refresh(self._show_box)
         else:
             self.query_one("#zoom-main", ZoomFeed).focus()
+
+    def _show_box(self) -> None:
+        """What the session asks you, in the box's card, once the box is composed."""
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        driven = app.typeable(self.session_id)
+        if driven is not None:
+            for composer in self.query(Composer):
+                composer.show(driven, app.palette)
 
     def show(self, data: LiveSession, now: datetime) -> None:
         try:
@@ -816,13 +839,17 @@ class ZoomScreen(QuietFocusScreen):
         except NoMatches:
             return
         app: AgentlensApp = self.app  # type: ignore[assignment]
-        driven = app.driven.get(self.session_id)
+        driven = app.typeable(self.session_id)
         for composer in self.query(Composer):
             if driven is not None:
                 composer.show(driven, app.palette)
-        shown_id = (driven.session_id or "starting") if driven else data.session_id
+        if data.machine:  # its id there, not this wall's key for it
+            shown_id = (driven.session_id if driven is not None else "") or remote_mod.host_key(data.session_id)
+        else:
+            shown_id = (driven.session_id or "starting") if driven else data.session_id
         since = f" for {ago(now - data.since)}" if data.since else ""
-        where = Text(" · ".join(dict.fromkeys(p for p in (data.project, data.worktree, shown_id) if p)), style="dim")
+        where = Text(" · ".join(dict.fromkeys(p for p in (data.project, data.worktree, data.machine, shown_id) if p)),
+                     style="dim")
         title = Text(data.title or "(untitled)", style="bold")
         title.append(f"   {data.state}{since}: {data.detail}", style="italic")
         if (where, title) != self._head_text:  # this runs on every streamed word
@@ -904,6 +931,9 @@ class ZoomScreen(QuietFocusScreen):
         change = files.changes.get(event.option.id or "")
         if change is not None:
             app: AgentlensApp = self.app  # type: ignore[assignment]
+            session = app.sessions.get(self.session_id)
+            if session is not None and app.elsewhere(session, "the file is there, not on this machine."):
+                return
             app.open_in_code_editor(editor_mod.absolute(change.path, files.cwd), change.line)
 
 
@@ -1799,12 +1829,21 @@ class UsageScreen(PacedScreen):
             for line in usage.notes:
                 heading = line.strip().endswith("?") or line.startswith("Last ")
                 text.append(line + "\n", style="bold" if heading else "")
-        checked = f"Checked {usage.checked.astimezone():%H:%M}. " if usage.checked else ""
+        if app.machines:
+            text.append("\n\nYour other machines\n", style="bold")
+            for machine in app.machines.values():
+                text.append(f"\n{machine.name.ljust(width)}", style="bold")
+                text.append(*self._machine_line(machine, now))
+        on = f" on {app.usage_from}" if app.usage_from else ""
+        checked = f"Checked {usage.checked.astimezone():%H:%M}{on}. " if usage.checked else ""
         if usage.checked and usage.last_run:
             checked = f"These are from when agentlens last ran ({usage.checked.astimezone():%b %d, %H:%M}). "
+        others = (" Your other machines' checks come here too, and while one of them has checked lately, this one "
+                  "doesn't ask" if app.machines else
+                  " Your other computers and claude.ai show up once it asks again")
         every = (f"agentlens asks again every {app.config.usage_minutes:g} min while Claude Code is at work on "
                  "this PC (usage_minutes in the settings file; 0 turns the meter off), since each ask counts as a "
-                 "Claude Code session of yours. Your other computers and claude.ai show up once it asks again"
+                 f"Claude Code session of yours.{others}"
                  if app.config.usage_minutes > 0 else "The meter is off (usage_minutes: 0 in the settings file)")
         text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
                     f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
@@ -1813,6 +1852,20 @@ class UsageScreen(PacedScreen):
             self.query_one("#body", Static).update(text)
         except NoMatches:
             pass
+
+    def _machine_line(self, machine: remote_mod.RemoteMachine, now: datetime) -> tuple[str, str]:
+        """How one of your other machines is doing, for the list under the plan's usage."""
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        if machine.status == remote_mod.CONNECTED:
+            parts = [counted(len(machine.sessions), "session") + " open there"]
+            parts.append("you can type into those its agentlens runs" if machine.driving
+                         else "agentlens isn't running there, so they can only be read")
+            if machine.budget is not None and app.config.budget_dollars > 0:
+                parts.append(f"${float(machine.budget.get('spent') or 0):,.0f} this month")
+            return " · ".join(parts), ""
+        if machine.status == remote_mod.FAILED:
+            return f"can't connect: {machine.error}. Trying again.", app.palette.error
+        return "connecting…", "italic dim"
 
 
 class MoveToSpaceScreen(PacedScreen, ModalScreen[str | None]):
@@ -2108,6 +2161,21 @@ class AgentlensApp(App):
                       else usage_mod.Usage())
         self.usage_checking = False
         self._usage_timed = False  # the first check's time is in the startup timings
+        # When the plan's windows last changed (a check, a session's rate-limit event, or another machine's
+        # reading), the machine whose /usage the reading is from ("" for this one), and when another machine
+        # last checked: with a reading that fresh from it, this one needn't ask.
+        self._usage_at: datetime | None = self.usage.checked
+        self.usage_from = ""
+        self._remote_checked: datetime | None = None
+        self._local_spent: float | None = None  # this machine's share of the budget, as last counted
+        # Your other machines (the settings' machines), whose sessions show here too, by name. How each
+        # connects; tests swap in their own.
+        self.machines: dict[str, remote_mod.RemoteMachine] = {}
+        self.remote_connect = remote_mod.ssh_connect
+        self._told_unreachable: set[str] = set()  # machines you've been told can't be reached, until they can
+        # This machine's end of a link: what another machine's agentlens shows of its sessions, and types into.
+        self.serve_link = True
+        self.link: link_mod.LinkServer | None = None
         # Experimental: goals a lead Claude runs across sessions (G), and which panes are theirs.
         self.coordinator = coordinator_mod.Coordinator(
             open_task=self._open_task, send=self._send_from, alive=lambda key: key in self.driven,
@@ -2195,6 +2263,15 @@ class AgentlensApp(App):
         self._schedule_batch()
         # By the clock, not a timer: a PC that slept past a batch time rings for it as it wakes.
         self.set_interval(batching.TICK_SECONDS, self._batch_check)
+        self._start_machines()
+        if self.serve_link:
+            self.run_worker(self._serve_link(), group="link", exclusive=True)
+
+    async def on_unmount(self) -> None:
+        for machine in list(self.machines.values()):
+            await machine.stop()
+        if self.link is not None:
+            await self.link.close()
 
     @work(thread=True, group="version")
     def _show_version(self) -> None:
@@ -2247,11 +2324,11 @@ class AgentlensApp(App):
             if focused is None:
                 return False
             if action in ("bring_here", "attach"):
-                return focused.kind == "background"
+                return focused.kind == "background" and not focused.machine
             return True  # close works on every pane: ends, stops, or hides one in a terminal or an editor
         if action in self.DRIVEN_ONLY:
-            driven = self._focused_driven(strict=True) if (on_wall or in_zoom) else None
-            if driven is None:
+            driven = self._focused_typeable(strict=True) if (on_wall or in_zoom) else None
+            if driven is None or (action == "detach" and isinstance(driven, RemoteDriven)):
                 return False
             if action == "choose":
                 return driven.pending is not None
@@ -2484,20 +2561,27 @@ class AgentlensApp(App):
         sessions = [run_by_program(s) for s in monitored
                     if s.session_id not in driven_ids and s.session_id not in hidden]
         sessions += [self._driven_live(d, now) for d in self.driven.values()]
+        # Your other machines' (agentlens.remote), under keys of this wall's own.
+        sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
         # Stable order: by when the session started, so panes don't jump around.
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
         grid = self.query_one("#grid", Grid)
         panes = {pane.session_id: pane for pane in grid.query(SessionPane)}
         current = {s.session_id for s in sessions}
-        gone = [pane for session_id, pane in panes.items() if session_id not in current]
+        # A pane with a box for one you can type into, without for the others. Another machine's session can
+        # stop being one its agentlens runs, under the same key: its pane goes, and one without a box comes.
+        gone = [pane for session_id, pane in panes.items()
+                if session_id not in current or isinstance(pane, DrivenPane) != (self.typeable(session_id) is not None)]
         replacement = self._focus_past(gone)
         for pane in gone:
             pane.remove()
+            panes.pop(pane.session_id, None)
         for s in sessions:
             pane = panes.get(s.session_id)
             if pane is None:
-                pane = DrivenPane(s.session_id) if s.session_id in self.driven else SessionPane(s.session_id)
+                pane = (DrivenPane(s.session_id) if self.typeable(s.session_id) is not None
+                        else SessionPane(s.session_id))
                 grid.mount(pane)
             if s.session_id == replacement:
                 # At once, not with focus(), which waits: the wall coming back from a zoom gives an
@@ -2512,7 +2596,9 @@ class AgentlensApp(App):
             self._drop_alert(sid)
         self._batch_check()
         if generation is not None and not first_look:  # a fresh listing, read in full
-            self.read.keep_only(self.sessions)
+            # Another machine's sessions are kept while it isn't connected: they're there, if not here.
+            away = [m for m in self.machines.values() if m.status != remote_mod.CONNECTED]
+            self.read.keep_only(self.sessions, also=lambda sid: any(m.owns(sid) for m in away))
         self._update_sidebar()
         self._apply_visibility()
         if isinstance(self.screen, ZoomScreen) and self.screen.session_id in self.sessions:
@@ -2551,6 +2637,8 @@ class AgentlensApp(App):
         return None
 
     def _space_for(self, s: LiveSession) -> str:
+        if s.machine:  # its folders are on that machine: its repository's name is as that one found it
+            return self.config.space_for(s.session_id, s.cwd, s.title, repo=s.repo)
         driven = self.driven.get(s.session_id)
         if driven is not None:
             return self.driven_space.get(s.session_id) or self.config.space_for(
@@ -2812,15 +2900,44 @@ class AgentlensApp(App):
         session = self._focused_session(strict)
         return self.driven.get(session.session_id) if session else None
 
-    def driven_has_request(self, key: str) -> bool:
+    def typeable(self, key: str) -> DrivenSession | RemoteDriven | None:
+        """The session at `key` if you can type into it: one agentlens runs here, or one another machine's runs."""
         driven = self.driven.get(key)
+        if driven is not None:
+            return driven
+        machine = self.machine_of(key)
+        return machine.driven.get(key) if machine is not None else None
+
+    def machine_of(self, key: str) -> remote_mod.RemoteMachine | None:
+        """The machine a session is on, if it's another one."""
+        return next((m for m in self.machines.values() if m.owns(key)), None)
+
+    def driven_has_request(self, key: str) -> bool:
+        driven = self.typeable(key)
         return driven is not None and driven.pending is not None
 
     def answer_request(self, key: str, number: int) -> None:
-        driven = self.driven.get(key)
+        driven = self.typeable(key)
         p = driven.pending if driven else None
         if p is None:
             return
+        if isinstance(driven, RemoteDriven):
+            if p.kind == "plan" and number == 3:
+                self.action_compose()  # type what should change; Enter sends it
+            elif not driven.tell("answer", number=number):
+                self._unreachable(driven)
+            return
+        if self._answer(driven, number):
+            self.action_compose()  # type what should change; Enter sends it
+        self._mark_dirty(key)
+
+    @staticmethod
+    def _answer(driven: DrivenSession, number: int) -> bool:
+        """Answer what the session asks with a number, as 1, 2 and 3 do: True for a plan's 3, keep planning,
+        which then takes what should change."""
+        p = driven.pending
+        if p is None:
+            return False
         if p.kind == "permission":
             if number == 1:
                 driven.allow()
@@ -2833,12 +2950,11 @@ class AgentlensApp(App):
         elif p.kind == "plan":
             if number == 1:
                 driven.approve_plan()
-            elif number == 3:
-                self.action_compose()  # type what should change; Enter sends it
-        self._mark_dirty(key)
+            return number == 3
+        return False
 
     def composer_submit(self, key: str, text: str) -> None:
-        driven = self.driven.get(key)
+        driven = self.typeable(key)
         if driven is None:
             return
         p = driven.pending
@@ -2850,25 +2966,58 @@ class AgentlensApp(App):
             elif local.name == "exit":
                 self._close_driven(driven)
             return
+        if isinstance(driven, RemoteDriven):
+            images = [] if text.strip().startswith("/") or p is not None else list(driven.images)
+            if p is None and not (text.strip() or images):
+                return
+            if driven.tell("send", text=text, images=[remote_mod.encode_image(i) for i in images]):
+                if images:
+                    driven.images = []
+                    self._repaint_pane(key)
+            else:
+                self._unreachable(driven)
+            return
+        self._submit(driven, text)
+        self._mark_dirty(key)
+
+    def _submit(self, driven: DrivenSession, text: str, images: list[PastedImage] | None = None) -> None:
+        """What you typed in a session's box, sent: your message, or your answer to what it asks.
+        `images`: the ones to go with it, instead of those pasted into its box here."""
+        p = driven.pending
         if p is None:
-            if text.strip() or driven.images:
-                mentioned = [] if text.strip().startswith("/") else mentions_in(text, self.mentionable(key))
+            if text.strip() or driven.images or images:
+                mentioned = [] if text.strip().startswith("/") else mentions_in(text, self.mentionable(driven.key))
                 asleep = [self.driven[m.key] for m in mentioned if m.key in self.driven]
                 first = asyncio.ensure_future(self._wake(asleep, driven)) if asleep else None
-                self.run_worker(driven.send(text, mention_note(mentioned), first), group="driven", exclusive=False)
+                self.run_worker(driven.send(text, mention_note(mentioned), first, images=images), group="driven",
+                                exclusive=False)
         elif p.kind == "question":
             driven.answer(text)
         elif p.kind == "plan":
             driven.deny(text.strip() or "Keep planning.")
         else:
             driven.deny(text.strip())
-        self._mark_dirty(key)
+
+    def _unreachable(self, driven: RemoteDriven) -> None:
+        machine = driven.machine
+        self.notify(f"{machine.name} isn't connected just now, so that didn't go. agentlens is trying again.",
+                    title="Not sent", severity="warning", timeout=6)
+
+    def _repaint_pane(self, key: str) -> None:
+        for screen in self.screen_stack:
+            for pane in screen.query(SessionPane):
+                if pane.session_id == key:
+                    pane.paint()
+            if isinstance(screen, ZoomScreen) and screen.session_id == key and key in self.sessions:
+                screen.show(self.sessions[key], datetime.now(timezone.utc))
 
     def paste_image(self, key: str, otherwise: Callable[[], None] | None = None) -> None:
         """Take the image on the clipboard into a session's box, for its next message. With
         nothing there, `otherwise` runs (Ctrl+V's text paste), or you're told why not."""
-        driven = self.driven.get(key)
-        if driven is not None:
+        driven = self.typeable(key)
+        if isinstance(driven, RemoteDriven):
+            self.paste_image_onto(driven.images, otherwise, then=lambda: self._repaint_pane(key))
+        elif driven is not None:
             self.paste_image_onto(driven.images, otherwise, then=lambda: self._mark_dirty(driven.key))
 
     def paste_image_onto(self, images: list, otherwise: Callable[[], None] | None = None,
@@ -2891,11 +3040,14 @@ class AgentlensApp(App):
 
     def drop_image(self, key: str) -> bool:
         """Backspace in an empty box: take the last pasted image off. False if there was none."""
-        driven = self.driven.get(key)
+        driven = self.typeable(key)
         if driven is None or not driven.images:
             return False
         driven.images.pop()
-        self._mark_dirty(key)
+        if isinstance(driven, RemoteDriven):
+            self._repaint_pane(key)
+        else:
+            self._mark_dirty(key)
         return True
 
     async def _wake(self, asleep: list[DrivenSession], by: DrivenSession) -> None:
@@ -2940,7 +3092,9 @@ class AgentlensApp(App):
     def mentionable(self, key: str) -> list[Mention]:
         """The sessions a session's box can name with @: your others that Claude Code lists, which are
         the ones it can message, and the ones paused here, which a message naming them starts. As the
-        wall calls them and in its order."""
+        wall calls them and in its order. None for another machine's: these aren't its."""
+        if self.machine_of(key) is not None:
+            return []
         driven = self.driven.get(key)
         own = driven.listed_as if driven is not None else None
         ran_here = {d.listed_as: d for d in self.driven.values() if d.listed_as}
@@ -2964,17 +3118,21 @@ class AgentlensApp(App):
 
     def command_catalog(self, key: str) -> commands_mod.Catalog:
         """The slash commands for a session's box: its own Claude Code's list once it has started."""
-        driven = self.driven.get(key)
+        driven = self.typeable(key)
         catalog = driven.catalog if driven is not None and driven.catalog is not None else self.catalog
         return catalog.with_local()
 
+    def _focused_typeable(self, strict: bool = False) -> DrivenSession | RemoteDriven | None:
+        session = self._focused_session(strict)
+        return self.typeable(session.session_id) if session else None
+
     def action_choose(self, number: int) -> None:
-        driven = self._focused_driven()
+        driven = self._focused_typeable()
         if driven is not None:
             self.answer_request(driven.key, number)
 
     def action_compose(self) -> None:
-        driven = self._focused_driven()
+        driven = self._focused_typeable()
         if driven is None:
             return
         scope = self.screen if isinstance(self.screen, ZoomScreen) else self
@@ -2984,8 +3142,11 @@ class AgentlensApp(App):
                 return
 
     def action_interrupt(self) -> None:
-        driven = self._focused_driven()
-        if driven is not None:
+        driven = self._focused_typeable()
+        if isinstance(driven, RemoteDriven):
+            if not driven.tell("interrupt"):
+                self._unreachable(driven)
+        elif driven is not None:
             self.run_worker(driven.interrupt(), group="driven", exclusive=False)
 
     # Ending, detaching, bringing back ------------------------------------------------------
@@ -3000,6 +3161,9 @@ class AgentlensApp(App):
         key would do it."""
         session = self._focused_session()
         if session is None:
+            return
+        if session.machine:
+            self._end_elsewhere(session)
             return
         driven = self.driven.get(session.session_id)
         if driven is not None:
@@ -3033,7 +3197,46 @@ class AgentlensApp(App):
                     "Ctrl+P > Show hidden sessions brings it back here.", title="Hidden from the wall",
                     timeout=6)
 
-    def _close_driven(self, driven: DrivenSession) -> None:
+    def _end_elsewhere(self, session: LiveSession) -> None:
+        """Close another machine's session: one its agentlens runs ends there, as w ends one here; any other
+        only comes off this wall, as it stays open there."""
+        driven = self.typeable(session.session_id)
+        if isinstance(driven, RemoteDriven):
+            body = (("Claude is in the middle of a turn; closing stops it. " if driven.state in BUSY else "")
+                    + f"It ends on {session.machine}, and the conversation stays in History there.")
+        else:
+            body = (f"It stays open on {session.machine}; this only takes it off this wall. "
+                    "Ctrl+P > Show hidden sessions brings it back.")
+
+        def chosen(choice: str | None) -> None:
+            if not choice:
+                return
+            if isinstance(driven, RemoteDriven):
+                if not driven.tell("close"):
+                    self._unreachable(driven)
+                return
+            self.config.hidden_sessions.append(session.session_id)
+            self._save_config()
+            self._apply(self._monitored, datetime.now(timezone.utc))
+
+        title = f"Close {session.label}?" if session.label else "Close this session?"
+        self.push_screen(ChoiceScreen(title, body, {keys_mod.current("close"): "close it"}), chosen)
+
+    def elsewhere(self, session: LiveSession, why: str) -> bool:
+        """Whether the session is on another machine, where what you asked for can't reach: if so, you're
+        told so, and why."""
+        if not session.machine:
+            return False
+        self.notify(f"It's on {session.machine}: {why}", title=session.label or "Another machine's session",
+                    timeout=5)
+        return True
+
+    def _close_driven(self, driven: DrivenSession | RemoteDriven) -> None:
+        if isinstance(driven, RemoteDriven):
+            session = self.sessions.get(driven.key)
+            if session is not None:
+                self._end_elsewhere(session)
+            return
         if driven.state in BUSY:
             self.push_screen(
                 ChoiceScreen("Close this session?", "Claude is in the middle of a turn; closing stops it. "
@@ -3145,6 +3348,8 @@ class AgentlensApp(App):
         """Take a background session back into agentlens so you can type into it here."""
         session = self._focused_session()
         if session is None or session.kind != "background":
+            return
+        if self.elsewhere(session, "bring it into the agentlens there."):
             return
         if session.state in UNDER_WAY:
             self.push_screen(
@@ -3405,6 +3610,8 @@ class AgentlensApp(App):
         session = self._focused_session()
         if session is None:
             return
+        if self.elsewhere(session, "open it in Claude Code there."):
+            return
         driven = self.driven.get(session.session_id)
         if driven is not None:
             if not driven.session_id:
@@ -3448,6 +3655,8 @@ class AgentlensApp(App):
         """Open the selected session's repository or worktree in your editor."""
         session = self._focused_session()
         if session is None:
+            return
+        if self.elsewhere(session, f"its folder, {session.cwd or 'unknown yet'}, is there."):
             return
         if not session.cwd:
             self.notify("This session hasn't said which folder it works in yet.", timeout=3)
@@ -3944,6 +4153,13 @@ class AgentlensApp(App):
             text.append("  ·  ")
             text.append(f"{counted(ended, 'goal')} done", style=Style(color=self.coordinator_color, bold=True,
                                                                        meta={"@click": "app.decisions"}))
+        for machine in self.machines.values():  # one that isn't connected: its sessions aren't on the wall
+            if machine.status == remote_mod.FAILED:
+                text.append("  ·  ")
+                text.append(f"can't reach {machine.name}",
+                            style=Style(color=self.palette.error, meta={"@click": "app.usage"}))
+            elif machine.status == remote_mod.CONNECTING:
+                text.append(f"  ·  connecting to {machine.name}…", style="dim")
         where = Text()
         if self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
@@ -4114,6 +4330,8 @@ class AgentlensApp(App):
         session = self._focused_session()
         if session is None:
             return
+        if self.elsewhere(session, "its autopilot is set in the agentlens there."):
+            return
         driven = self.driven.get(session.session_id)
         if driven is None:
             self.notify(f"Autopilot answers for you in the sessions agentlens runs. Bring this one here with "
@@ -4146,7 +4364,7 @@ class AgentlensApp(App):
 
     def action_attach(self) -> None:
         session = self._focused_session()
-        if session is None:
+        if session is None or self.elsewhere(session, "attach to it there."):
             return
         if session.kind != "background":
             self.notify(
@@ -4196,6 +4414,11 @@ class AgentlensApp(App):
             self.open_url(href)
             return
         session = self._session_of(widget)
+        if session is not None and session.machine:
+            copied = " The link is copied instead." if self._copy(href) else ""
+            self.notify(f"That file is on {session.machine}, not on this machine.{copied}", title="Can't open that link",
+                        timeout=6)
+            return
         found = file_link(href, session.cwd if session else "")
         if found is not None and found[0].is_file():
             self.open_in_code_editor(str(found[0]), found[1])
@@ -4213,6 +4436,119 @@ class AgentlensApp(App):
                 return self.sessions.get(node.session_id)
             node = node.parent
         return self._focused_session()
+
+    # Your other machines ---------------------------------------------------------------------
+
+    def _start_machines(self) -> None:
+        for machine in self.config.machines:
+            if machine.name in self.machines:
+                continue
+            self.machines[machine.name] = remote = remote_mod.RemoteMachine(
+                machine, on_change=self._remote_changed, on_status=self._remote_status, on_usage=self._remote_usage,
+                on_budget=self._remote_budget, on_notice=self._remote_notice, connect=self.remote_connect)
+            remote.start()
+
+    def _remote_changed(self, machine: remote_mod.RemoteMachine, keys: set[str], panes: bool) -> None:
+        """What another machine's wall changed: its panes here, all of them if some came or went, else the
+        ones that changed, as a session run here repaints."""
+        if not self.is_running:
+            return
+        now = datetime.now(timezone.utc)
+        if panes:
+            self._apply(self._monitored, now)
+            return
+        hidden = set(self.config.hidden_sessions)
+        shown = {p.session_id: p for p in self.query(SessionPane)}
+        for key in keys:
+            live = machine.sessions.get(key)
+            if live is None or key in hidden or key not in self.sessions:
+                continue
+            self.sessions[key] = live
+            self.space_of[key] = self._space_for(live)
+            if key in shown:
+                shown[key].space = self.space_of[key]
+                shown[key].show(live, now)
+            self._notify_if_needed(live)
+            if isinstance(self.screen, ZoomScreen) and self.screen.session_id == key:
+                self.screen.show(live, now)
+        self._update_sidebar()
+        self._summary()
+
+    def _remote_status(self, machine: remote_mod.RemoteMachine) -> None:
+        """A machine connected, or couldn't be reached: said once, and again once it's back."""
+        if not self.is_running:
+            return
+        if machine.status == remote_mod.CONNECTED:
+            if machine.name in self._told_unreachable:
+                self._told_unreachable.discard(machine.name)
+                self.notify("Its sessions are on the wall again.", title=f"{machine.name} is connected", timeout=4)
+            self._ask_budgets()
+        elif machine.status == remote_mod.FAILED and machine.name not in self._told_unreachable:
+            self._told_unreachable.add(machine.name)
+            self.notify(f"{machine.error}. agentlens tries again, and says when it's back.",
+                        title=f"Can't reach {machine.name}", severity="warning", timeout=10)
+        self._summary()
+        self._paint_usage()
+
+    def _remote_usage(self, machine: remote_mod.RemoteMachine, message: dict) -> None:
+        if self.is_running and self.config.usage_minutes > 0:
+            self._adopt_usage(message, machine.name)
+
+    def _remote_budget(self, machine: remote_mod.RemoteMachine) -> None:
+        if self.is_running and self._show_budget(datetime.now(timezone.utc)) is not None:
+            self._paint_usage()
+
+    def _remote_notice(self, machine: remote_mod.RemoteMachine, text: str) -> None:
+        if self.is_running and text:
+            self.notify(text, title=machine.name, timeout=6)
+
+    async def _serve_link(self) -> None:
+        """This machine's end of a link, for your other machines' agentlens to show its sessions and type into
+        those it runs (agentlens.link)."""
+        server = link_mod.LinkServer(link_mod.Host(wall=self._link_wall, usage=self._link_usage,
+                                                   command=self._link_command))
+        try:
+            await server.start()
+        except OSError as e:  # no other machine can see this one's sessions, but this one works as ever
+            crash.write(e, "couldn't listen for links from your other machines")
+            return
+        self.link = server
+
+    def _link_wall(self) -> tuple[dict[str, LiveSession], dict[str, dict]]:
+        """This machine's own sessions on the wall, not other machines' shown here: what a link shows of it."""
+        own = {key: s for key, s in self.sessions.items() if not s.machine}
+        return own, {key: link_mod.encode_driven(d) for key, d in self.driven.items() if key in own}
+
+    def _link_usage(self) -> dict | None:
+        if self.config.usage_minutes <= 0:
+            return None  # the meter is off here: nothing to share, and nothing taken from the other machine
+        return link_mod.encode_usage(self.usage, self._usage_at, self.usage_from)
+
+    def _link_command(self, message: dict) -> list[dict]:
+        """What another machine sent through a link: your message or answer for a session this one runs, or
+        its usage reading."""
+        kind = message.get("type")
+        if kind == "usage":
+            if self.config.usage_minutes > 0:
+                self._adopt_usage(message, str(message.get("from") or "another machine"))
+            return []
+        driven = self.driven.get(str(message.get("key") or ""))
+        if driven is None:
+            return [{"type": "notice", "text": "That session isn't open there any more."}] if kind in (
+                "send", "answer", "interrupt", "close") else []
+        if kind == "send":
+            images = [image for image in map(remote_mod.decode_image, message.get("images") or []) if image]
+            self._submit(driven, str(message.get("text") or ""), images or None)
+        elif kind == "answer":
+            self._answer(driven, int(message.get("number") or 0))
+        elif kind == "interrupt":
+            self.run_worker(driven.interrupt(), group="driven", exclusive=False)
+        elif kind == "close":
+            self.run_worker(self._end_driven(driven, quiet=True), group="driven", exclusive=False)
+        else:
+            return []
+        self._mark_dirty(driven.key)
+        return []
 
     # Background jobs -------------------------------------------------------------------------
 
@@ -4239,13 +4575,19 @@ class AgentlensApp(App):
 
     @work(thread=True, exclusive=True, group="usage-tick")
     def _usage_tick(self) -> None:
-        """The timed check: asks /usage only when it's due, as each ask is a Claude Code session."""
+        """The timed check: asks /usage only when it's due, as each ask is a Claude Code session. Not while
+        another machine's reading is about as fresh as this one's next would be: that machine asked for both."""
         if self.usage_checking:
             return
+        now = datetime.now(timezone.utc)
+        if (self._remote_checked is not None
+                and now - self._remote_checked < timedelta(minutes=self.config.usage_minutes * FRESH_ELSEWHERE)):
+            return
+
         def written(since: datetime) -> bool:
             return bool(budget_mod.transcripts(self.root, since))
 
-        if usage_mod.due(self.usage, datetime.now(timezone.utc), written):
+        if usage_mod.due(self.usage, now, written):
             self.call_from_thread(self.refresh_usage)
 
     def refresh_usage(self) -> None:
@@ -4253,49 +4595,102 @@ class AgentlensApp(App):
             self.usage_checking = True
             self.usage.asked = datetime.now(timezone.utc)
             self.start_job("usage", "checking your plan usage", paced=True)
+            self._ask_budgets()
             self._check_usage()
 
     @work(thread=True, exclusive=True, group="usage")
     def _check_usage(self) -> None:
         now = datetime.now(timezone.utc)
         started = time.perf_counter()
-        limit = self.config.budget_dollars
-        budget = budget_mod.window(self._spend.month(self.root, now, self.config.budget_since), limit, now) if limit > 0 else None
+        spent = (self._spend.month(self.root, now, self.config.budget_since)
+                 if self.config.budget_dollars > 0 else None)
         try:
             text = usage_mod.run_probe(self._claude())
         except RuntimeError as e:
-            self.call_from_thread(self._usage_ready, None, [], str(e), now, budget)
+            self.call_from_thread(self._usage_ready, None, [], str(e), now, spent)
             return
         finally:
             if not self._usage_timed:
                 self._usage_timed = True
                 timings.mark(f"usage check answered, after {time.perf_counter() - started:.2f}s")
         windows, notes = usage_mod.parse_usage_text(text, now)
-        self.call_from_thread(self._usage_ready, windows, notes, "", now, budget)
+        self.call_from_thread(self._usage_ready, windows, notes, "", now, spent)
 
     def _usage_ready(self, windows: list[usage_mod.Window] | None, notes: list[str], error: str,
-                     now: datetime, budget: usage_mod.Window | None = None) -> None:
+                     now: datetime, spent: float | None = None) -> None:
+        """`spent`: what this machine's sessions cost this month, counted for the budget; None with no budget."""
         self.usage_checking = False
         self.finish_job("usage")
         self.usage.error = error
-        if budget is not None:
-            self.usage.merge([budget])
-        else:
-            self.usage.windows.pop(budget_mod.KEY, None)  # no budget set
+        self._local_spent = spent
+        budget = self._show_budget(now)
         if windows is not None:
             self.usage.checked, self.usage.notes, self.usage.last_run = now, notes, False
-            # /usage lists every window it knows; one it no longer prints has gone away.
-            self.usage.windows = {k: w for k, w in self.usage.windows.items()
-                                  if k == budget_mod.KEY or k in {x.key for x in windows}}
-            self.usage.merge(windows)
+            self.usage_from, self._usage_at = "", now
+            self._set_plan_windows(windows)
         if budget is not None or windows is not None:
             usage_mod.save_cached(self.usage)
         self._paint_usage()
 
+    def _set_plan_windows(self, windows: list[usage_mod.Window]) -> None:
+        # /usage lists every window it knows; one it no longer prints has gone away.
+        self.usage.windows = {k: w for k, w in self.usage.windows.items()
+                              if k == budget_mod.KEY or k in {x.key for x in windows}}
+        self.usage.merge(windows)
+
     def _rate_limit_seen(self, windows: list[usage_mod.Window]) -> None:
         """A session agentlens runs heard from Anthropic how much of a limit is used."""
         if self.usage.merge(windows):
+            self._usage_at = datetime.now(timezone.utc)
             self._paint_usage()
+
+    def _adopt_usage(self, message: dict, machine: str) -> None:
+        """Another machine's plan usage reading, if it's newer than this one's: your plan's limits are the same
+        wherever you ask. A /usage there newer than the last here replaces this one's reading, as a check here
+        would; a session's rate-limit event there updates its window."""
+        at = link_mod._at(message.get("at"))
+        checked = link_mod._at(message.get("checked"))
+        windows = link_mod.decode_windows(message)
+        if at is None or checked is None or not windows or (self._usage_at is not None and at <= self._usage_at):
+            return
+        now = datetime.now(timezone.utc)
+        windows = [w for w in windows if w.resets_at is None or w.resets_at > now]
+        if self.usage.checked is None or self.usage.last_run or checked > self.usage.checked:
+            self.usage.checked, self.usage.last_run, self.usage.error = checked, False, ""
+            self.usage.notes = [str(n) for n in message.get("notes") or []]
+            self.usage_from = str(message.get("from") or machine)
+            self.usage.asked = max(self.usage.asked or checked, checked)  # this one's next check counts from it
+            self._set_plan_windows(windows)
+        else:
+            self.usage.merge(windows)
+        if self.usage_from:
+            self._remote_checked = self.usage.checked
+        self._usage_at = at
+        usage_mod.save_cached(self.usage)
+        self._paint_usage()
+
+    def _ask_budgets(self) -> None:
+        """Ask your other machines what their sessions cost this month: the budget is for all of them."""
+        if self.config.budget_dollars > 0:
+            for machine in self.machines.values():
+                machine.send({"type": "budget?", "since": self.config.budget_since})
+
+    def _show_budget(self, now: datetime) -> usage_mod.Window | None:
+        """The budget's window, from this machine's spending and what your other machines last said of theirs,
+        in the meter; None with no budget set."""
+        limit = self.config.budget_dollars
+        if limit <= 0 or self._local_spent is None:
+            if limit <= 0:
+                self.usage.windows.pop(budget_mod.KEY, None)
+            return None
+        start = budget_mod.month_start(now, self.config.budget_since)
+        shares = [(m.name, float(m.budget.get("spent") or 0.0)) for m in self.machines.values()
+                  if m.budget and m.budget.get("since") == self.config.budget_since
+                  and (s := link_mod._at(m.budget.get("start"))) is not None and abs(s - start) < timedelta(hours=36)]
+        label = "Budget (" + " + ".join(["this PC", *(name for name, _ in shares)]) + ")"
+        window = budget_mod.window(self._local_spent + sum(spent for _, spent in shares), limit, now, label=label)
+        self.usage.merge([window])
+        return window
 
     def _paint_usage(self) -> None:
         for screen in self.screen_stack:  # the wall's meter, and a zoom's

@@ -1,0 +1,568 @@
+"""This machine's sessions on another machine's wall: what goes between two agentlens over SSH.
+
+A running agentlens listens on this machine only (127.0.0.1, on a port picked when it starts), and
+keeps the port and a token in ~/.agentlens/link.json, which only you can read. Another machine's
+agentlens runs `ssh <this machine> agentlens link`. That `link` connects to the agentlens running
+here with the token and passes lines both ways. So nothing listens on the network, and SSH does the
+signing in and the encryption.
+
+What goes out: the wall this agentlens shows (its sessions, their states, their conversations as
+far back as its panes have them, the files they changed, their subagents), its plan usage reading,
+and, when asked, what this machine's sessions cost this month. What comes in: your messages and
+answers for the sessions it runs, and the other machine's usage reading. With no agentlens running
+here, `link` reads the open sessions itself, and they can only be read.
+
+One JSON object a line. `link` first sends the app {"type": "auth", "token": ...}. The machine that
+has the sessions then says {"type": "hello", "protocol": 1, "machine": "mursu", "driving": true}, and
+sends its wall: everything at first, then only what changed (see Publisher).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import json
+import os
+import secrets
+import socket
+import sys
+import threading
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from agentlens import budget as budget_mod
+from agentlens import usage as usage_mod
+from agentlens.config import repo_name
+from agentlens.live import LiveSession, LiveSubagent
+from agentlens.model import Event, FileChange, Span
+from agentlens.preferences import home, write_whole
+
+PROTOCOL = 1
+TICK = 0.25  # how often the app looks for changes to its wall to send
+ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no agentlens running here
+# How many of a session's latest conversation events go across: the panes and a zoomed-in session
+# show these. A long session's transcript tail has thousands.
+FEED_CAP = 1500
+LINE_LIMIT = 256 * 1024 * 1024  # the longest line read: the first wall has every session's conversation in it
+AUTH_SECONDS = 10.0
+
+
+def info_path() -> Path:
+    return home() / "link.json"
+
+
+def machine_name() -> str:
+    """What this machine calls itself, without its domain: mursu, not mursu.int.example.com."""
+    return socket.gethostname().split(".")[0] or "this machine"
+
+
+# Encoding ---------------------------------------------------------------------------------
+
+
+def _when(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _at(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def encode_event(e: Event) -> list:
+    row = [_when(e.at), e.kind, e.text, e.detail, e.tag]
+    while len(row) > 3 and not row[-1]:
+        row.pop()
+    return row
+
+
+def decode_event(row: list) -> Event:
+    at, kind, text, *rest = row
+    return Event(_at(at) or datetime.now(timezone.utc), str(kind), str(text), *(str(x) for x in rest))
+
+
+def _spans(spans: Iterable[Span]) -> list:
+    return [[s.kind, _when(s.start), _when(s.end)] for s in spans]
+
+
+def _unspans(rows: Any) -> list[Span]:
+    found = []
+    for row in rows or []:
+        try:
+            kind, start, end = row
+        except (TypeError, ValueError):
+            continue
+        if (start := _at(start)) and (end := _at(end)):
+            found.append(Span(str(kind), start, end))
+    return found
+
+
+def _subagent(sub: LiveSubagent) -> dict:
+    return {"id": sub.id, "description": sub.description, "last_tool": sub.last_tool,
+            "last_active": _when(sub.last_active), "started": _when(sub.started), "agent_type": sub.agent_type,
+            "background": sub.background, "parent": sub.parent, "running": sub.running, "finished": sub.finished,
+            "spans": _spans(sub.spans)}
+
+
+def _unsubagent(d: dict) -> LiveSubagent:
+    return LiveSubagent(
+        id=str(d.get("id", "")), description=str(d.get("description", "")), last_tool=d.get("last_tool"),
+        last_active=_at(d.get("last_active")) or datetime.now(timezone.utc), started=_at(d.get("started")),
+        agent_type=str(d.get("agent_type", "")), background=bool(d.get("background")),
+        parent=str(d.get("parent") or "main"), running=bool(d.get("running")), finished=bool(d.get("finished")),
+        spans=_unspans(d.get("spans")))
+
+
+def encode_session(s: LiveSession) -> dict:
+    """Everything about a session but its conversation, which goes as changes (see feed_delta)."""
+    return {
+        "name": s.name, "session_id": s.session_id, "project": s.project, "title": s.title, "kind": s.kind,
+        "state": s.state, "since": _when(s.since), "detail": s.detail,
+        "subagents": [_subagent(x) for x in s.subagents], "past_subagents": [_subagent(x) for x in s.past_subagents],
+        "main_spans": _spans(s.main_spans), "started": _when(s.started), "worktree": s.worktree, "cwd": s.cwd,
+        "job_id": s.job_id, "changes": [[c.path, _when(c.at), c.line, c.edits] for c in s.changes],
+        "context_tokens": s.context_tokens, "context_window": s.context_window, "model": s.model,
+        "via_sdk": sorted(_when(t) for t in s.via_sdk), "by_program": s.by_program,
+        # Its repository's name, as this machine finds it: the other one can't look for its .git.
+        "repo": repo_name(s.cwd) if s.cwd else "",
+    }
+
+
+def decode_session(meta: dict, feed: list[Event], key: str, machine: str) -> LiveSession:
+    """A session on another machine, as this wall shows it: under `key`, this wall's, on `machine`."""
+    changes = []
+    for row in meta.get("changes") or []:
+        try:
+            path, at, line, edits = row
+            changes.append(FileChange(str(path), _at(at) or datetime.now(timezone.utc), line, int(edits)))
+        except (TypeError, ValueError):
+            continue
+    tokens = meta.get("context_tokens")
+    return LiveSession(
+        name=str(meta.get("name", "")), session_id=key, project=str(meta.get("project", "")),
+        title=str(meta.get("title", "")), kind=str(meta.get("kind", "")), state=str(meta.get("state", "other")),
+        since=_at(meta.get("since")), detail=str(meta.get("detail", "")),
+        subagents=[_unsubagent(x) for x in meta.get("subagents") or [] if isinstance(x, dict)],
+        past_subagents=[_unsubagent(x) for x in meta.get("past_subagents") or [] if isinstance(x, dict)],
+        main_spans=_unspans(meta.get("main_spans")), feed=feed, started=_at(meta.get("started")),
+        worktree=str(meta.get("worktree", "")), cwd=str(meta.get("cwd", "")), job_id=str(meta.get("job_id", "")),
+        changes=changes, context_tokens=tokens if isinstance(tokens, int) else None,
+        context_window=int(meta.get("context_window") or 0), model=str(meta.get("model", "")),
+        via_sdk=frozenset(t for t in map(_at, meta.get("via_sdk") or []) if t is not None),
+        by_program=bool(meta.get("by_program")), machine=machine, repo=str(meta.get("repo", "")),
+    )
+
+
+def encode_driven(d) -> dict:
+    """What a session the app runs has beyond what the wall shows: what it asks you, and the line above its box."""
+    p = d.pending
+    return {
+        "pending": None if p is None else {"kind": p.kind, "tool_name": p.tool_name, "tool_input": p.tool_input,
+                                           "summary": p.summary, "answers": dict(p.answers)},
+        "error": d.error or "", "turn_started": _when(d.turn_started), "tokens": d.tokens,
+        "connected": d.connected, "autopilot": d.autopilot, "own_autopilot": d.own_autopilot,
+        "coordinated": d.on_turn_end is not None, "session_id": d.session_id or "",
+    }
+
+
+def encode_usage(usage: usage_mod.Usage, at: datetime | None, source: str = "") -> dict | None:
+    """A plan usage reading: the plan's windows (not the budget, which is each machine's own) and
+    when it was taken. `at`: when its windows last changed, by /usage or a session's rate-limit event.
+    `source`: the machine that asked /usage for it, if not this one."""
+    windows = [w for w in usage.windows.values() if w.key != budget_mod.KEY]
+    if not windows or usage.checked is None:
+        return None
+    return {"type": "usage", "at": _when(at or usage.checked), "checked": _when(usage.checked),
+            "from": source or machine_name(), "notes": list(usage.notes),
+            "windows": [{"key": w.key, "used": w.used, "resets_at": _when(w.resets_at), "resets": w.resets,
+                         "status": w.status, "label": w.label} for w in windows]}
+
+
+def decode_windows(message: dict) -> list[usage_mod.Window]:
+    found = []
+    for w in message.get("windows") or []:
+        if not isinstance(w, dict) or not w.get("key") or w.get("key") == budget_mod.KEY:
+            continue
+        try:
+            found.append(usage_mod.Window(str(w["key"]), float(w.get("used") or 0.0), _at(w.get("resets_at")),
+                                          str(w.get("resets") or ""), str(w.get("status") or "allowed"),
+                                          str(w.get("label") or "")))
+        except (TypeError, ValueError):
+            continue
+    return found
+
+
+def feed_delta(old: list[Event], new: list[Event]) -> list:
+    """How to turn the conversation the other side has into this one: [drop, keep, add] keeps `keep`
+    events after the first `drop`, then adds these. A conversation mostly grows at its end; a long
+    one's oldest events also fall off the front."""
+    drop = 0
+    if old and new and old[0] != new[0]:
+        drop = next((i for i, e in enumerate(old) if e == new[0]), len(old))
+    keep, most = 0, min(len(old) - drop, len(new))
+    while keep < most and old[drop + keep] == new[keep]:
+        keep += 1
+    return [drop, keep, [encode_event(e) for e in new[keep:]]]
+
+
+def apply_delta(old: list[Event], delta: list) -> list[Event]:
+    drop, keep, add = delta
+    return old[drop:drop + keep] + [decode_event(row) for row in add]
+
+
+class Publisher:
+    """What one viewer has been sent of the wall, to send it only what changed: a session's details
+    when they change, its conversation as a feed_delta."""
+
+    def __init__(self, cap: int = FEED_CAP) -> None:
+        self.cap = cap
+        self._seen: dict[str, LiveSession] = {}  # the object last looked at: the app replaces one that changes
+        self._meta: dict[str, str] = {}
+        self._feeds: dict[str, list[Event]] = {}
+        self._driven: dict[str, str] = {}
+
+    def changes(self, sessions: dict[str, LiveSession], driven: dict[str, dict]) -> dict | None:
+        changed: dict[str, dict] = {}
+        feeds: dict[str, list] = {}
+        extras: dict[str, dict | None] = {}
+        for key, s in sessions.items():
+            if self._seen.get(key) is s:
+                continue
+            self._seen[key] = s
+            meta = encode_session(s)
+            text = json.dumps(meta, sort_keys=True, default=str)
+            if text != self._meta.get(key):
+                self._meta[key] = text
+                changed[key] = meta
+            new = s.feed[-self.cap:]
+            old = self._feeds.get(key)
+            if old is None or old != new:
+                feeds[key] = feed_delta(old or [], new)
+                self._feeds[key] = list(new)
+        gone = [key for key in self._seen if key not in sessions]
+        for key in gone:
+            for kept in (self._seen, self._meta, self._feeds):
+                kept.pop(key, None)
+        for key, extra in driven.items():
+            if key not in sessions:
+                continue
+            text = json.dumps(extra, sort_keys=True, default=str)
+            if text != self._driven.get(key):
+                self._driven[key] = text
+                extras[key] = extra
+        for key in [key for key in self._driven if key not in driven or key not in sessions]:
+            del self._driven[key]
+            if key in sessions:
+                extras[key] = None  # still on the wall, but no longer one the app runs
+        if not (changed or feeds or extras or gone):
+            return None
+        return {"type": "wall", "set": changed, "feed": feeds, "driven": extras, "gone": gone}
+
+
+def line(message: dict) -> bytes:
+    return (json.dumps(message, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+
+
+# The app's end --------------------------------------------------------------------------------
+
+
+@dataclass
+class Host:
+    """What the app gives the link: its own sessions (not other machines') with what those it runs
+    have beyond that, its usage reading, and what to do with a message from the other machine,
+    which answers with messages back (a notice of what went wrong, say)."""
+
+    wall: Callable[[], tuple[dict[str, LiveSession], dict[str, dict]]]
+    usage: Callable[[], dict | None]
+    command: Callable[[dict], Awaitable[list[dict]] | list[dict] | None]
+    driving: bool = True
+
+
+class LinkServer:
+    """The app's end of links: on 127.0.0.1, for `agentlens link` run on this machine."""
+
+    def __init__(self, host: Host, path: Path | None = None, machine: str | None = None) -> None:
+        self.host = host
+        self.path = path or info_path()
+        self.machine = machine or machine_name()
+        self.token = secrets.token_urlsafe(24)
+        self.port = 0
+        self._server: asyncio.AbstractServer | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
+        self._serving: set[asyncio.Task] = set()  # one for each link, until it ends
+
+    @property
+    def clients(self) -> int:
+        return len(self._writers)
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=LINE_LIMIT)
+        self.port = self._server.sockets[0].getsockname()[1]
+        write_info(self.path, {"port": self.port, "token": self.token, "pid": os.getpid(), "machine": self.machine})
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+        for writer in list(self._writers):
+            writer.close()
+        serving = list(self._serving)
+        for task in serving:
+            task.cancel()
+        await asyncio.gather(*serving, return_exceptions=True)
+        with contextlib.suppress(OSError, ValueError):
+            if json.loads(self.path.read_text(encoding="utf-8")).get("token") == self.token:
+                self.path.unlink()  # another agentlens started since has its own in it: that one stays
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        sender = None
+        task = asyncio.current_task()
+        if task is not None:
+            self._serving.add(task)
+        try:
+            first = await asyncio.wait_for(reader.readline(), AUTH_SECONDS)
+            try:
+                token = str(json.loads(first).get("token", ""))
+            except (ValueError, AttributeError):
+                token = ""
+            if not hmac.compare_digest(token.encode(), self.token.encode()):
+                return
+            self._writers.add(writer)
+            writer.write(line({"type": "hello", "protocol": PROTOCOL, "machine": self.machine,
+                               "driving": self.host.driving}))
+            sender = asyncio.ensure_future(self._send_changes(writer))
+            async for raw in reader:
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                replies = self.host.command(message)
+                if asyncio.iscoroutine(replies) or isinstance(replies, asyncio.Future):
+                    replies = await replies
+                for reply in replies or []:
+                    writer.write(line(reply))
+        except (asyncio.TimeoutError, ConnectionError, asyncio.IncompleteReadError, ValueError):
+            pass  # gone, or said something too long to be a message
+        finally:
+            if sender is not None:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
+            self._writers.discard(writer)
+            writer.close()
+            if task is not None:
+                self._serving.discard(task)
+
+    async def _send_changes(self, writer: asyncio.StreamWriter) -> None:
+        publisher, last_usage, failed = Publisher(), None, False
+        while not writer.is_closing():
+            try:
+                sessions, driven = self.host.wall()
+                message = publisher.changes(sessions, driven)
+                if message is not None:
+                    writer.write(line(message))
+                usage = self.host.usage()
+                if usage is not None and usage != last_usage:
+                    last_usage = usage
+                    writer.write(line(usage))
+            except Exception as e:  # noqa: BLE001 - kept in the crash log once, and the link goes on
+                if not failed:
+                    failed = True
+                    from agentlens import crash
+
+                    crash.write(e, "couldn't send this machine's sessions to another machine")
+            try:
+                await writer.drain()
+            except (ConnectionError, OSError):
+                return
+            await asyncio.sleep(TICK)
+
+
+def write_info(path: Path, info: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(path, json.dumps(info))
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)  # the token lets whoever has it type into your sessions
+
+
+# `agentlens link`: run over SSH by another machine's agentlens --------------------------------------
+
+
+class Lines:
+    """Lines out, from more than one thread."""
+
+    def __init__(self, out: BinaryIO) -> None:
+        self.out = out
+        self._lock = threading.Lock()
+
+    def send(self, data: bytes | dict) -> bool:
+        with self._lock:
+            try:
+                self.out.write(data if isinstance(data, bytes) else line(data))
+                self.out.flush()
+                return True
+            except (OSError, ValueError):
+                return False
+
+
+def budget_reply(spend: budget_mod.Spend, root: Path, since: str) -> dict:
+    """What this machine's sessions cost this month, from `since` if that's later: its share of the budget."""
+    now = datetime.now(timezone.utc)
+    return {"type": "budget", "since": since, "start": _when(budget_mod.month_start(now, since)),
+            "spent": round(spend.month(root, now, since), 4), "machine": machine_name()}
+
+
+def connect_app(path: Path | None = None, timeout: float = 5.0) -> tuple[socket.socket, BinaryIO, bytes] | None:
+    """The agentlens running here, signed in to: its socket, what it says, read from (already past its
+    hello), and the hello. None if there's none."""
+    try:
+        info = json.loads((path or info_path()).read_text(encoding="utf-8"))
+        port, token = int(info["port"]), str(info["token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError:
+        return None  # it has quit, and left the file behind
+    try:
+        sock.sendall(line({"type": "auth", "token": token}))
+        said = sock.makefile("rb")
+        hello = said.readline()
+        if not hello:
+            sock.close()
+            return None
+        sock.settimeout(None)
+        return sock, said, hello
+    except OSError:
+        sock.close()
+        return None
+
+
+class _Budgets:
+    """Answers the other machine's budget questions on a thread of their own, one at a time: the
+    first reads the month's transcripts, which can take a while."""
+
+    def __init__(self, out: Lines, root: Path) -> None:
+        self.out, self.root = out, root
+        self.spend = budget_mod.Spend()
+        self._lock = threading.Lock()
+
+    def ask(self, since: str) -> None:
+        threading.Thread(target=self._answer, args=(since,), daemon=True).start()
+
+    def _answer(self, since: str) -> None:
+        with self._lock:
+            try:
+                self.out.send(budget_reply(self.spend, self.root, since))
+            except Exception as e:  # noqa: BLE001 - said, not raised: the link goes on
+                self.out.send({"type": "notice", "text": f"Couldn't count this machine's spending: {e}"})
+
+
+def run(stdin: BinaryIO | None = None, stdout: BinaryIO | None = None, root: Path | None = None,
+        path: Path | None = None) -> int:
+    """Pass lines between the other machine (stdin, stdout) and the agentlens running here, or with none
+    running, show it the open sessions read here."""
+    from agentlens.adapters.claude_transcripts import DEFAULT_ROOT
+
+    root = root or DEFAULT_ROOT
+    stdin = stdin or sys.stdin.buffer
+    out = Lines(stdout or sys.stdout.buffer)
+    budgets = _Budgets(out, root)
+    found = connect_app(path)
+    if found is None:
+        return _alone(stdin, out, budgets, root)
+    sock, said, hello = found
+    out.send(hello)
+    done = threading.Event()
+
+    def from_app() -> None:
+        try:
+            for raw in said:
+                if not out.send(raw):
+                    break
+        except OSError:
+            pass
+        finally:
+            done.set()
+
+    def to_app() -> None:
+        try:
+            for raw in stdin:
+                if _ours(raw, budgets):
+                    continue
+                sock.sendall(raw)
+        except OSError:
+            pass
+        finally:
+            done.set()
+
+    threading.Thread(target=from_app, daemon=True).start()
+    threading.Thread(target=to_app, daemon=True).start()
+    done.wait()
+    with contextlib.suppress(OSError):
+        sock.close()
+    return 0
+
+
+def _ours(raw: bytes, budgets: _Budgets) -> bool:
+    """A message for `link` itself rather than the app: a question about this machine's spending."""
+    if b'"budget?"' not in raw:
+        return False
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(message, dict) or message.get("type") != "budget?":
+        return False
+    budgets.ask(str(message.get("since") or ""))
+    return True
+
+
+def _alone(stdin: BinaryIO, out: Lines, budgets: _Budgets, root: Path) -> int:
+    """No agentlens runs here: read the open sessions as the wall does, every ALONE_TICK seconds."""
+    from agentlens import config as config_mod
+    from agentlens.live import TranscriptTails, derive, open_sessions, run_by_program
+
+    machine = machine_name()
+    out.send({"type": "hello", "protocol": PROTOCOL, "machine": machine, "driving": False})
+    stop = threading.Event()
+
+    def watch() -> None:
+        tails, publisher, last_usage, last_error = TranscriptTails(root), Publisher(), None, ""
+        hidden = set(config_mod.load().hidden_sessions)
+        while not stop.is_set():
+            now = datetime.now(timezone.utc)
+            try:
+                entries = open_sessions()
+                sessions = [run_by_program(derive(e, *tails.get(e["sessionId"]), now=now)) for e in entries]
+                message = publisher.changes({s.session_id: s for s in sessions if s.session_id not in hidden}, {})
+                if message is not None and not out.send(message):
+                    return
+                last_error = ""
+            except Exception as e:  # noqa: BLE001 - said once, then tried again
+                if str(e) != last_error:
+                    last_error = str(e)
+                    out.send({"type": "notice", "text": f"Couldn't list the sessions on {machine}: {e}"})
+            usage = encode_usage(usage_mod.load_cached(now), None)
+            if usage is not None and usage != last_usage:
+                last_usage = usage
+                out.send(usage)
+            stop.wait(ALONE_TICK)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        for raw in stdin:
+            if not _ours(raw, budgets) and raw.strip():
+                out.send({"type": "notice", "text": f"agentlens isn't running on {machine}, so its sessions there "
+                                                     "can only be read."})
+    except OSError:
+        pass
+    stop.set()
+    return 0

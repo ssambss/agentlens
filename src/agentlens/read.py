@@ -9,7 +9,7 @@ everything you'd read.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,10 +40,11 @@ class ReadSessions:
         self._since[session_id] = since or datetime.now(timezone.utc)
         self._save()
 
-    def keep_only(self, session_ids: Iterable[str]) -> None:
-        """Forget the sessions that aren't open any more."""
+    def keep_only(self, session_ids: Iterable[str], also: Callable[[str], bool] = lambda sid: False) -> None:
+        """Forget the sessions that aren't open any more. `also`: ones to keep all the same, as those
+        on a machine that isn't connected: open there, as far as anyone here can tell."""
         open_ids = set(session_ids)
-        kept = {sid: since for sid, since in self._since.items() if sid in open_ids}
+        kept = {sid: since for sid, since in self._since.items() if sid in open_ids or also(sid)}
         if kept != self._since:
             self._since = kept
             self._save()

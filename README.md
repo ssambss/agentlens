@@ -11,11 +11,12 @@ you've used.
   permission prompts, and hand them to Claude Code's background service and back. With
   [autopilot](#autopilot) on, Claude answers them for you, and only what needs you rings.
 - **History** of every past session, to read again or continue.
+- **Your other machines** on the same wall, over SSH: their sessions, and a box to type into
+  those agentlens runs there. Plan usage counts them all ([your other machines](#your-other-machines)).
 
 It runs locally, on the session files Claude Code keeps on this computer
-([what leaves your machine](#what-leaves-your-machine)), so sessions on another computer or
-in Claude Code on the web aren't on the wall. For another computer's, run agentlens there,
-over SSH for example.
+([what leaves your machine](#what-leaves-your-machine)). Your other machines' sessions come
+through `ssh`, from the agentlens there. Sessions in Claude Code on the web aren't on the wall.
 
 ```
 uv tool install .      # from this folder; or `uv run agentlens` without installing
@@ -200,6 +201,46 @@ Everything else is on the settings screen (`,`), saved as you pick:
   isn't an export is replaced only if you press Export again. `agentlens export [FILE]` and
   `agentlens import FILE` do the same from the command line, where FILE can be a folder too,
   with agentlens closed: one that's open saves its own settings over them.
+
+### Your other machines
+
+Sessions on your other computers can be on this wall too. List them in the settings file,
+`~/.agentlens/config.yaml`:
+
+```yaml
+machines:
+  - name: mursu                       # what the wall calls it
+    ssh: me@mursu.example.com         # how ssh reaches it: user@host, or a Host from ~/.ssh/config
+    command: cd ~/src/agentlens && uv run agentlens link   # only if `agentlens` isn't on its PATH
+```
+
+agentlens runs `ssh` to each one, as you would. So ssh has to sign in there without asking
+(a key), and agentlens has to be installed there. Their sessions come onto the wall with the
+machine's name in the border (`parser · agentlens · mursu · Opus 5.5`), in the space of their
+repository, beside this one's. They ring when they start needing you, `j` goes to them, and
+Enter zooms in.
+
+While agentlens runs on that machine too, the sessions it runs have a box here. Type into
+them, answer their questions, permission prompts and plans, stop a turn (`x`) and close them
+(`w`), as you would there. Images you paste go with your message. The others, in a terminal
+or an editor there, you can read, and `w` takes one off this wall. With no agentlens running
+there, all of its sessions can only be read. What needs that machine stays there, and
+agentlens says so: bringing a session into agentlens, opening a file or its folder in your
+editor, Claude Code in this terminal, attaching to a background session, its autopilot.
+
+Plan usage counts all of them. Your plan's limits are the same wherever you ask, so the
+meter shows the newest reading from any of your machines, and the usage view (`U`) says
+which one it's from. While another machine has checked lately, this one doesn't ask: each
+check is a Claude Code session of yours. A monthly budget adds up what each machine's
+sessions cost (`Budget (this PC + mursu)`). The usage view also lists your machines: how
+many sessions each has open, whether you can type into them, and what each spent.
+
+When a machine can't be reached, the top line says so (`can't reach mursu`), and the usage
+view says why. agentlens tries again, waiting longer each time, and says when it's back.
+
+Nothing listens on the network for this. Each agentlens takes links only from its own machine
+(127.0.0.1), with a key kept in `~/.agentlens/link.json` that only you can read, and `ssh`
+brings the other machine there: `agentlens link` passes lines between the two.
 
 ### Keys
 
@@ -873,11 +914,20 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   Claude Code's own system prompt, and the goal's summary is kept on your machine. Nothing
   else is sent. Off unless you turn it on.
 
+And to [your other machines](#your-other-machines), if you list any, through `ssh`, and
+from them if they list this one: what each one's wall shows (its sessions, their
+conversations as far back as its panes have them, the files they changed, their
+subagents), its plan usage reading, and what its sessions cost this month. What you type
+into a session there goes there. Nothing of it goes anywhere else. None unless you list
+a machine.
+
 ## Command line
 
 For scripting: `agentlens sessions`, `session <id>`, and `watch --once` for a plain table.
 `export [FILE]` and `import FILE` take your settings to another PC ([another PC](#spaces-and-settings)).
-`sessions` takes `--since 7d` and `--project NAME`.
+`sessions` takes `--since 7d` and `--project NAME`. `link` is what another machine's
+agentlens runs over ssh ([your other machines](#your-other-machines)): lines in and out, not
+for you to type.
 
 ## How it's built
 
@@ -895,6 +945,8 @@ driver.py   sessions agentlens runs itself
 autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to you (experimental)
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
+link.py     this machine's sessions for another machine's agentlens: the app's end on 127.0.0.1, and `agentlens link`
+remote.py   your other machines' sessions on this wall, through ssh, and what you type into them going there
 tui_driven.py  their panes, request cards, new-session dialog, the / command menu and @ for your other sessions
 textbox.py  the boxes you type in: a message over lines, and a Windows text box's editing keys
 terminal.py the tab's name, agentlens's icon on its window or tab, and in Windows the keys its consoles don't pass on

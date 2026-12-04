@@ -127,7 +127,19 @@ def _parser() -> argparse.ArgumentParser:
             data=False)
     p.add_argument("file", type=Path, help=f"the file `agentlens export` saved, or the folder its {settings_file.NAME} "
                                            "is in")
+    p = add("link", cmd_link, "Show this PC's sessions on another PC's agentlens, which runs this over ssh: "
+                              "lines on stdin and stdout", data=False)
+    p.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="Claude Code projects directory")
     return parser
+
+
+def cmd_link(args, console: Console) -> int:
+    from agentlens import link
+
+    try:
+        return link.run(root=args.root)
+    except KeyboardInterrupt:
+        return 0
 
 
 def _load(args) -> Context:

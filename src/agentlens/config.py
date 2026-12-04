@@ -60,6 +60,14 @@ HEADER = """\
 #   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
 #   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
 #   is at work, ring at once anyway. Experimental.
+# machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
+#   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
+#   link there, if `agentlens link` isn't on its PATH:
+#     - name: mursu
+#       ssh: me@mursu.example.com
+#       command: cd ~/src/agentlens && uv run agentlens link
+#   ssh has to sign in without asking (a key), and agentlens has to be installed there. While agentlens
+#   runs there, you can type into the sessions it runs; otherwise they can only be read.
 """
 
 # How far back History goes, as the settings screen offers it: days, and what that is.
@@ -232,6 +240,15 @@ class Space:
 
 
 @dataclass
+class Machine:
+    """Another of your machines, whose sessions show on this wall (agentlens.remote)."""
+
+    name: str
+    ssh: str  # what ssh connects to: user@host, or a Host from your ssh config
+    command: str = "agentlens link"  # what runs there: `link`, through whatever starts agentlens there
+
+
+@dataclass
 class Config:
     theme: str = "textual-dark"
     colors: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLORS))
@@ -273,9 +290,11 @@ class Config:
     # Sessions agentlens runs, restored (paused) on the next launch until you end or detach them.
     driven_sessions: list[dict] = field(default_factory=list)
     hidden_sessions: list[str] = field(default_factory=list)  # panes you closed that a terminal or an editor has
+    machines: list[Machine] = field(default_factory=list)  # your other machines, whose sessions show here too
     path: Path | None = None
 
-    def space_for(self, session_id: str, cwd: str, title: str) -> str:
+    def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
+        """`repo`: the repository's name, when another machine has found it (its folders aren't here)."""
         # A session you moved stays where you put it, whatever another space's folders or words say.
         picked = next((space.name for space in self.spaces if space.picked(session_id)), None)
         if picked:
@@ -283,7 +302,7 @@ class Config:
         for space in self.spaces:
             if space.matches(session_id, cwd, title):
                 return space.name
-        return repo_name(cwd)
+        return repo or repo_name(cwd)
 
     def remember_driven(self, session_id: str, cwd: str, title: str, mode: str, own_autopilot: str = "",
                         model: str = "") -> None:
@@ -399,8 +418,24 @@ def parse(data: dict, path: Path | None = None) -> Config:
             if isinstance(d, dict) and d.get("session_id") and d.get("cwd")
         ],
         hidden_sessions=[str(s) for s in data.get("hidden_sessions") or []],
+        machines=_machines(data.get("machines")),
         path=path,
     )
+
+
+def _machines(value) -> list[Machine]:
+    """The machines the settings file lists: each with a name and how ssh reaches it, the names their own."""
+    found: list[Machine] = []
+    for m in value or [] if isinstance(value, list) else []:
+        if not isinstance(m, dict) or not str(m.get("ssh") or "").strip():
+            continue
+        ssh = str(m["ssh"]).strip()
+        name = str(m.get("name") or "").strip() or ssh.split("@")[-1].split(".")[0]
+        if any(other.name == name for other in found):
+            continue
+        command = str(m.get("command") or "").strip() or Machine.command
+        found.append(Machine(name, ssh, command))
+    return found
 
 
 def _minutes(value, default: float) -> float:
