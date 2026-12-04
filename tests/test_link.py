@@ -14,7 +14,7 @@ from claude_agent_sdk import PermissionResultAllow
 from conftest import T0, common, human, text, write_jsonl
 from test_driver import app_with_session, done, started
 from test_driver import text as reply
-from test_tui import until
+from test_tui import entry, until
 
 from agentlens import budget as budget_mod
 from agentlens import config as config_mod
@@ -23,7 +23,7 @@ from agentlens import usage as usage_mod
 from agentlens.driver import PERMISSION, WAITING
 from agentlens.live import LiveSession
 from agentlens.model import Event, FileChange, Span
-from agentlens.tui import AgentlensApp, DrivenPane, SessionPane
+from agentlens.tui import AgentlensApp, DrivenPane, SessionPane, SpacesTree
 
 
 def ev(minute: float, kind: str = "claude", body: str = "", **kw) -> Event:
@@ -220,6 +220,40 @@ def test_a_machine_put_in_the_settings_file_by_hand_while_agentlens_runs_comes_o
             app.change_setting("show_tools", False)  # and saving its own doesn't take it off again
             assert config_mod.load(isolated_home / "config.yaml").machines == [config_mod.Machine("mursu", "me@mursu")]
         await fake.server.close()
+    asyncio.run(go())
+
+
+def test_your_machines_are_in_the_spaces_list_each_showing_its_own_sessions(projects, isolated_home, tmp_path):
+    fake = FakeMachine()
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"term-1": session("term-1"), "term-2": session("term-2", state="working")}
+    write_jsonl(projects / "demo" / "here.jsonl", common([human(0, "fix the build"), text(1, "Done.")], "here"))
+    app = viewer(projects, isolated_home, fake)
+    app.provider = lambda: [entry("here", "idle", 0)]
+
+    def rows():
+        return [node.label.plain for node in app.query_one(SpacesTree).root.children]
+
+    def shown():
+        return sorted(p.session_id for p in app.query(SessionPane) if p.display)
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: len(app.query(SessionPane)) == 3)
+            await until(pilot, lambda: "  mursu  2  ● 1" in rows())
+            assert rows() == ["▶ All sessions  3  ● 2", "  demo  3  ● 2", " ", "MACHINES", "  This PC  1  ● 1",
+                              "  mursu  2  ● 1"]
+            await pilot.press("]", "]")  # past the space, to this PC: its sessions only
+            assert app.current_space == "machine:" and shown() == ["here"]
+            assert "machine: This PC" in str(app.query_one("#where").render())
+            await pilot.press("]")
+            assert app.current_space == "machine:mursu" and shown() == ["r-mursu-term-1", "r-mursu-term-2"]
+            assert app._new_session_folder() != "/home/me/src/demo"  # a session started from here runs on this PC
+            # It can't be reached: its entry says so, rather than that it has none.
+            await fake.server.close()
+            await until(pilot, lambda: "▶ mursu  can't reach" in rows())
+            assert config_mod.load(isolated_home / "config.yaml").last_space == "machine:mursu"
     asyncio.run(go())
 
 

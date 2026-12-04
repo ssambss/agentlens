@@ -136,6 +136,9 @@ ALL = "All sessions"
 # A coordinator's entry in the spaces list, under Coordinators: its goal's lead and sessions, from
 # whichever space they're in. Then the goal's id. No folder has a colon in its name, so no space has it.
 GOAL_VIEW = "goal:"
+# A machine's entry in the spaces list, under Machines, once the settings list another of yours: this one's
+# sessions (it alone), or another's (then its name), from whichever space they're in.
+MACHINE_VIEW = "machine:"
 NEEDS_YOU = {QUESTION, APPROVAL, PERMISSION, WAITING}
 AT_WORK = {WORKING, BACKGROUND}  # what F shows: busy without you, on its own turn or its subagents'
 STATE_CLASS = {
@@ -2257,6 +2260,7 @@ class AgentlensApp(App):
         self._warn_key_clashes()
         self.theme_changed_signal.subscribe(self, self._theme_changed)
         self.call_after_refresh(timings.mark, "wall drawn")
+        self._sync_machines()  # before the first listing: the spaces list has them, and the view you left in one
         self.action_refresh()
         self.set_interval(self.interval, self.action_refresh)
         self._schedule_usage()  # the first check comes with the first listing: see _load
@@ -2269,7 +2273,6 @@ class AgentlensApp(App):
         self._schedule_batch()
         # By the clock, not a timer: a PC that slept past a batch time rings for it as it wakes.
         self.set_interval(batching.TICK_SECONDS, self._batch_check)
-        self._sync_machines()
         if self.serve_link:
             self.run_worker(self._serve_link(), group="link", exclusive=True)
 
@@ -2786,6 +2789,8 @@ class AgentlensApp(App):
                 # Started from a coordinator's view: shown where it is, in its own coordinator's if it leads a goal.
                 found = self.coordinator.role(driven.key)
                 self._set_space(GOAL_VIEW + found[0].id if found else self.space_of.get(driven.key, ALL))
+            elif self.current_space.startswith(MACHINE_VIEW) and not self._in_view(driven.key):
+                self._set_space(MACHINE_VIEW)  # started from another machine's: it runs on this one
             self.call_after_refresh(self._focus_key, driven.key)
         return driven
 
@@ -3647,12 +3652,13 @@ class AgentlensApp(App):
         """Where a new session works unless you change it: the folder of the session you're on, if
         it's in the space you're in, else the space's own folder or one of its sessions', open or
         closed."""
-        here = [s for sid, s in self.sessions.items() if self._in_view(sid)]
+        # Not another machine's: its folders are there, and the session starts on this one.
+        here = [s for sid, s in self.sessions.items() if self._in_view(sid) and not s.machine]
         focused = self._focused_session()
         if focused is not None and focused.session_id not in {s.session_id for s in here}:
             focused = None  # the pane you were last in, in another space: its folder would point there
         folders = [focused.cwd if focused else ""]
-        if self.current_space != ALL:
+        if self.current_space != ALL and not self.current_space.startswith(MACHINE_VIEW):
             made = next((s for s in self.config.spaces if s.name == self.current_space), None)
             folders += [p for p in made.paths if Path(p).is_dir()] if made else []
             folders += [s.cwd for s in here]
@@ -4072,22 +4078,34 @@ class AgentlensApp(App):
         on_wall = {found[0].id for sid in self.sessions if (found := self.coordinator.role(sid)) is not None}
         return [GOAL_VIEW + goal_id for goal_id in self.coordinator.goals if goal_id in on_wall]
 
+    def machine_views(self) -> list[str]:
+        """Your machines in the spaces list, once the settings list another: this one, then the others, as listed."""
+        return [MACHINE_VIEW, *(MACHINE_VIEW + name for name in self.machines)] if self.machines else []
+
     def view_names(self) -> list[str]:
-        """What the spaces list has, in its order, which [ ] and ↑ ↓ step through: the spaces, then the coordinators."""
-        return [*self.space_names(), *self.goal_views()]
+        """What the spaces list has, in its order, which [ ] and ↑ ↓ step through: the spaces, the machines, then
+        the coordinators."""
+        return [*self.space_names(), *self.machine_views(), *self.goal_views()]
 
     def _in_view(self, session_id: str, view: str | None = None) -> bool:
-        """Whether a session shows in a space or a coordinator's view (by default, the one you're in)."""
+        """Whether a session shows in a space, a machine's or a coordinator's view (by default, the one you're in)."""
         view = self.current_space if view is None else view
         if view == ALL:
             return True
         if view.startswith(GOAL_VIEW):
             found = self.coordinator.role(session_id)
             return found is not None and found[0].id == view.removeprefix(GOAL_VIEW)
+        if view.startswith(MACHINE_VIEW):
+            s = self.sessions.get(session_id)
+            return s is not None and s.machine == view.removeprefix(MACHINE_VIEW)
         return self.space_of.get(session_id) == view
 
     def _view_name(self, view: str) -> str:
-        """What a space or a coordinator is called: a coordinator by its goal's name."""
+        """What a space, a machine or a coordinator is called: a coordinator by its goal's name."""
+        if view == MACHINE_VIEW:
+            return "This PC"
+        if view.startswith(MACHINE_VIEW):
+            return view.removeprefix(MACHINE_VIEW)
         if not view.startswith(GOAL_VIEW):
             return view
         goal = self.coordinator.goals.get(view.removeprefix(GOAL_VIEW))
@@ -4114,12 +4132,18 @@ class AgentlensApp(App):
             tree = self.query_one(SpacesTree)
         except NoMatches:
             return
-        spaces, goals = self.space_names(), self.goal_views()
-        names = [*spaces, *goals]
+        spaces, machines, goals = self.space_names(), self.machine_views(), self.goal_views()
+        names = [*spaces, *machines, *goals]
         if self.current_space not in names:
             self.current_space = ALL
-        # The coordinators come after the spaces, under a heading of their own, a line apart.
-        rows: list[str | None] = [*spaces, *((None, None) if goals else ()), *goals]
+        # The machines and then the coordinators come after the spaces, each under a heading of its own, a line
+        # apart.
+        rows: list[str | None] = [*spaces]
+        headings: dict[int, str] = {}
+        for heading, views in (("MACHINES", machines), ("COORDINATORS", goals)):
+            if views:
+                headings[len(rows) + 1] = heading
+                rows += [None, None, *views]
         if rows != self._sidebar_rows:  # rebuilt in order, so the list matches what [ ] and ↑ ↓ step through
             tree.clear()
             self._sidebar_rows = rows
@@ -4127,7 +4151,7 @@ class AgentlensApp(App):
             for i, name in enumerate(rows):
                 if name is None:  # the gap, then the heading: nothing to select. The gap's a space: with
                     # NO_COLOR, Textual's tree fails to draw an empty line.
-                    tree.root.add_leaf(Text("COORDINATORS", style="bold dim") if rows[i - 1] is None else " ")
+                    tree.root.add_leaf(Text(headings[i], style="bold dim") if i in headings else " ")
                 else:
                     self._space_nodes[name] = tree.root.add_leaf(name, data=name)
         width = tree.label_width()
@@ -4142,6 +4166,11 @@ class AgentlensApp(App):
             if waiting:
                 # A space after the dot: a font without ●, like Ubuntu's, borrows a wider one that runs over the next cell.
                 counts.append(f"  ● {waiting}", style="bold yellow")
+            remote = self.machines.get(name.removeprefix(MACHINE_VIEW)) if name.startswith(MACHINE_VIEW) else None
+            if remote is not None and remote.status == remote_mod.FAILED:  # its sessions aren't here, not none
+                counts = Text("  can't reach", style=self.palette.error)
+            elif remote is not None and remote.status == remote_mod.CONNECTING:
+                counts = Text("  connecting…", style="dim")
             called = Text(self._view_name(name), style="bold" if name == self.current_space else "")
             if width:  # a long name is cut short, so the list doesn't scroll sideways and its counts show
                 called.truncate(max(4, width - label.cell_len - counts.cell_len), overflow="ellipsis")
@@ -4230,6 +4259,8 @@ class AgentlensApp(App):
         where = Text()
         if self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
+        elif self.current_space.startswith(MACHINE_VIEW):
+            where.append(f"machine: {self._view_name(self.current_space)}", style="bold")
         elif self.current_space != ALL:
             where.append(f"space: {self.current_space}", style="bold")
         if self.only_needs_you or self.only_working:
@@ -4249,7 +4280,7 @@ class AgentlensApp(App):
         visible = self._visible_panes()
         if not visible:
             spaces = f"{keys_mod.name('space-prev')} and {keys_mod.name('space-next')} switch spaces"
-            if (self.current_space != ALL and not self.current_space.startswith(GOAL_VIEW)
+            if (self.current_space != ALL and not self.current_space.startswith((GOAL_VIEW, MACHINE_VIEW))
                     and self.current_space not in self.space_of.values()):
                 message = f"No sessions in {self.current_space}. {keys_mod.name('new-session')} starts one here; {spaces}."
             elif not sessions:
@@ -4568,6 +4599,7 @@ class AgentlensApp(App):
             self.notify(f"{machine.error}. agentlens tries again, and says when it's back.",
                         title=f"Can't reach {machine.name}", severity="warning", timeout=10)
         self._summary()
+        self._update_sidebar()  # its entry under Machines says so too
         self._paint_usage()
 
     def _remote_usage(self, machine: remote_mod.RemoteMachine, message: dict) -> None:

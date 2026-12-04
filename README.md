@@ -225,6 +225,11 @@ repository, beside this one's. They ring when they start needing you, `j` goes t
 Enter zooms in. A machine you add or take off while agentlens is open comes or goes within a
 couple of seconds of saving the file.
 
+The spaces list on the left has your machines too, under Machines: This PC and each of the
+others, with how many sessions each has open and how many need you. Pick one, or step to it
+with `[` `]` as to a space, and the wall shows only that machine's sessions. A machine that
+can't be reached says so there.
+
 While agentlens runs on that machine too, the sessions it runs have a box here. Type into
 them, answer their questions, permission prompts and plans, stop a turn (`x`) and close them
 (`w`), as you would there. Images you paste go with your message. The others, in a terminal
