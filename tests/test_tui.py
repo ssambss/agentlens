@@ -468,6 +468,46 @@ def test_findings_and_advice_are_off_until_the_settings_turn_them_on(projects, t
     run_app(app, steps)
 
 
+def test_what_you_change_in_the_settings_file_by_hand_is_taken_and_not_saved_over(projects, isolated_home):
+    path = isolated_home / "config.yaml"
+    app = AgentlensApp(provider=lambda: [], root=projects, interval=60, config=config_mod.Config(path=path))
+
+    def by_hand(**changes):
+        cfg = config_mod.load(path)
+        for name, value in changes.items():
+            setattr(cfg, name, value)
+        config_mod.save(cfg)
+
+    async def steps(app, pilot):
+        app.change_setting("show_times", False)
+        by_hand(history_days=3)
+        app.change_setting("show_tools", False)  # before it looked: yours stays, and so does its own
+        saved = config_mod.load(path)
+        assert (saved.history_days, saved.show_tools, saved.show_times) == (3, False, False)
+        assert app.config.history_days == 3
+        by_hand(history_keep_days=60)
+        app._watch_settings()
+        await pilot.pause()
+        assert app.config.history_keep_days == 60
+        assert any("history_keep_days" in n.message for n in app._notifications)
+        # A mistake in it, as half-way through an edit: not saved over, said once, taken once it's put right.
+        good = path.read_text(encoding="utf-8")
+        path.write_text(good + "columns: [\n", encoding="utf-8")
+        app.change_setting("sidebar", False)
+        app._watch_settings()
+        await pilot.pause()
+        assert path.read_text(encoding="utf-8").endswith("columns: [\n")
+        assert sum("Can't read the settings file" in n.title for n in app._notifications) == 1
+        path.write_text(good.replace("history_days: 3", "history_days: 5"), encoding="utf-8")
+        app._watch_settings()
+        await pilot.pause()
+        saved = config_mod.load(path)
+        assert (saved.history_days, saved.sidebar) == (5, False)  # yours, and what it changed meanwhile
+        assert app.config.history_days == 5
+
+    run_app(app, steps)
+
+
 def test_settings_screen_picks_your_editor(projects, tmp_path, isolated_home, monkeypatch):
     cfg = config_mod.Config(path=tmp_path / "config.yaml")
     make_projects(projects)

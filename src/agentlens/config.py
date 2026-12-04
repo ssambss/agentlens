@@ -8,10 +8,12 @@ A space groups sessions that belong together. Every session lands in one:
 
 from __future__ import annotations
 
+import hashlib
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -463,6 +465,40 @@ def save(config: Config) -> Path:
     data.pop("path")
     write_whole(path, HEADER + yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     return path
+
+
+class Unreadable(Exception):
+    """The settings file isn't settings as it is now, as with a mistake in it: what's wrong, in a line."""
+
+
+def reread(path: Path) -> Config:
+    """The settings file as it is now, changed while agentlens ran; Unreadable if it can't be read as settings."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict):
+            raise Unreadable("it isn't a list of settings")
+        return parse(data, path)
+    except yaml.MarkedYAMLError as e:
+        mark = e.problem_mark
+        raise Unreadable(f"{e.problem or e}" + (f" on line {mark.line + 1}" if mark else "")) from e
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError, TypeError, AttributeError) as e:
+        raise Unreadable(str(e) or type(e).__name__) from e
+
+
+def stamp(path: Path) -> str | None:
+    """What the settings file holds, in short, to tell another writer's change from agentlens's own: None while
+    there's no file. Its contents, not its time, which can stay the same for two saves close together."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def edits(before: Config, after: Config) -> dict[str, Any]:
+    """The settings two readings of the file differ in, as the later one has them: what you changed in it by
+    hand, or `agentlens import` did, while agentlens ran."""
+    old, new = asdict(before), asdict(after)
+    return {f.name: getattr(after, f.name) for f in fields(Config) if f.name != "path" and new[f.name] != old[f.name]}
 
 
 @lru_cache(maxsize=512)

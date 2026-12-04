@@ -233,6 +233,8 @@ HISTORY_FRESH = timedelta(minutes=1)
 # The timed usage check doesn't ask while another machine's /usage is younger than this share of the time
 # between checks: that one has asked for both, and each ask is a Claude Code session of yours.
 FRESH_ELSEWHERE = 0.9
+# How often the settings file is looked at for what you changed in it by hand: a few kilobytes read.
+SETTINGS_CHECK_SECONDS = 2.0
 
 
 # What a session hears when it moves while working: detached as agentlens quits, or brought back
@@ -2102,6 +2104,9 @@ class AgentlensApp(App):
         self.root = root
         self.tails = TranscriptTails(root)
         self.config = config or config_mod.load()
+        self._settings_broken: str | None = None  # the file as saved with a mistake in it
+        self._save_pending = False  # settings changed here while the file couldn't be read
+        self._settings_seen()
         keys_mod.use(self.config.keys)
         self.set_keymap(self.config.keys)  # the keys you changed, over the bindings' own
         self.interval = interval or self.config.refresh_seconds
@@ -2256,6 +2261,7 @@ class AgentlensApp(App):
         self.set_interval(self.interval, self.action_refresh)
         self._schedule_usage()  # the first check comes with the first listing: see _load
         self.set_interval(30, self._paint_usage)  # "resets in 2h 10m" counts down
+        self.set_interval(SETTINGS_CHECK_SECONDS, self._watch_settings)  # what you change in the file, taken
         self.set_timer(10, self._forget_old_sessions)  # once the wall is busy with more urgent things
         self._show_version()
         attention_mod.record(attention_mod.OPEN)  # and every few minutes: how long agentlens is open, for M
@@ -2340,10 +2346,71 @@ class AgentlensApp(App):
     # Settings ---------------------------------------------------------------------------
 
     def _save_config(self) -> None:
+        # What you changed in the file by hand first, so this doesn't save over it. While the file can't be read,
+        # as with a mistake in it, it isn't saved over: this keeps what it has until then.
+        if not self._take_hand_edits():
+            self._save_pending = True
+            return
         try:
             config_mod.save(self.config)
         except OSError as e:
             self.notify(f"Couldn't save settings: {e}", severity="error")
+            return
+        self._settings_seen()
+        self._save_pending = False
+
+    def _settings_path(self) -> Path:
+        return self.config.path or config_mod.config_path()
+
+    def _settings_seen(self) -> None:
+        """The settings file as this app last read or wrote it: what changes in it after that is yours."""
+        path = self._settings_path()
+        self._settings_stamp = config_mod.stamp(path)
+        try:
+            self._settings_read = config_mod.reread(path) if self._settings_stamp else config_mod.Config(path=path)
+        except config_mod.Unreadable:
+            self._settings_read = replace(self.config)
+
+    def _watch_settings(self) -> None:
+        if self._take_hand_edits() and self._save_pending:
+            self._save_config()  # what changed here while the file couldn't be read
+
+    def _take_hand_edits(self, tell: bool = True) -> bool:
+        """What you changed in the settings file while this ran, by hand or with `agentlens import`, taken in
+        place of what this has for those settings; the others stay as this has them. False while the file
+        can't be read."""
+        path = self._settings_path()
+        now = config_mod.stamp(path)
+        if now is None or now == self._settings_stamp:
+            return True
+        try:
+            after = config_mod.reread(path)
+        except config_mod.Unreadable as e:
+            if self._settings_broken != now:  # once for each time it's saved like that
+                self._settings_broken = now
+                self.notify(f"{e}. agentlens keeps its settings as they were, and doesn't save over the file "
+                            "until it can read it.", title="Can't read the settings file", severity="warning",
+                            timeout=10)
+            return False
+        changed = config_mod.edits(self._settings_read, after)
+        self._settings_stamp, self._settings_read, self._settings_broken = now, after, None
+        for name, value in changed.items():
+            setattr(self.config, name, value)
+        if changed:
+            self.call_later(self._settings_changed, list(changed), tell)
+        return True
+
+    def _settings_changed(self, names: list[str], tell: bool) -> None:
+        """The settings file changed under this: what it shows follows it, as after editing it from here."""
+        self._apply_colors()
+        self._sync_machines()  # and the machines whose sessions show here
+        self._use_keys()
+        self._warn_bad_colors()
+        self._warn_key_clashes()
+        self._batch_changed()  # when the next batch is, as the file says now
+        self.action_refresh()
+        if tell:
+            self.notify(f"Took what you changed in it: {', '.join(names)}.", title="Settings file", timeout=4)
 
     def get_css_variables(self) -> dict[str, str]:
         variables = super().get_css_variables()
@@ -5161,16 +5228,9 @@ class AgentlensApp(App):
             self.push_screen(SettingsScreen())
 
     def action_edit_settings(self) -> None:
-        path = self._save_config_path()
-        self.edit_file(path)
-        self.config = config_mod.load(path)
-        self._apply_colors()  # they may have changed
-        self._sync_machines()  # and the machines whose sessions show here
-        self._use_keys()
-        self._warn_bad_colors()
-        self._warn_key_clashes()
-        self._batch_changed()  # when the next batch is, as the file says now
-        self.action_refresh()
+        self._save_config_path()
+        self.edit_file(self._settings_path())
+        self._take_hand_edits(tell=False)  # you know what you changed
 
     def action_edit_preferences(self) -> None:
         self.edit_file(preferences.ensure_file())
@@ -5198,8 +5258,8 @@ class AgentlensApp(App):
             self.analysis = analysis_mod.reevaluate(self.analysis)
 
     def _save_config_path(self) -> Path:
-        config_mod.save(self.config)
-        return self.config.path or config_mod.config_path()
+        self._save_config()
+        return self._settings_path()
 
     def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)

@@ -200,6 +200,29 @@ def test_machines_taken_off_or_put_in_the_settings_file_from_here_come_and_go_at
     asyncio.run(go())
 
 
+def test_a_machine_put_in_the_settings_file_by_hand_while_agentlens_runs_comes_onto_the_wall(projects, isolated_home,
+                                                                                            tmp_path):
+    fake = FakeMachine()
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"term-1": session("term-1")}
+    app = viewer(projects, isolated_home, fake)
+    app.config.machines = []
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            app.change_setting("show_times", False)  # it has saved the file as it has it
+            cfg = config_mod.load(isolated_home / "config.yaml")
+            cfg.machines = [config_mod.Machine("mursu", "me@mursu")]
+            config_mod.save(cfg)  # as you would, in your editor
+            app._watch_settings()
+            await until(pilot, lambda: [p.session_id for p in app.query(SessionPane)] == ["r-mursu-term-1"])
+            app.change_setting("show_tools", False)  # and saving its own doesn't take it off again
+            assert config_mod.load(isolated_home / "config.yaml").machines == [config_mod.Machine("mursu", "me@mursu")]
+        await fake.server.close()
+    asyncio.run(go())
+
+
 def test_another_machines_usage_reading_and_spending_count_here(projects, isolated_home, tmp_path, monkeypatch):
     def no_claude(claude, timeout=60):
         raise RuntimeError("no Claude Code here")  # a check here would be newer, and its reading this one's

@@ -199,8 +199,12 @@ Everything else is on the settings screen (`,`), saved as you pick:
   The file is `~/agentlens-settings.yaml` unless you type another path, or Browse… to the
   folder it goes in, like a USB drive's or a synced one's. A file that's there already and
   isn't an export is replaced only if you press Export again. `agentlens export [FILE]` and
-  `agentlens import FILE` do the same from the command line, where FILE can be a folder too,
-  with agentlens closed: one that's open saves its own settings over them.
+  `agentlens import FILE` do the same from the command line, where FILE can be a folder too.
+  An agentlens that's open takes what they changed, within a couple of seconds.
+- **The settings file** can be changed while agentlens is open, in any editor: it takes
+  what you changed within a couple of seconds and keeps the settings it changed itself
+  meanwhile, so neither saves over the other. If what you saved has a mistake in it,
+  agentlens says where and doesn't save over the file until it's put right.
 
 ### Your other machines
 
@@ -218,7 +222,8 @@ agentlens runs `ssh` to each one, as you would. So ssh has to sign in there with
 (a key), and agentlens has to be installed there. Their sessions come onto the wall with the
 machine's name in the border (`parser · agentlens · mursu · Opus 5.5`), in the space of their
 repository, beside this one's. They ring when they start needing you, `j` goes to them, and
-Enter zooms in.
+Enter zooms in. A machine you add or take off while agentlens is open comes or goes within a
+couple of seconds of saving the file.
 
 While agentlens runs on that machine too, the sessions it runs have a box here. Type into
 them, answer their questions, permission prompts and plans, stop a turn (`x`) and close them
