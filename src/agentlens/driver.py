@@ -756,6 +756,12 @@ class DrivenSession:
             note = (f"Autopilot has answered {in_a_row} times in a row, so this one is yours. "
                     f"It would have said: {decision.send}")
             detail = f"autopilot: {in_a_row} answers in a row, over to you"
+        elif decision.rule:
+            # One of the rules it learned leaves it to you (agentlens.learned): which, and what it would have said.
+            why = ("Autopilot couldn't tell whether your rule holds here, so this one is yours" if decision.unsure
+                   else "Your rule leaves this one to you")
+            note = f"{why}: {decision.rule.rstrip('.')}. It would have said: {decision.would_say}"
+            detail = decision.reason or "turn finished"
         else:
             # The reply above says it already; the line under its title is for the wall.
             note, detail = "", decision.reason or "turn finished"

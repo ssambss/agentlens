@@ -48,8 +48,9 @@ HEADER = """\
 #   commands. Early versions, off unless you turn them on: Ctrl+D on the settings screen shows the switch.
 # autopilot: for the sessions agentlens runs, off, balanced or autonomous (p gives one its own).
 #   When a turn ends, Sonnet reads the reply and answers it for you, or leaves it to you. Experimental.
-# autopilot_learns: an answer of autopilot's you mark wrong (D, x) with a line on what it should have done
-#   becomes a short rule in ~/.agentlens/autopilot-rules.txt, which every autopilot check gets. Experimental.
+# autopilot_learns: an answer of autopilot's you mark wrong (D, x) with a line on what made it yours becomes
+#   a short rule in ~/.agentlens/autopilot-rules.txt, which every autopilot check gets. Rules only ever leave
+#   more to you. Experimental.
 # goals_not_sessions: with the coordinator on, a goal is its lead's pane on the wall, a line for each task, and a
 #   task's own pane shows only while it needs you; the lead asks only for real decisions, as cards, and ends the
 #   goal with a summary card in b. Experimental.

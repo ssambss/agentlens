@@ -383,7 +383,7 @@ every session, newest first, each with what Claude asked and what it said for yo
 Enter opens that session, and `x` marks the answer you're on as wrong, for the
 [measures](#measures) (`x` again takes that back). With
 [learning](#autopilot-learns-from-the-answers-you-mark-wrong) on, it asks you first for a line on
-what it should have done. The turns it left you are only counted, at the top ("today it
+what made that one yours. The turns it left you are only counted, at the top ("today it
 answered 7 and left 3 for you"), since their replies say what they need. `●` marks the
 answers since you last looked, and until you do, the line at the top of the wall says how
 many (`autopilot answered 4`; clicking it opens the list). They're kept in
@@ -400,32 +400,53 @@ counts against your plan, including the `claude -p` that autopilot and the usage
 
 ### Autopilot learns from the answers you mark wrong
 
-When you mark one of autopilot's answers wrong, you can tell it what it should have done, and
-it takes that as a rule for next time. Turn on *Learn from answers you mark wrong* under
-Experimental in the settings (`,`); it's off unless you do.
+When autopilot goes ahead with something you'd have wanted to decide, you can mark that answer
+wrong and say what made it yours, and it takes that as a rule for next time. Turn on *Learn
+from answers you mark wrong* under Experimental in the settings (`,`); it's off unless you do.
 
-Then `x` on an answer in `D` opens a box under the list for one line, like "I push in this
-repo myself". Enter marks the answer wrong; Enter with nothing typed only marks it, as `x`
-does with learning off, and Esc leaves it as it was. From your line, with what Claude asked
-and what autopilot said, Claude writes one short rule, in your words, for that repository or
-for every session:
+Then `x` on an answer in `D` opens a box under the list for one line on what made this one
+yours, like "it changed what's stored" or "it was a big change I hadn't seen". Enter marks the
+answer wrong; Enter with nothing typed only marks it, as `x` does with learning off, and Esc
+leaves it as it was. From your line, with what Claude asked and what autopilot said, Claude
+writes one short rule, in your words, for that repository or for every session. It keeps your
+condition, so going ahead the times it's fine still goes ahead; only when your line says that
+kind of thing is always yours is it a plain one:
 
 ```
-[agentlens] Pushes in this repo are always mine: leave them to me.
-Never pick between libraries for me.
+[agentlens] Delivering is fine for small fixes; leave it to me when it changes a data format or an interface.
+Picking a test helper is fine; leave it to me when it adds a dependency.
+[agentlens] Pushes in this repo are always mine.
 ```
 
-A new rule that says the same as one you have, takes it in, or goes against it, takes its
-place, so the list stays short; past twenty, the oldest goes. A toast says what it learned.
-From then on, every autopilot check gets the rules for its session, after its own: where
-yours say otherwise, it goes by yours.
+A new rule that says the same as one you have, or takes it in, takes its place, keeping the
+conditions of both, so the list stays short; past twenty, the oldest goes. A toast says what
+it learned.
+
+From then on, every autopilot check gets the rules for its session. They only ever leave
+more to you:
+
+- They can only turn a go-ahead into a turn of yours, never one it leaves you into a
+  go-ahead. What it always leaves to you (releases, deploys, force-pushes, deleting your
+  files and the rest of its list) stays yours whatever a rule says: it's told to decide by
+  its own rules as if yours weren't there, and that a rule that would loosen anything, like
+  "force-pushes are fine for me", counts for nothing.
+- For a go-ahead, it says of each rule about it whether its condition holds this turn. When
+  it holds, the turn is yours.
+- When it can't tell from the session whether a rule's condition holds, it asks: the turn is
+  yours.
+
+A turn your rule left you says so in the pane, with the rule and what autopilot would have
+said ("Your rule leaves this one to you: ... It would have said: yes, deliver it"), or that
+it couldn't tell whether your rule holds. Rules don't change what autopilot says in the
+turns it does answer.
 
 `L` in `D` lists them. Enter changes the one you're on, `n` writes one of your own, and
 `del` or `x` deletes one. They're in `~/.agentlens/autopilot-rules.txt` too, one a line, to
 read or edit: a line that starts with `[name]` is for the repository of that folder name,
-any other for every session. Taking a mark back leaves the rule it taught; delete that in
-`L`. It learns only from answers you mark wrong with a line: not from turns you stop, or
-from what you write to a session while a turn runs.
+any other for every session. The ones you write work the same way: they can only leave more
+to you. Taking a mark back leaves the rule it taught; delete that in `L`. It learns only from
+answers you mark wrong with a line: not from turns you stop, or from what you write to a
+session while a turn runs.
 
 Learning is one short `claude -p` for each line you give, on Sonnet with no tools, like
 autopilot's checks. Turned off, autopilot's checks are as they were and nothing is learned;

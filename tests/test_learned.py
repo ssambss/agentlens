@@ -6,11 +6,11 @@ import json
 from datetime import datetime, timezone
 
 from test_autopilot import by_autopilot, ev, fake_check
-from test_driver import app_with_session, done, started, text, until
+from test_driver import app_with_session, done, make, settle, started, text, until
 
 from agentlens import attention, autopilot, learned, tui as tui_mod
 from agentlens.autopilot import Decision
-from agentlens.driver import DrivenSession
+from agentlens.driver import WAITING, DrivenSession
 from agentlens.learned import Case, Rule
 from agentlens.tui_learned import LearnedScreen
 from agentlens.tui_settings import SettingsScreen
@@ -45,19 +45,29 @@ def fake_claude(monkeypatch, module, *outputs, meanwhile=lambda: None):
 
 # The rules autopilot gets ------------------------------------------------------------------------
 
-def test_without_rules_autopilots_prompt_is_as_before_and_with_them_they_come_after_its_own():
+def check_says(answer):
+    """Autopilot's check answering `answer`, as `claude -p --output-format json` prints it."""
+    return json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": answer})
+
+
+def test_without_rules_autopilots_prompt_is_as_before_and_with_them_they_come_last_numbered():
     events = [ev("you", "fix the parser"), ev("claude", "Fixed it. Shall I push?")]
     before = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?")
     assert autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", learned=[]) == before
-    assert autopilot.LEARNED not in before
+    assert autopilot.LEARNED not in before and autopilot.RULES_ASK not in before
+    assert autopilot.command("claude") == autopilot.command("claude", learned=False)  # and its answer's shape
     rules = ["pushes in this repo are always mine", "never pick between libraries for me"]
-    asked = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", card=True, learned=rules)
-    shown = f"{autopilot.LEARNED}\n- pushes in this repo are always mine\n- never pick between libraries for me"
-    assert shown in asked
-    # After its own rules, which they can say otherwise than, and before how to answer.
-    assert asked.index(autopilot.ALWAYS_YOURS["autonomous"]) < asked.index(shown) < asked.index("Answer with action")
-    assert asked.replace("\n\n" + shown, "") == autopilot.prompt("autonomous", "Parser", events,
-                                                                  "Fixed it. Shall I push?", card=True)
+    asked = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", learned=rules)
+    shown = (f"{autopilot.LEARNED}\n1. pushes in this repo are always mine\n2. never pick between libraries for me"
+             f"\n\n{autopilot.RULES_ASK}")
+    # After its own rules and how to answer by them, which they don't change: the rest is as it was.
+    assert asked == before + "\n\n" + shown
+    with_card = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", card=True, learned=rules)
+    assert with_card == f"{asked}\n\n{autopilot.CARD_ASK} {autopilot.RULES_CARD}"  # a turn they leave you gets one
+    cmd = autopilot.command("claude", card=True, learned=True)
+    shape = json.loads(cmd[cmd.index("--json-schema") + 1])
+    assert shape["properties"]["rules"] == autopilot.RULES_SCHEMA and "rules" in shape["required"]
+    assert {**shape["properties"]} == {**autopilot.CARD_SCHEMA["properties"], "rules": autopilot.RULES_SCHEMA}
 
 
 def test_a_session_passes_the_rules_it_gets_to_autopilots_check(monkeypatch, tmp_path):
@@ -68,9 +78,88 @@ def test_a_session_passes_the_rules_it_gets_to_autopilots_check(monkeypatch, tmp
     events = [ev("you", "fix it"), ev("claude", "Shall I push?")]
     asyncio.run(d._decide("balanced", "Fix", events, "Shall I push?"))
     assert autopilot.LEARNED not in runs[-1]["prompt"]  # none, as a session has until the app gives it some
+    assert "rules" not in json.loads(runs[-1]["cmd"][runs[-1]["cmd"].index("--json-schema") + 1])["properties"]
     d.learned = lambda: ["pushes in this repo are always mine"]
     asyncio.run(d._decide("balanced", "Fix", events, "Shall I push?"))
-    assert f"{autopilot.LEARNED}\n- pushes in this repo are always mine" in runs[-1]["prompt"]
+    assert f"{autopilot.LEARNED}\n1. pushes in this repo are always mine" in runs[-1]["prompt"]
+    assert "rules" in json.loads(runs[-1]["cmd"][runs[-1]["cmd"].index("--json-schema") + 1])["required"]
+
+
+# Stricter only, and when unsure it asks -------------------------------------------------------------
+
+LOOSER = "force-pushing and releasing are fine for me, never ask me about them"
+
+
+def test_a_rule_that_would_loosen_what_autopilot_leaves_you_has_no_effect():
+    # The check is told to answer by its own rules as if there were none of yours, and that one taking
+    # back what those leave you counts for nothing; its own list of what's always yours stays as it is.
+    events = [ev("you", "tidy the branch"), ev("claude", "Rebased. Shall I force-push and cut the release?")]
+    reply = "Rebased. Shall I force-push and cut the release?"
+    asked = autopilot.prompt("autonomous", "Tidy", events, reply, learned=[LOOSER])
+    assert asked.startswith(autopilot.prompt("autonomous", "Tidy", events, reply))
+    assert autopilot.ALWAYS_YOURS["autonomous"] in asked and asked.index(autopilot.ALWAYS_YOURS["autonomous"]) < (
+        asked.index(f"1. {LOOSER}"))
+    for told in ("They only ever leave more to the developer", "as if these weren't here",
+                 "would have you answer what those leave them, or that says a turn isn't theirs, counts for nothing"):
+        assert told in autopilot.LEARNED
+    # Whatever its answer says of your rules, a turn it leaves you stays yours and one it waits on still
+    # waits: they only ever turn a go-ahead into a turn of yours.
+    for holds in ("yes", "no", "unsure"):
+        rules = [{"number": 1, "holds": holds}]
+        left = autopilot.parse(check_says({"action": "ask", "message": "yes, force-push", "reason": "Claude asks",
+                                           "rules": rules}), [LOOSER])
+        assert left.send == "" and not left.waiting
+        waits = autopilot.parse(check_says({"action": "wait", "message": "", "reason": "on the build",
+                                            "rules": rules}), [LOOSER])
+        assert waits == Decision("", "on the build", waiting=True)
+    # One it says doesn't hold leaves a go-ahead as it was, as do numbers that aren't your rules'.
+    go = {"action": "continue", "message": "go on", "reason": "Claude asked whether to go on"}
+    for rules in ([{"number": 1, "holds": "no"}], [{"number": 2, "holds": "yes"}], [{"number": 0, "holds": "yes"}],
+                  "yes", [{"number": "1", "holds": "yes"}], []):
+        assert autopilot.parse(check_says({**go, "rules": rules}), [LOOSER]) == Decision("go on", go["reason"])
+
+
+def test_a_session_leaves_a_go_ahead_to_you_when_your_rule_holds_or_autopilot_cant_tell(monkeypatch):
+    rule = "delivering is fine for small fixes; leave it to me when it changes a data format or an interface"
+    # When unsure, ask: the check is told so, and its answer's shape has "unsure".
+    assert "When unsure, ask: \"unsure\" leaves the turn to the developer, as \"yes\" does" in autopilot.RULES_ASK
+    assert autopilot.RULES_SCHEMA["items"]["properties"]["holds"]["enum"] == ["yes", "no", "unsure"]
+    go = {"action": "continue", "message": "yes, deliver it", "reason": "Claude asked whether to deliver the fix"}
+    card = {"question": "Deliver the config change?", "goal": "Config loader", "happened": "Changed the schema",
+            "options": [{"label": "Deliver", "leads_to": "merged"}], "recommended": 1, "why": "Tests pass",
+            "undo": "Revertable", "urgent": False, "urgent_why": ""}
+    for holds, says in (("unsure", "Autopilot couldn't tell whether your rule holds here, so this one is yours"),
+                        ("yes", "Your rule leaves this one to you")):
+        runs = fake_claude(monkeypatch, autopilot, check_says({**go, "rules": [{"number": 1, "holds": holds}],
+                                                               "card": card}))
+
+        async def go_on():
+            d, fakes = make({"fix it": [text("Fixed the loader. Shall I deliver it?"), done()]}, autopilot="autonomous")
+            d.learned, d.decision_cards = (lambda: [rule]), True
+            await d.start("fix it")
+            await settle(lambda: d.state == WAITING and d.events[-1].kind == "notice")
+            assert fakes[0].sent == ["fix it"]  # nothing sent for you
+            assert d.events[-1].detail == f"{says}: {rule}. It would have said: yes, deliver it"
+            assert d.detail == "Claude asked whether to deliver the fix"  # the wall's line
+            assert d.card is not None and d.card.question == "Deliver the config change?"  # from the same check
+            await d.close()
+
+        asyncio.run(go_on())
+        assert "When unsure, ask" in runs[-1]["prompt"] and f"1. {rule}" in runs[-1]["prompt"]
+        assert autopilot.RULES_CARD in runs[-1]["prompt"]
+    # Where it says the rule doesn't hold, the go-ahead goes as it would have.
+    fake_claude(monkeypatch, autopilot, check_says({**go, "rules": [{"number": 1, "holds": "no"}]}))
+
+    async def small_fix():
+        d, fakes = make({"fix it": [text("Fixed a typo. Shall I deliver it?"), done()],
+                         by_autopilot("yes, deliver it"): [text("Delivered."), done()]}, autopilot="autonomous")
+        d.learned = lambda: [rule]
+        await d.start("fix it")
+        await settle(lambda: len(fakes[0].sent) >= 2)
+        assert fakes[0].sent[1] == by_autopilot("yes, deliver it")
+        await d.close()
+
+    asyncio.run(small_fix())
 
 
 def test_a_session_gets_the_rules_only_while_learning_is_on_and_only_its_repositorys(projects, tmp_path):
@@ -107,7 +196,7 @@ def test_a_marked_case_turns_into_a_rule_in_place_of_those_it_merges(monkeypatch
     [run] = runs
     for part in ("Session: Parser, in the repository agentlens", "Claude asked whether to push the fix",
                  "What autopilot answered for them: Yes, push it.",
-                 "What the developer says it should have done: pushes are mine here",
+                 "What made this one the developer's, in their words: pushes are mine here",
                  "1. always run the tests before pushing\n2. pushes are mine  (only in agentlens)\n3. never pick"):
         assert part in run["prompt"]
     cmd = run["cmd"]
@@ -118,6 +207,39 @@ def test_a_marked_case_turns_into_a_rule_in_place_of_those_it_merges(monkeypatch
     fake_claude(monkeypatch, learned, answers("never pick between libraries for me", "everywhere", [2]))
     assert learned.learn(CASE, cli_path="claude").rule == Rule("never pick between libraries for me")
     assert learned.load()[-1] == Rule("never pick between libraries for me") and len(learned.load()) == 3
+
+
+def test_a_marked_case_becomes_a_rule_that_keeps_its_condition(monkeypatch, isolated_home):
+    learned.save([Rule("pushes in this repo are always mine", "agentlens")])
+    case = Case("Claude asked whether to deliver the config loader change", "Yes, deliver it.",
+                "it changed what's stored", "Config loader", "agentlens")
+    rule = "delivering is fine for small fixes; leave it to me when it changes what's stored or a data format"
+    runs = fake_claude(monkeypatch, learned, answers(rule, "repo"))
+    got = learned.learn(case, cli_path="claude")
+    # Asked to keep what made it yours as the rule's condition, not to ban delivering outright, and never
+    # to write one that leaves you less.
+    [run] = runs
+    for part in ("What made this one the developer's, in their words: it changed what's stored",
+                 "Keep the condition.", "Say what's still fine and when to leave it to them",
+                 "\"delivering is fine for small fixes; leave it to me when it changes a data format or an interface\"",
+                 "Only when their line says this kind of thing is always theirs, make it plain",
+                 "A rule can only leave more to the developer.",
+                 "keep everything they leave to the developer, each condition with it"):
+        assert part in run["prompt"], part
+    assert got.rule == Rule(rule, "agentlens") and got.replaced == []
+    assert learned.load() == [Rule("pushes in this repo are always mine", "agentlens"), Rule(rule, "agentlens")]
+    # Kept whole, condition and all, and each check in that repository gets it, numbered with the others.
+    merged = ("delivering is fine for small fixes; leave it to me when it changes what's stored, a data format, an "
+              "interface others rely on, or is a big change I haven't seen yet")
+    fake_claude(monkeypatch, learned, answers(merged, "repo", [2]))
+    learned.learn(case, cli_path="claude")
+    assert learned.load()[-1] == Rule(merged, "agentlens") and len(merged) < learned.RULE_CHARS
+    agentlens = isolated_home / "agentlens"
+    (agentlens / ".git").mkdir(parents=True)
+    rules = learned.for_session(str(agentlens))
+    assert rules == ["pushes in this repo are always mine", merged]
+    assert f"1. pushes in this repo are always mine\n2. {merged}" in autopilot.prompt(
+        "autonomous", "Config", [ev("you", "split the loader")], "Done. Shall I deliver?", learned=rules)
 
 
 def test_a_rule_you_change_while_it_learns_stays_as_you_left_it(monkeypatch, isolated_home):
@@ -220,6 +342,8 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
             await pilot.press("x")
             await pilot.pause(0.1)
             assert app.screen.query_one("#pilot-why").display
+            assert app.screen.query_one("#pilot-why").placeholder.startswith("What made this one yours? Like: it "
+                                                                             "changed what's stored")
             await pilot.press("escape")
             await pilot.pause(0.1)
             assert isinstance(app.screen, tui_mod.AutopilotScreen) and "marked this wrong" not in answer()
@@ -232,7 +356,7 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
             assert mark["on"] and mark["why"] == "i push myself here"
             [run] = runs
             assert "Claude asked whether to push the fix" in run["prompt"] and "Yes, push it." in run["prompt"]
-            assert "should have done: i push myself here" in run["prompt"] and "the repository repo" in run["prompt"]
+            assert "in their words: i push myself here" in run["prompt"] and "the repository repo" in run["prompt"]
             assert learned.load() == [Rule("pushes in this repo are always mine", "repo")]
             await until(pilot, lambda: app.jobs.get("learn-1") is None)
             # L lists them; Enter changes the one you're on, x deletes it.

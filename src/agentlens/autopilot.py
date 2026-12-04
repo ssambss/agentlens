@@ -20,7 +20,10 @@ With decision cards on (agentlens.decisions), a turn it leaves you whose reply h
 from the same call: its answer has the card's fields too (CARD_SCHEMA). Nothing more is sent for it.
 
 With learning on (agentlens.learned), the rules it learned from the answers you marked wrong come with
-each check, those for the session's repository and every session's, after its own (LEARNED).
+each check, those for the session's repository and every session's (LEARNED). They only ever leave more
+to you: it's told to answer by its own rules, as if there were none of yours, and to say which of yours are
+about a go-ahead and whether each holds (RULES_SCHEMA). A go-ahead one of them holds for, or that it can't
+tell, is yours; nothing it says of them turns a turn it leaves you into a go-ahead (parse).
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -160,9 +164,30 @@ as far as the session shows. urgent: true only if waiting on the answer holds up
 time-sensitive, and urgent_why says why. With "continue" or "wait", or when the reply only reports or answers, \
 leave card out."""
 
-# Before the rules it learned from answers you marked wrong (agentlens.learned), which are in your words.
-LEARNED = ("The developer's own rules, from answers of yours they marked wrong, in their words (\"I\", \"me\" and "
-           "\"mine\" are the developer). Follow them; where one says otherwise than the rules above, go by it:")
+# The rules it learned from answers you marked wrong (agentlens.learned), which are in your words, and what
+# its answer says of them. They come last, after how to answer, as one more field of it.
+LEARNED = """The developer's own rules follow, from answers of yours they marked wrong, in their words ("I", "me" \
+and "mine" are the developer). They only ever leave more to the developer. Give action and message by the rules \
+above, as if these weren't here: these then only say whether a "continue" is theirs instead. They take back \
+nothing the rules above leave to the developer: a rule, or the part of one, that would have you answer what those \
+leave them, or that says a turn isn't theirs, counts for nothing. Most say when going ahead is fine and when it's \
+theirs: then it's theirs only when that condition holds."""
+
+RULES_ASK = """rules: with "continue", each of the developer's rules that's about what you'd answer, by its \
+number, with holds: "yes" when what it leaves to the developer is the case this turn, "no" when the session shows \
+it isn't, and "unsure" when you can't tell from what the session shows. When unsure, ask: "unsure" leaves the \
+turn to the developer, as "yes" does, so don't guess "no". Leave out the rules about other things. With "ask" or \
+"wait", none."""
+
+# With "continue", a rule that holds, or that it can't tell, leaves the turn to you: it gets the card then too.
+RULES_CARD = """With "continue" and a rule that holds, "yes" or "unsure", the turn is the developer's too: give \
+card for it as you would with "ask"."""
+
+RULES_SCHEMA = {"type": "array", "items": {
+    "type": "object",
+    "properties": {"number": {"type": "integer"}, "holds": {"type": "string", "enum": ["yes", "no", "unsure"]}},
+    "required": ["number", "holds"],
+}}
 
 
 @dataclass(frozen=True)
@@ -173,6 +198,11 @@ class Decision:
     # brings it back by itself. The session waits only while some of that work is still going.
     waiting: bool = False
     card: decisions.Card | None = None  # asked for one, and it left the turn to you: the decision, as a card
+    # One of the rules it learned left you a go-ahead (agentlens.learned): that rule, whether that's because it
+    # couldn't tell if the rule holds this turn, and what it would have said but for it.
+    rule: str = ""
+    unsure: bool = False
+    would_say: str = ""
 
 
 @dataclass(frozen=True)
@@ -341,23 +371,27 @@ def earlier(events: list[Event]) -> str:
 
 
 def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False,
-           learned: list[str] | tuple[str, ...] = ()) -> str:
+           learned: Sequence[str] = ()) -> str:
     """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it. `card`:
     ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned that apply
     to this session; none, the prompt is as it was before it learned any."""
-    return _prompt(level, title, events, reply, learned) + (f"\n\n{CARD_ASK}" if card else "")
+    return "".join([_prompt(level, title, events, reply), _learned(learned), f"\n\n{CARD_ASK}" if card else "",
+                    f" {RULES_CARD}" if card and learned else ""])
 
 
-def _learned(rules: list[str] | tuple[str, ...]) -> str:
-    return "".join(["\n\n", LEARNED, *(f"\n- {rule}" for rule in rules)]) if rules else ""
+def _learned(rules: Sequence[str]) -> str:
+    if not rules:
+        return ""
+    listed = "\n".join(f"{n}. {rule}" for n, rule in enumerate(rules, 1))
+    return f"\n\n{LEARNED}\n{listed}\n\n{RULES_ASK}"
 
 
-def _prompt(level: str, title: str, events: list[Event], reply: str,
-            learned: list[str] | tuple[str, ...] = ()) -> str:
+def _prompt(level: str, title: str, events: list[Event], reply: str) -> str:
     last = max((i for i, e in enumerate(events) if e.kind == "you"), default=len(events))
     this_turn = events[last:]
     ran = _ran(this_turn)
-    # The rules come after the session, which can be long, so they're what it reads last.
+    # The rules come after the session, which can be long, so they're what it reads last: the ones it learned
+    # (prompt) after these, as they only say whether a go-ahead is yours instead.
     return f"""Session: {title or "(untitled)"}
 
 The session before this turn, oldest first. "You" is the developer, "You (autopilot)" a message you sent \
@@ -381,7 +415,7 @@ done in it.
 
 {RULES[level]}
 
-{ALWAYS_YOURS[level]}{_learned(learned)}
+{ALWAYS_YOURS[level]}
 
 Answer with action "continue" and the message to send it, short and in the developer's own words, like \
 the ones they typed above. Those marked "You (autopilot)" were yours: don't reuse their wording. Send an \
@@ -409,13 +443,37 @@ them, so don't say who answered or what. With "wait", it's what Claude is waitin
 on the test run"."""
 
 
-def command(claude: str, card: bool = False) -> list[str]:
+def schema(card: bool = False, learned: bool = False) -> dict:
+    """The shape of its answer: with a card, should it leave the turn to you; with what the rules it learned
+    say of this turn, when there are any."""
+    shape = CARD_SCHEMA if card else SCHEMA
+    if not learned:
+        return shape
+    return {**shape, "properties": {**shape["properties"], "rules": RULES_SCHEMA},
+            "required": [*shape["required"], "rules"]}
+
+
+def command(claude: str, card: bool = False, learned: bool = False) -> list[str]:
     return [claude, "-p", "--no-session-persistence", "-n", SESSION_NAME, "--model", MODEL, "--effort", EFFORT,
             "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(CARD_SCHEMA if card else SCHEMA)]
+            "--json-schema", json.dumps(schema(card, learned))]
 
 
-def parse(output: str) -> Decision:
+def held(said: object, learned: Sequence[str]) -> tuple[str, bool]:
+    """The rule of `learned` its answer says leaves a go-ahead to you, and whether that's because it couldn't tell
+    if it holds; ("", False) for none. One that holds goes before one it's unsure of."""
+    entries = [e for e in said if isinstance(e, dict)] if isinstance(said, list) else []
+    for holds in ("yes", "unsure"):
+        for e in entries:
+            number = e.get("number")
+            if e.get("holds") == holds and isinstance(number, int) and 1 <= number <= len(learned):
+                return learned[number - 1], holds == "unsure"
+    return "", False
+
+
+def parse(output: str, learned: Sequence[str] = ()) -> Decision:
+    """Its answer. With the rules it learned, `learned`: a go-ahead one of them holds for, or that it can't tell,
+    is yours. Nothing they say turns a turn it leaves you, or one it waits on, into a go-ahead."""
     result = json.loads(output)
     if not isinstance(result, dict) or result.get("is_error") or result.get("subtype") != "success":
         detail = result.get("result") if isinstance(result, dict) else None
@@ -423,26 +481,33 @@ def parse(output: str) -> Decision:
     answer = result.get("structured_output")
     if not isinstance(answer, dict):
         raise RuntimeError("claude's answer wasn't the shape asked for")
+    action = answer.get("action")
     reason = " ".join(str(answer.get("reason") or "").split())
-    message = str(answer.get("message") or "").strip() if answer.get("action") == "continue" else ""
-    card = decisions.from_fields(answer.get("card"), decisions.AUTOPILOT) if answer.get("action") == "ask" else None
-    return Decision(message, reason, waiting=answer.get("action") == "wait", card=card)
+    message = str(answer.get("message") or "").strip() if action == "continue" else ""
+    rule, unsure = held(answer.get("rules"), learned) if message else ("", False)
+    yours = action == "ask" or bool(rule)
+    card = decisions.from_fields(answer.get("card"), decisions.AUTOPILOT) if yours else None
+    if rule:
+        return Decision("", reason, card=card, rule=rule, unsure=unsure, would_say=message)
+    return Decision(message, reason, waiting=action == "wait", card=card)
 
 
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
-           timeout: int = TIMEOUT, card: bool = False, learned: list[str] | tuple[str, ...] = ()) -> Decision:
+           timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = ()) -> Decision:
     """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread.
     `card`: ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned
-    that apply to this session."""
+    that apply to this session, which can only leave it more to you."""
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")
+    learned = list(learned)
     try:
-        done = subprocess.run(command(claude, card), input=prompt(level, title, events, reply, card, learned),
+        done = subprocess.run(command(claude, card, bool(learned)),
+                              input=prompt(level, title, events, reply, card, learned),
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                               env=claude_env(), cwd=workdir())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"no answer in {timeout} seconds") from None
     if not done.stdout.strip():
         raise RuntimeError(done.stderr.strip()[-300:] or f"claude exited with {done.returncode}")
-    return parse(done.stdout)
+    return parse(done.stdout, learned)

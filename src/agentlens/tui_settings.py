@@ -198,8 +198,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield row("", Checkbox("Learn from answers you mark wrong", cfg.autopilot_learns, compact=True,
                                    id="set-autopilot-learns"))
             yield Static(f"In what autopilot answered ({keys_mod.name('autopilot-log')}), {keys_mod.name('mark')} on "
-                         "an answer asks for a line on what it should have done. Claude turns it into a short rule, "
-                         "merged with the others, for that repository or every session, and each check gets them. "
+                         "an answer asks for a line on what made it yours. Claude turns it into a short rule that "
+                         "keeps that condition, merged with the others, for that repository or every session, and each "
+                         "check gets them. They only ever leave more to you, and when a check can't tell whether one "
+                         "holds, the turn is yours. "
                          f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
                          "~/.agentlens/autopilot-rules.txt too. The answer and your line go to Claude, through your own "
                          "claude, and the rules go with every check, so a mark in one session shapes answers in others.",

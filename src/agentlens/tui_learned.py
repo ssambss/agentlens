@@ -66,12 +66,14 @@ class LearnedScreen(PacedScreen):
         head.append("What autopilot learned from the answers you marked wrong\n", style="bold")
         if on_now:
             head.append("Every autopilot check gets the ones for its session: a rule with a repository is for that "
-                        "one only, the rest for every session. ")
+                        "one only, the rest for every session. They only ever leave more to you: one that would have "
+                        "autopilot answer what it leaves you does nothing, and when it can't tell whether a rule "
+                        "holds, the turn is yours. ")
         else:
             head.append("Off: autopilot's checks don't get these, and marking an answer wrong teaches it nothing. "
                         f"Learn from answers you mark wrong, in the settings ({keys_mod.name('settings')}) under "
                         "Experimental, turns it on. ")
-        head.append(f"In what it answered ({answers}), {mark} on an answer, with a line on what it should have done, "
+        head.append(f"In what it answered ({answers}), {mark} on an answer, with a line on what made it yours, "
                     f"teaches it one. It keeps the newest {learned.MOST}.", style="dim")
         head.append(f"\nEnter changes the rule you're on, {keys_mod.name('autopilot-rule-add')} writes one of your own, "
                     f"{keys_mod.name('autopilot-rule-delete')} deletes it. Kept in {tilde(learned.path())}, which you "
@@ -112,8 +114,9 @@ class LearnedScreen(PacedScreen):
                                                 "empty deletes it, Esc leaves it as it was")
 
     def action_add(self) -> None:
-        self._open_box(ADDING, "", "A rule of your own, like: never pick between libraries for me. [repository] "
-                                   "before it for that one only. Enter saves it, Esc doesn't")
+        self._open_box(ADDING, "", "A rule of your own, like: delivering is fine for small fixes; leave it to me when "
+                                   "it changes an interface. [repository] before it for that one only. Enter saves "
+                                   "it, Esc doesn't")
 
     def action_delete(self) -> None:
         at = self._on()

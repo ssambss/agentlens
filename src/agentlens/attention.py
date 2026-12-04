@@ -163,7 +163,7 @@ def pilot_ref(session_id: str, at: datetime) -> str:
 
 def mark(ref: str, as_: str, on: bool, answered: datetime | None = None, why: str = "") -> None:
     """Mark an answer of autopilot's wrong, or an approval reverted, by hand (on), or take that back. `why`:
-    your line on what the answer should have been, which autopilot learns from (agentlens.learned)."""
+    your line on what made the answer yours, which autopilot learns from (agentlens.learned)."""
     record(MARKED, ref=ref, **{"as": as_}, on=on, **({"answered": _iso(answered)} if answered else {}),
            **({"why": why} if why else {}))
 

@@ -1352,8 +1352,8 @@ class SessionDetailScreen(QuietFocusScreen):
 class AutopilotScreen(PacedScreen):
     """What autopilot answered for you, in every session, newest first: what Claude asked, and what
     it said. Enter opens that session. The turns it left you are only counted: their replies say it.
-    With learning on (agentlens.learned), marking one wrong asks for a line on what it should have
-    done, in the box below the list, which autopilot learns a rule from; L lists its rules."""
+    With learning on (agentlens.learned), marking one wrong asks for a line on what made it yours,
+    in the box below the list, which autopilot learns a rule from; L lists its rules."""
 
     TITLE = "Autopilot"
     SUB_TITLE = ""
@@ -1401,8 +1401,8 @@ class AutopilotScreen(PacedScreen):
             head.append(f"Enter opens the session; {keys_mod.name('mark')} marks the answer you're on wrong, or not.",
                         style="dim")
             if app.config.autopilot_learns:
-                head.append(f" With a line on what it should have done, autopilot learns a rule from it: "
-                            f"{keys_mod.name('autopilot-rules')} lists them.", style="dim")
+                head.append(f" With a line on what made it yours, autopilot learns a rule from it, which only "
+                            f"ever leaves you more: {keys_mod.name('autopilot-rules')} lists them.", style="dim")
         else:
             head.append(f"\nNothing yet. Once it answers a turn in a session it's on for "
                         f"({keys_mod.name('autopilot')}, or the settings), what Claude asked and what it said "
@@ -1440,7 +1440,7 @@ class AutopilotScreen(PacedScreen):
 
     def action_mark_wrong(self) -> None:
         """Mark the answer you're on wrong, for the measures (M), or take that back. With learning on, the box
-        below asks first for a line on what it should have done."""
+        below asks first for a line on what made it yours."""
         option = self.query_one("#pilot-answers", OptionList).highlighted_option
         if option is None or not self.shown:
             return
@@ -1449,8 +1449,8 @@ class AutopilotScreen(PacedScreen):
         if not self.wrong.get(ref) and self.app.config.autopilot_learns:  # type: ignore[attr-defined]
             self.marking = e
             box = self.query_one("#pilot-why", TextInput)
-            box.placeholder = ("What should it have done? A line autopilot learns a rule from. Enter marks it wrong, "
-                               "with or without one; Esc doesn't")
+            box.placeholder = ("What made this one yours? Like: it changed what's stored, or it was a big change I "
+                               "hadn't seen. Enter marks it wrong, with or without a line; Esc doesn't")
             box.value = ""
             box.display = True
             box.focus()
@@ -4340,7 +4340,7 @@ class AgentlensApp(App):
             self.push_screen(LearnedScreen())
 
     def learn_from(self, entry: autopilot_mod.Entry, why: str) -> None:
-        """An answer of autopilot's you marked wrong, with your line on what it should have done: Claude turns it
+        """An answer of autopilot's you marked wrong, with your line on what made it yours: Claude turns it
         into a rule, merged with the others (agentlens.learned)."""
         self._learnings += 1
         key = f"learn-{self._learnings}"

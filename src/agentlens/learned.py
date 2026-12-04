@@ -1,11 +1,18 @@
 """Experimental: autopilot learns from the answers you mark wrong, as short rules you can read and edit.
 
 When you mark one of its answers wrong in the list of what it answered (D, x), you can add a line on
-what it should have done. Claude turns that case (what Claude asked, what autopilot answered, your
-line) into one short rule, merged with the ones there are, and every autopilot check then gets the
-rules for its session in its prompt. They're kept in ~/.agentlens/autopilot-rules.txt, one a line:
-"[name] rule" is for the repository of that folder name only, any other line for every session. You
-can edit that file, or see, change and delete them in agentlens (D, then L).
+what made that one yours, like "it changed what's stored". Claude turns that case (what Claude asked,
+what autopilot answered, your line) into one short rule that keeps the condition ("delivering is fine
+for small fixes; leave it to me when it changes a data format"), merged with the ones there are, and
+every autopilot check then gets the rules for its session in its prompt.
+
+They only ever leave more to you (agentlens.autopilot): a check is told to decide by autopilot's own
+rules first, and yours can only turn a go-ahead into a turn of yours. One that would loosen those counts
+for nothing, and when it can't tell whether a rule's condition holds, the turn is yours.
+
+They're kept in ~/.agentlens/autopilot-rules.txt, one a line: "[name] rule" is for the repository of
+that folder name only, any other line for every session. You can edit that file, or see, change and
+delete them in agentlens (D, then L).
 
 Only with "Learn from answers you mark wrong" on in the settings (Experimental): off, autopilot's
 prompt is as it was and nothing is learned. Only answers you mark wrong with a line teach it: not
@@ -31,7 +38,7 @@ from agentlens.preferences import home, write_whole
 from agentlens.terminal import claude_env
 
 MOST = 20  # rules kept: past this, the oldest go
-RULE_CHARS = 200  # of each
+RULE_CHARS = 300  # of each: one with its condition, merged with others, can take a couple of lines
 CASE_CHARS = 1500  # of what Claude asked, what autopilot said and your line, each
 TIMEOUT = 120
 EVERYWHERE = ("everywhere", "all", "*")  # a line's [name] that means every session, as you might write it
@@ -41,6 +48,8 @@ BULLET = re.compile(r"^[-*]\s+")
 HEADER = f"""\
 # What autopilot learned from the answers you marked wrong in agentlens (D, x with a line), one rule a line.
 # A line that starts with [name] is for the repository of that folder name only; any other is for every session.
+# They only ever leave more to you: one that would have autopilot answer what it leaves you does nothing, and
+# when it can't tell whether a rule's condition holds, the turn is yours.
 # With "Learn from answers you mark wrong" on (settings, Experimental), each autopilot check gets the ones for
 # its session. Change or delete any here, or in agentlens (D, then L). It keeps the newest {MOST}, and writes
 # this file again when it learns one, so lines starting with # are only these notes.
@@ -76,11 +85,11 @@ class Rule:
 
 @dataclass(frozen=True)
 class Case:
-    """An answer of autopilot's you marked wrong, with your line on what it should have done."""
+    """An answer of autopilot's you marked wrong, with your line on what made it yours."""
 
     asked: str  # what Claude asked, or where it stopped, as the list of its answers says it
     said: str  # what autopilot answered
-    why: str  # your line
+    why: str  # your line: what made this one yours
     title: str = ""  # the session's
     repo: str = ""  # its repository's folder name
 
@@ -137,7 +146,7 @@ def repo_of_where(where: str) -> str:
 
 
 def why_marked(events: list[dict]) -> dict[str, str]:
-    """Your line on what each answer you marked wrong should have been, by its ref, from the attention log."""
+    """Your line on what made each answer you marked wrong yours, by its ref, from the attention log."""
     lines: dict[str, str] = {}
     for e in events:
         if e["kind"] == attention.MARKED and e.get("as") == attention.WRONG:
@@ -155,27 +164,39 @@ def prompt(case: Case, rules: list[Rule]) -> str:
     listed = "\n".join(f"{i}. {r.text}" + ("" if not r.repo else f"  (only in {r.repo})")
                        for i, r in enumerate(rules, 1)) or "(none yet)"
     return f"""Autopilot answers the turns of the developer's Claude Code sessions for them when it can, and leaves \
-them the rest. The developer marked one of its answers wrong and said what it should have done. Turn that into one \
-short rule for next time, in the developer's own words and voice ("I", "me", "mine"), like "pushes in this repo \
-are always mine" or "never pick between libraries for me".
+them the rest. It answered one they wanted to decide themselves, so they marked that answer wrong, with a line on \
+what made this one theirs. Turn that into one short rule for next time, in the developer's own words and voice \
+("I", "me", "mine").
+
+Keep the condition. Going ahead with this kind of thing is often fine, and what made this one theirs is what to \
+look for next time. Say what's still fine and when to leave it to them, like "delivering is fine for small fixes; \
+leave it to me when it changes a data format or an interface" or "picking a test helper is fine; leave it to me \
+when it adds a dependency". Only when their line says this kind of thing is always theirs, make it plain, like \
+"pushes in this repo are always mine".
+
+A rule can only leave more to the developer. Never write one that has autopilot answer what it would leave to \
+them, or that says something isn't theirs. If their line says what autopilot should have answered instead, write \
+when to leave it to them.
 
 The answer they marked wrong:
 Session: {case.title or "(untitled)"}, in the repository {case.repo or "(unknown)"}
 What Claude asked, or where it stopped: {autopilot._clip(case.asked, CASE_CHARS) or "(not recorded)"}
 What autopilot answered for them: {autopilot._clip(case.said, CASE_CHARS)}
-What the developer says it should have done: {autopilot._clip(case.why, CASE_CHARS)}
+What made this one the developer's, in their words: {autopilot._clip(case.why, CASE_CHARS) or "(they didn't say)"}
 
 The rules autopilot has now, numbered:
 {listed}
 
-rule: the rule, as short as the examples: one line, a dozen words or so, never more than {RULE_CHARS} characters. \
-Say what to do, or what to leave to the developer, so it fits the next case like this one; no broader than what \
-the developer said, and nothing they didn't.
+rule: the rule, as short as the examples: one line, two dozen words at most, never more than {RULE_CHARS} \
+characters. Say it of the kind of step autopilot answered (delivering, pushing, picking between options), not of \
+this session's task, so it fits the next case like this one in other work too. Word the condition so autopilot \
+can tell from a session whether it holds; no broader than what the developer said, and nothing they didn't.
 scope: "repo" when it's about this repository or the work in it, "everywhere" when it's about how the developer \
 works in any session.
-replaces: the numbers of the rules above that yours says again, takes in, or goes against. Yours takes their \
-place, so word it to keep what they say that's still right. Keep the list short: with {MOST} rules there already, \
-merge yours with the closest. Empty when none of them is about the same thing."""
+replaces: the numbers of the rules above that yours says again or takes in. Yours takes their place, so word it to \
+keep everything they leave to the developer, each condition with it: merged, they leave the developer no less. \
+Keep the list short: with {MOST} rules there already, merge yours with the closest. Empty when none of them is \
+about the same thing."""
 
 
 def command(claude: str) -> list[str]:
