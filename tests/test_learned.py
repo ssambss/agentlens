@@ -392,6 +392,29 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
     asyncio.run(go())
 
 
+def test_the_box_for_your_line_shows_under_a_list_longer_than_the_screen(projects, tmp_path, isolated_home):
+    app, _, _ = app_with_session(projects, tmp_path)
+    at = datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)
+    app.pilot_log = [autopilot.Entry(at.replace(minute=i), f"s{i}", f"session {i}", "repo", "Should I push it?",
+                                     "Yes, push it.") for i in range(30)]
+
+    async def go():
+        async with app.run_test(size=(120, 30)) as pilot:
+            app.config.autopilot_learns = True
+            await pilot.press("D")
+            await until(pilot, lambda: isinstance(app.screen, tui_mod.AutopilotScreen))
+            await pilot.press("x")
+            await pilot.pause(0.1)
+            box = app.screen.query_one("#pilot-why")
+            assert box.has_focus and box.region.height >= 3
+            assert box.region.bottom <= app.screen.query_one("KeyFooter").region.y  # above the keys, not past them
+            await pilot.press(*"mine")
+            await pilot.pause(0.1)
+            assert box.value == "mine"
+
+    asyncio.run(go())
+
+
 def test_with_learning_off_x_marks_at_once_and_the_rules_say_its_off(projects, tmp_path, isolated_home, monkeypatch):
     app, folder, _ = app_with_session(projects, tmp_path, {
         "go": [text("Should I go on?"), done()], by_autopilot("Yes."): [text("Done."), done()]})

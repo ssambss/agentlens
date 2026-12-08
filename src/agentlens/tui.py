@@ -1962,8 +1962,9 @@ class AgentlensApp(App):
                        background: $surface; }
         #keys-list { height: 1fr; margin: 1 0; background: transparent; scrollbar-size-vertical: 1; }
         #keys-list > .option-list--option-disabled { color: $foreground; }  /* keys you can't change read alike */
+        #pilot-answers { height: 1fr; }  /* the room left: a long list doesn't push the box for your line off */
         /* A tint, not the block cursor: the answer keeps its colour where you are, and reads. */
-        #pilot-answers > .option-list--option-highlighted, #pilot-answers:focus > .option-list--option-highlighted {
+        #pilot-answers >.option-list--option-highlighted, #pilot-answers:focus > .option-list--option-highlighted {
             color: $foreground; background: $primary 20%; text-style: none; }
         #decisions-list { height: 1fr; }
         #decisions-list > .option-list--option-highlighted,
