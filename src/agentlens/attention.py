@@ -1,13 +1,13 @@
 """How much the sessions agentlens runs call on you, measured: the measures screen (M).
 
 Always on, and only on this PC: ~/.agentlens/attention.jsonl, one line an event, added to as you
-work. Past TRIM_BYTES it's cut back to the last KEEP_DAYS days, so last week stays. It's the
-baseline that ways of being called less are judged against, so no setting turns it off.
+work. Past TRIM_BYTES it's cut back to the last KEEP_DAYS days, so the two weeks compared stay.
+It's the baseline that ways of being called less are judged against, so no setting turns it off.
 
 Only the sessions agentlens runs count (goal leads and goal sessions too): a session open in a
 terminal or an editor isn't in it.
 
-What it measures, for today and this week next to last week:
+What it measures, for the last 7 days next to the 7 before:
 - interruptions: each time it called you (a bell and a toast, or one ring for a batch), per hour
   agentlens was open. Open time comes from a line every BEAT_SECONDS while it's open.
 - response time: from a session starting to need you to your first answer to it.
@@ -57,10 +57,11 @@ PLAN, DECISION, DELIVER = "plan", "decision", "deliver"  # what you approved
 BELL, BATCH = "bell", "batch"  # how it called you
 
 BEAT_SECONDS = 300  # how often an open agentlens says so; a longer gap (asleep, closed) isn't open time
-KEEP_DAYS = 21  # past TRIM_BYTES, the log keeps this many days: last week, from the end of this one
+WEEK = timedelta(days=7)  # the measures compare the last 7 days with the 7 before
+KEEP_DAYS = 21  # past TRIM_BYTES, the log keeps this many days: the two weeks the measures compare, and more
 TRIM_BYTES = 4_000_000  # a heavy day is about 100 KB
 LINE_START = '{"at": "'  # how record writes each line
-CHECK_DAYS = 14  # how far back the screen looks for reverts: this week and last
+CHECK_DAYS = 14  # how far back the screen looks for reverts: the two weeks it compares
 GIT_SECONDS = 10
 
 RUN = uuid.uuid4().hex[:8]  # this launch of agentlens, which its lines carry
@@ -391,12 +392,8 @@ def measure(events: list[dict], start: datetime, end: datetime, now: datetime | 
 
 
 def periods(now: datetime) -> list[tuple[str, datetime, datetime]]:
-    """Today, this week and last week, in your own time zone. A week starts on Monday."""
-    local = now.astimezone()
-    today = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    monday = today - timedelta(days=today.weekday())
-    return [("Today", today, today + timedelta(days=1)), ("This week", monday, monday + timedelta(days=7)),
-            ("Last week", monday - timedelta(days=7), monday)]
+    """The last 7 days, and the 7 before: a whole week each, whatever day it is, so they compare."""
+    return [("Last 7 days", now - WEEK, now), ("7 days before", now - 2 * WEEK, now - WEEK)]
 
 
 # Approvals and their commits ----------------------------------------------------------------------------

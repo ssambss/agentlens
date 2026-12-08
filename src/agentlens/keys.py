@@ -114,8 +114,11 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
         Fixed("click", "open a link: web pages in your browser, files in your editor"),
         Action("usage", "U", "usage: how much of your plan's session and weekly limits is used"),
         Action("autopilot-log", "D", "what autopilot answered for you, in every session; enter opens one"),
-        Action("measures", "M", "measures: how often your sessions call on you, how fast you answer, the answers "
-               "of autopilot's you corrected and the approvals reverted"),
+        Action("measures", "M", "measures: whether agentlens takes work off you, the last 7 days next to the 7 "
+               "before: how often it calls you, how fast you answer, autopilot's answers you corrected, approvals "
+               "reverted"),
+        Action("measures-table", "t", "in the measures (M): every measure and every approval, or back to the summary",
+               frozenset({"measures"})),
         Action("mark", "x", "in what autopilot answered (D): mark the answer you're on wrong, or not; in the "
                "measures (M): mark the approval you're on reverted, or not", frozenset({"autopilot", "measures"})),
         Action("autopilot-rules", "L", "in what autopilot answered (D): the rules it learned from the answers you "

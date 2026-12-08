@@ -11,13 +11,14 @@ from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, Us
 from conftest import plain
 from test_autopilot import by_autopilot, fake_check
 from test_driver import app_with_session, done, make, settle, started, text, until
+from test_keys import footer_keys
 
 from agentlens import attention, tui as tui_mod
 from agentlens.attention import (ANSWERED, APPROVED, COMMIT, CORRECTED, DELIVERED, MARKED, NEEDS, OPEN, PILOT, RING,
                                  SAID)
 from agentlens.autopilot import Decision
 from agentlens.driver import APPROVAL, WAITING, WORKING
-from agentlens.tui_attention import AttentionScreen, delivering, duration, table
+from agentlens.tui_attention import AttentionScreen, delivering, duration, summary, table
 
 T0 = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)  # a Wednesday
 DAY = (T0 - timedelta(hours=1), T0 + timedelta(hours=23))
@@ -104,10 +105,11 @@ def test_an_approval_is_reverted_when_git_says_so_unless_you_marked_otherwise():
     assert (m.approvals, m.reverted) == (3, 2)
 
 
-def test_the_periods_are_today_this_week_from_monday_and_last_week():
-    (today, t0, t1), (week, w0, w1), (last, l0, l1) = attention.periods(T0)
-    assert (today, week, last) == ("Today", "This week", "Last week")
-    assert w0.weekday() == 0 and w0 <= t0 < t1 <= w1 and l1 == w0 and (w1 - w0) == (l1 - l0) == timedelta(days=7)
+def test_the_periods_are_the_last_7_days_and_the_7_before_whatever_day_it_is():
+    for now in (T0, T0 + timedelta(days=5, hours=3)):  # a Wednesday, a Monday
+        (last, l0, l1), (before, b0, b1) = attention.periods(now)
+        assert (last, before) == ("Last 7 days", "7 days before")
+        assert l1 == now and b1 == l0 and (l1 - l0) == (b1 - b0) == timedelta(days=7)
 
 
 def test_an_approvals_commits_are_those_up_to_your_next_message_or_its_next_approval():
@@ -300,9 +302,23 @@ def head(screen):
 
 
 def row(table, label):
-    """A measure's values, by column: Today, This week, Last week."""
+    """A measure's values in the table (T), by column: the last 7 days, the 7 before."""
     line = next(ln for ln in table.splitlines() if ln.startswith(label))
     return line[len(label):].split()
+
+
+def said(summary, topic):
+    """A line of the summary, the topic left off, its wrapping joined."""
+    lines = summary.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith(topic))
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith(" ")), len(lines))
+    return " ".join(" ".join(lines[start:end])[len(topic):].split())
+
+
+async def details(pilot):
+    """T: every measure and approval."""
+    await pilot.press("t")
+    await pilot.pause(0.1)
 
 
 def test_x_in_d_marks_an_answer_wrong_and_m_counts_it(projects, tmp_path, isolated_home):
@@ -326,9 +342,11 @@ def test_x_in_d_marks_an_answer_wrong_and_m_counts_it(projects, tmp_path, isolat
             assert "x marks the answer you're on wrong" in app.screen.query_one("#pilot-head").content.plain
             await pilot.press("escape", "M")
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
+            assert said(head(app.screen), "Autopilot").startswith("it answered 1 turn for you, and you corrected 1")
+            await details(pilot)
             table = head(app.screen)
-            assert row(table, "Autopilot answered")[:2] == ["1", "1"]
-            assert row(table, "  you marked it wrong")[:2] == ["1", "1"]
+            assert row(table, "Autopilot answered")[:2] == ["1", "0"]
+            assert row(table, "  you marked it wrong")[:2] == ["1", "0"]
             assert row(table, "  you stopped its turn")[:2] == ["0", "0"]
             assert "Kept on this PC only" in table
             await pilot.press("escape", "D", "x")  # taken back
@@ -336,7 +354,7 @@ def test_x_in_d_marks_an_answer_wrong_and_m_counts_it(projects, tmp_path, isolat
             assert "marked this wrong" not in app.screen.query_one("#pilot-answers").get_option_at_index(0).prompt.plain
             await pilot.press("escape", "M")
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
-            assert row(head(app.screen), "  you marked it wrong")[:2] == ["0", "0"]
+            assert "you corrected none" in said(head(app.screen), "Autopilot")
 
     asyncio.run(go())
 
@@ -352,34 +370,122 @@ def test_m_lists_the_approvals_and_x_marks_one_reverted(projects, tmp_path, isol
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.press("M")
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
+            # The summary lists only the approvals reverted: none yet.
             listing = app.screen.query_one("#attention-approvals")
+            assert not listing.display and "x" not in footer_keys(app).values()
+            assert said(head(app.screen), "Approvals") == "1 plan, option or push approved, none reverted since"
+            await details(pilot)  # every approval
+            assert listing.display and listing.border_title == "Approvals, newest first"
             shown = listing.get_option_at_index(0).prompt.plain
             assert "You approved a plan" in shown and "Split the parser" in shown and "1 commit" in shown
-            assert not shown.startswith("✗") and row(head(app.screen), "Approvals")[:2] == ["1", "1"]
+            assert not shown.startswith("✗") and row(head(app.screen), "Approvals")[:2] == ["1", "0"]
             assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
             await pilot.press("x")
             await pilot.pause(0.1)
             assert listing.get_option_at_index(0).prompt.plain.startswith("✗")
             assert "you marked it reverted" in listing.get_option_at_index(0).prompt.plain
-            assert row(head(app.screen), "  reverted")[:2] == ["1", "1"]
-            await pilot.press("x")
+            assert row(head(app.screen), "  reverted")[:2] == ["1", "0"]
+            await details(pilot)  # back to the summary, which lists it now
+            assert listing.display and listing.border_title == "Reverted approvals, newest first"
+            assert "Split the parser" in listing.get_option_at_index(0).prompt.plain
+            assert said(head(app.screen), "Approvals") == "1 plan, option or push approved, 1 reverted since"
+            await pilot.press("x")  # it wasn't, after all
             await pilot.pause(0.1)
-            assert row(head(app.screen), "  reverted")[:2] == ["0", "0"]
+            assert not listing.display and said(head(app.screen), "Approvals").endswith("none reverted since")
+
+    asyncio.run(go())
+
+
+def test_enter_on_an_approval_opens_its_session_if_its_still_open(projects, tmp_path, isolated_home):
+    app, folder, _ = app_with_session(projects, tmp_path)
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            driven = await started(app, pilot, folder)
+            now = datetime.now(timezone.utc)
+            for ref, key, title, minutes in (("gone", "d-gone", "Closed since", 9),
+                                             ("here", driven.key, "Still open", 5)):
+                attention.record(APPROVED, key, at=now - timedelta(minutes=minutes), id=ref, how="plan", by="you",
+                                 title=title, cwd=str(tmp_path))
+                attention.record(attention.REVERTED, key, ref=ref, by="abc1234")
+            await pilot.press("M")
+            await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
+            await pilot.press("down", "enter")  # the older one, in a session closed since
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, AttentionScreen)
+            assert any(n.title == "Closed since" and "isn't open here now" in n.message for n in app._notifications)
+            await pilot.press("up", "enter")
+            await until(pilot, lambda: isinstance(app.screen, tui_mod.ZoomScreen))
+            assert app.screen.session_id == driven.key
 
     asyncio.run(go())
 
 
 def test_each_measure_says_what_it_counts_beside_it():
     shown = plain(table([], T0))
-    assert "What it counts" in shown.splitlines()[0]
+    assert shown.splitlines()[0].split() == ["Last", "7", "days", "7", "days", "before", "What", "it", "counts"]
     labels = ["Open", "Interruptions", "  an hour", "Response time, median", "  slowest", "  answered",
               "Autopilot answered", "  you stopped its turn", "  you wrote while it ran", "  you marked it wrong",
               "Approvals", "  reverted"]
     for label in labels:
-        assert len(row(shown, label)) > 3, label  # three periods' values, then words saying what it counts
-    said = lambda label: " ".join(row(shown, label)[3:])  # noqa: E731
-    assert "a batch is one" in said("Interruptions") and "not while your PC slept" in said("Open")
-    assert "went on without you" in said("  answered")
+        assert len(row(shown, label)) > 2, label  # two weeks' values, then words saying what it counts
+    counts = lambda label: " ".join(row(shown, label)[2:])  # noqa: E731
+    assert "a batch is one" in counts("Interruptions") and "not while your PC slept" in counts("Open")
+    assert "went on without you" in counts("  answered")
+
+
+def beats(start_minutes, hours_open):
+    """agentlens open that long from then: its lines, one a beat."""
+    beat = attention.BEAT_SECONDS / 60
+    return [ev(OPEN, start_minutes + i * beat) for i in range(int(hours_open * 60 / beat) + 1)]
+
+
+def test_the_summary_compares_the_last_7_days_with_the_7_before_and_says_which_way():
+    week = 7 * 24 * 60  # in minutes
+    now = T0 + timedelta(minutes=2 * week)
+    asked = lambda minutes: (T0 + timedelta(minutes=minutes)).isoformat()  # noqa: E731
+    events = beats(60, 2) + beats(week + 60, 2)  # two hours open each week
+    events += [ev(RING, 70 + i) for i in range(8)] + [ev(RING, week + 70 + i) for i in range(2)]  # 4, then 1 an hour
+    events += [ev(ANSWERED, 100 + i, asked=asked(90), waited=600) for i in range(3)]
+    events += [ev(ANSWERED, week + 100 + i, asked=asked(week + 90), waited=w) for i, w in enumerate((60, 120, 180))]
+    events += [ev(PILOT, 110, ref="a"), ev(PILOT, 111, ref="b")]
+    events += [ev(PILOT, week + 110 + i, ref=f"p{i}") for i in range(4)]
+    events += [ev(CORRECTED, week + 112, ref="p0", how="stopped", answered=asked(week + 110))]
+    events += [ev(APPROVED, 120, id="o1")] + [ev(APPROVED, week + 120 + i, id=f"n{i}") for i in range(3)]
+    events += [ev(attention.REVERTED, week + 200, ref="n1", by="abc1234")]
+    shown = plain(summary(events, now))
+    assert "too little to compare" not in shown
+    assert said(shown, "Calls") == ("agentlens called you 1.0 times an hour it was open (2 in 2.0 h), less often than "
+                                    "the 7 days before (4.0)")
+    assert said(shown, "Your answers") == ("you answered sessions that needed you in 2m 00s, the median of 3, faster "
+                                           "than the 7 days before (10m 00s)")
+    assert said(shown, "Autopilot") == ("it answered 4 turns for you, and you corrected 1; the 7 days before, 0 of 2 "
+                                        "D lists its answers")
+    assert said(shown, "Approvals") == ("3 plans, options or pushes approved, 1 reverted since; the 7 days before, "
+                                        "0 of 1")
+    # Within a fifth of the week before reads as about the same; checking for reverts says so.
+    events += [ev(RING, week + 80 + i) for i in range(5)] + [ev(ANSWERED, week + 105, asked=asked(week + 90),
+                                                                waited=w) for w in (590, 600, 610, 620)]
+    shown = plain(summary(events, now, checking=True))
+    assert "about as often as the 7 days before (4.0)" in said(shown, "Calls")
+    assert "about as fast as the 7 days before" in said(shown, "Your answers")
+    assert said(shown, "Approvals").endswith("looking for reverts in your repos…")
+
+
+def test_with_too_little_to_go_on_the_summary_says_so_rather_than_show_a_number():
+    now = T0 + timedelta(hours=1)
+    asked = (T0 + timedelta(minutes=10)).isoformat()
+    events = beats(0, 0.1) + [ev(NEEDS, 10), ev(ANSWERED, 12, asked=asked, waited=120)]
+    shown = plain(summary(events, now))
+    assert shown.splitlines()[0].strip() == ("agentlens was open 0 min the 7 days before: too little to compare "
+                                             "with yet.")
+    assert said(shown, "Calls") == ("agentlens was open 5 min in the last 7 days: too little to say how often it "
+                                    "calls you")
+    assert said(shown, "Your answers") == ("a session needed you 1 time and you answered 1: too few to say how fast "
+                                           "you answer")
+    assert said(shown, "Autopilot") == "it didn't answer for you in the last 7 days"
+    assert said(shown, "Approvals") == "none in the last 7 days"
+    assert said(plain(summary([], now)), "Your answers") == "no session needed you in the last 7 days"
 
 
 def test_m_says_what_its_list_is_and_whose_each_approval_was(projects, tmp_path, isolated_home):
@@ -398,9 +504,11 @@ def test_m_says_what_its_list_is_and_whose_each_approval_was(projects, tmp_path,
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.press("M")
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen) and not app.screen.checking)
+            assert "t shows every measure and every approval" in head(app.screen)
+            await details(pilot)
             about = " ".join(head(app.screen).split())
-            assert "Approvals this week and last" in about and "from you, autopilot or the coordinator" in about
-            assert "Autopilot's other answers are in D" in about
+            assert "Approvals of the last 14 days" in about and "from you, autopilot or the coordinator" in about
+            assert "Autopilot's other answers are in D" in about and "t goes back to the summary" in about
             assert "x marks the one you're on reverted, or not" in about
             listing = app.screen.query_one("#attention-approvals")
             assert "Approvals" in str(listing.border_title)
@@ -438,7 +546,9 @@ def test_a_ring_for_a_session_agentlens_runs_is_an_interruption(projects, tmp_pa
             assert kinds(attention.load(), OPEN)  # agentlens is open: counted from its launch
             await pilot.press("M")
             await until(pilot, lambda: isinstance(app.screen, AttentionScreen))
-            assert row(head(app.screen), "Interruptions")[:2] == ["1", "1"]
+            assert "too little to say how often it calls you" in said(head(app.screen), "Calls")  # open for seconds
+            await details(pilot)
+            assert row(head(app.screen), "Interruptions")[:2] == ["1", "0"]
 
     asyncio.run(go())
 

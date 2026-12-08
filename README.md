@@ -111,7 +111,7 @@ never shows a time.
 | `H` | history |
 | `U`, `,` | usage and what's using it; settings |
 | `D` | what [autopilot](#autopilot) answered for you, in every session |
-| `M` | [measures](#measures): how often your sessions call on you, how fast you answer, and how often what was decided turned out wrong |
+| `M` | [measures](#measures): whether agentlens takes work off you, the last 7 days next to the 7 before |
 | `b` | what your sessions wait on you to decide, as [decision cards](#decision-cards) to answer from the list, experimental |
 | `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
@@ -727,25 +727,50 @@ batching costs you in waiting shows there too.
 
 ### Measures
 
-`M` shows how much the sessions agentlens runs call on you, for today and this week, next to
-last week, so you can tell whether a change to how you work (autopilot, a goal, a new way of
-being called) left you less to do or only moved it. Each measure says beside it what it
-counts:
+`M` answers one question: is agentlens taking work off you? It compares the last 7 days of
+the sessions agentlens runs with the 7 days before, so you can tell whether a change to how
+you work (autopilot, a goal, a new way of being called) left you less to do or only moved it.
+Both are whole weeks whatever day it is, so they compare. It leads with a line a measure:
 
 ```
-                          Today       This week   Last week   What it counts
-Open                      3.2 h       14.5 h      21.0 h      time agentlens was open; not while your PC slept
-Interruptions             11          52          71          times agentlens called you (bell, toast); a batch is one
-  an hour                 3.4         3.6         3.4         those calls per hour open
-Response time, median     1m 40s      2m 05s      3m 10s      from a session needing you to your first answer
-  slowest                 22m 10s     1h 04m      1h 30m      the longest of those waits
-  answered                10 of 11    49 of 52    68 of 71    you answered; the rest still wait or went on without you
-Autopilot answered        9           40          35          turns it answered for you (see D); corrections below
-  you stopped its turn    0           2           1           you stopped the turn its answer started
-  you wrote while it ran  1           3           2           you wrote to the session while that turn ran
-  you marked it wrong     0           1           1           you marked its answer wrong in D, with x
-Approvals                 3           12          15          plans approved, options picked, go-aheads: listed below
-  reverted                0           1           0           of those, ones a later commit reverted, or you marked
+Is agentlens taking work off you?
+The last 7 days of the sessions agentlens runs, next to the 7 before. t shows every measure and every approval.
+
+Calls         agentlens called you 3.6 times an hour it was open (52 in 14.5 h), about as often as the 7 days
+              before (3.4)
+
+Your answers  you answered sessions that needed you in 2m 05s, the median of 49, faster than the 7 days before
+              (3m 10s)
+
+Autopilot     it answered 40 turns for you, and you corrected 3; the 7 days before, 2 of 35   D lists its answers
+
+Approvals     12 plans, options or pushes approved, 1 reverted since; the 7 days before, 0 of 15
+```
+
+A line with too little to go on says so rather than show a number: agentlens open less than
+an hour in the week, fewer than three answers. With less than an hour in the 7 days before
+(the first week, say), it says that once and the lines don't compare. Within a fifth of the
+week before reads as about the same.
+
+Below the lines are the approvals reverted since, if any: Enter opens one's session while
+it's still open here, and `x` marks one not reverted, if it wasn't.
+
+`t` shows every measure instead, each with what it counts beside it:
+
+```
+                          Last 7 days    7 days before  What it counts
+Open                      14.5 h         21.0 h         time agentlens was open; not while your PC slept
+Interruptions             52             71             times agentlens called you (bell, toast); a batch is one
+  an hour                 3.6            3.4            those calls per hour open
+Response time, median     2m 05s         3m 10s         from a session needing you to your first answer
+  slowest                 1h 04m         1h 30m         the longest of those waits
+  answered                49 of 52       68 of 71       you answered; the rest still wait or went on without you
+Autopilot answered        40             35             turns it answered for you (see D); corrections below
+  you stopped its turn    2              1              you stopped the turn its answer started
+  you wrote while it ran  3              2              you wrote to the session while that turn ran
+  you marked it wrong     1              1              you marked its answer wrong in D, with x
+Approvals                 12             15             plans approved, options picked, go-aheads: listed below
+  reverted                1              0              of those, ones a later commit reverted, or you marked
 ```
 
 - **Interruptions** are the times agentlens called you: a bell and a toast when a session
@@ -760,7 +785,7 @@ Approvals                 3           12          15          plans approved, op
   batch's call.
 - **Autopilot** counts the turns it answered, and the three ways you can correct an answer,
   each on its own: you stopped the turn its answer started, you wrote to the session while
-  that turn ran, or you marked the answer wrong in `D` (`x`). Each counts on the day it
+  that turn ran, or you marked the answer wrong in `D` (`x`). Each counts in the week it
   answered.
 - **Approvals** are the times a session went on with a yes: a plan you approve, an option you
   pick on a decision card, and a go-ahead to deliver: a message after which Claude pushed or
@@ -771,8 +796,8 @@ Approvals                 3           12          15          plans approved, op
   <sha>`, or `Revert "<its subject>"`, since a rebase changes a commit's sha but not its
   subject.
 
-Below the measures, in the box titled "Approvals, newest first", are the approvals of this
-week and last. It isn't what autopilot answered (that's `D`), though a go-ahead autopilot gave
+Under the table, in the box titled "Approvals, newest first", are the approvals of the last 14
+days. It isn't what autopilot answered (that's `D`), though a go-ahead autopilot gave
 is here as its own. Each says who gave it (you, autopilot or the coordinator) and in which
 session; under it, the option picked, or of the command that delivered only its pushes and
 merges; then the commits that followed, and `✗` on one a later commit reverted:
@@ -787,8 +812,9 @@ merges; then the commits that followed, and `✗` on one a later commit reverted
          1 commit followed · reverted by 1a2b3c4
 ```
 
-`x` marks the one you're on reverted, or not, for a change undone some other way: what you
-mark stands over what git says, and counts in "reverted" above.
+Enter opens the session of the one you're on, while it's still open here. `x` marks it
+reverted, or not, for a change undone some other way: what you mark stands over what git says,
+and counts in "reverted" above. `t` goes back to the summary.
 
 What it can't see:
 

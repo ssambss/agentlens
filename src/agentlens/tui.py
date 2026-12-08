@@ -4888,9 +4888,13 @@ class AgentlensApp(App):
         key = next((d.key for d in self.driven.values() if d.session_id == entry.session_id), None)
         if key is None and entry.session_id in self.sessions:
             key = entry.session_id  # back in a terminal, or Claude Code's background service
-        if key is None:
+        self.open_listed(key, entry.title)
+
+    def open_listed(self, key: str | None, title: str) -> None:
+        """A session a list names (D, M), by its pane's key, zoomed in, if it's still open here."""
+        if key is None or key not in self.sessions:
             self.notify(f"It isn't open here now. History ({keys_mod.name('history')}) has it.",
-                        title=entry.title or "That session", timeout=6)
+                        title=title or "That session", timeout=6)
             return
         self.pop_screen()
         if isinstance(self.screen, ZoomScreen):
