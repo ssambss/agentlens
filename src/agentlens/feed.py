@@ -182,6 +182,7 @@ def conversation(
     clip: bool | None = None,  # clip long messages; by default only when not full
     show_times: bool = True,
     max_blocks: int = PANE_BLOCKS,
+    speaker: str = "Claude",  # who replies in it: providers.Provider.speaker
 ) -> RenderableType:
     clip = not full if clip is None else clip
     blocks = to_blocks(events)[-max_blocks:]
@@ -191,8 +192,8 @@ def conversation(
     for block in blocks:
         stamp = f"  {block.at.astimezone():%H:%M}" if show_times else ""
         events_key = tuple((e.kind, e.text) for e in block.events)
-        key = (block.kind, block.text, block.tag, events_key, stamp, full, clip, palette)
-        out.append(_cached(key, lambda: _render_block(block, palette, stamp, full, clip)))
+        key = (block.kind, block.text, block.tag, events_key, stamp, full, clip, palette, speaker)
+        out.append(_cached(key, lambda: _render_block(block, palette, stamp, full, clip, speaker)))
         out.append(_GAP)
     return Group(*out[:-1])
 
@@ -210,7 +211,8 @@ SENDERS = {AUTOPILOT: ("Autopilot", "for you, from Sonnet"), COORDINATOR: ("Coor
 ANSWERED = {DECLINED: "You didn't answer", APPROVED: "You approved the plan", SENT_BACK: "You said to keep planning"}
 
 
-def _render_block(block: Block, palette: Palette, stamp: str, full: bool, clip: bool) -> RenderableType:
+def _render_block(block: Block, palette: Palette, stamp: str, full: bool, clip: bool,
+                  speaker: str = "Claude") -> RenderableType:
     if block.kind == "you":
         body = _clip_lines(block.text, PANE_PROMPT_LINES) if clip else block.text
         who = SENDERS.get(block.tag, ("You", ""))
@@ -218,16 +220,16 @@ def _render_block(block: Block, palette: Palette, stamp: str, full: bool, clip: 
         if who[1]:
             label.append(f"  · {who[1]}", style="italic dim")
         elif block.tag == "queued":
-            label.append("  · sent while Claude was working", style="italic dim")
+            label.append(f"  · sent while {speaker} was working", style="italic dim")
         card = Group(label, with_links(Text(body)))
         return Framed(card, (0, 1), f"on {palette.card}")
     if block.kind == "claude":
         body = _clip_lines(block.text, PANE_MESSAGE_LINES) if clip else block.text
-        who = ("Claude Code", "bold dim") if block.tag == "command" else ("Claude", f"bold {palette.claude}")
+        who = ("Claude Code", "bold dim") if block.tag == "command" else (speaker, f"bold {palette.claude}")
         return Group(Text.assemble(who, (stamp, "dim")), markdown(body, palette.code_theme))
     if block.kind in ("question", "plan"):
         body = _clip_lines(block.text, PANE_MESSAGE_LINES) if clip else block.text
-        who = "Claude asked" if block.kind == "question" else "Claude's plan"
+        who = f"{speaker} asked" if block.kind == "question" else f"{speaker}'s plan"
         return Group(Text.assemble((who, f"bold {palette.claude}"), (stamp, "dim")),
                      markdown(body, palette.code_theme))
     if block.kind == "answer":

@@ -21,7 +21,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
-from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, settings_file
+from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
 from agentlens import coordinator as coordinator_mod
@@ -186,6 +186,18 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 widget.add_class("findings-switch")
                 widget.display = cfg.findings_and_advice
                 yield widget
+            yield row("Sessions from", Select([(label, picked) for picked, label in providers.CHOICES.items()],
+                                              value=tuple(cfg.providers), allow_blank=False, compact=True,
+                                              id="set-providers"))
+            codex = row("Codex", TextInput(cfg.codex_path or "", placeholder="empty: codex on your PATH, or the "
+                                           "desktop app's", compact=True, id="set-codex-path"), id="set-codex-own")
+            codex.display = cfg.shows(providers.CODEX)
+            yield codex
+            yield Static("Whose sessions are on the wall and in History. agentlens only reads Codex's: the ones "
+                         "active in the past day are on the wall, and to type to one or answer it you go to Codex. "
+                         "They come from Codex's own program, which agentlens runs in the background while this is "
+                         "on, and only then. It can't tell you that one waits on an approval, as Codex doesn't say.",
+                         classes="settings-note")
             pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
             yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
                                           allow_blank=False, compact=True, id="set-autopilot"))
@@ -398,6 +410,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if event.value != self._app.config.autopilot:
             self._set("autopilot", event.value)
 
+    @on(Select.Changed, "#set-providers")
+    def _providers(self, event: Select.Changed) -> None:
+        if event.value != tuple(self._app.config.providers):
+            self._set("providers", list(event.value))  # type: ignore[arg-type]
+            self.query_one("#set-codex-own").display = self._app.config.shows(providers.CODEX)
+
+    @on(Input.Submitted, "#set-codex-path")
+    @on(Input.Blurred, "#set-codex-path")
+    def _codex_path(self) -> None:
+        """Once you've typed it all, not at each letter: it starts the program there."""
+        path = self.query_one("#set-codex-path", Input).value.strip().strip('"') or None
+        if path != self._app.config.codex_path:
+            self._set("codex_path", path)
+
     @on(Select.Changed, "#set-batch")
     def _batch(self, event: Select.Changed) -> None:
         at_times = event.value == AT_TIMES
@@ -600,4 +626,5 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         await self._show_file_changes()  # with what came in
 
     def action_close(self) -> None:
+        self._codex_path()  # if you were still in it
         self.dismiss(None)

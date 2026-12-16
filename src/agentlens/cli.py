@@ -10,10 +10,11 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 from rich.console import Console
 
-from agentlens import advise, curate, live, preferences, settings_file, timings
+from agentlens import advise, curate, live, preferences, providers, settings_file, timings
 from agentlens import version as version_mod
 from agentlens import config as config_mod, profile as profile_mod, trend as trend_mod
 from agentlens.adapters.claude_transcripts import DEFAULT_ROOT, SessionCache, load_sessions
@@ -43,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if not hasattr(args, "func"):
         # Plain `agentlens` opens the app; the subcommands are for scripting.
-        listing = live.EarlyListing()  # before loading the app, so the two happen together
+        listing = _early_listing()
         from agentlens import tui
 
         tui.run(provider=listing)
@@ -159,6 +160,16 @@ def _load(args) -> Context:
     return Context(prefs, sessions, entities, baselines(entities), load_rules(dirs), load_context(dirs))
 
 
+def _early_listing() -> Callable[[], list[dict]]:
+    """What lists Claude Code's sessions for the app, started before loading it, so the two happen together. Not
+    started if the ones you've picked to see are another program's."""
+    try:
+        wanted = config_mod.load().shows(providers.CLAUDE)
+    except Exception:  # noqa: BLE001 - a settings file it can't read: the app says what's wrong with it
+        wanted = True
+    return live.EarlyListing() if wanted else live.open_sessions
+
+
 def _require_sessions(ctx: Context, console: Console) -> bool:
     if ctx.sessions:
         return True
@@ -171,7 +182,7 @@ def cmd_watch(args, console: Console) -> int:
         if args.once:
             live.print_snapshot(console, project=args.project, root=args.root)
         else:
-            listing = live.EarlyListing()
+            listing = _early_listing()
             from agentlens import tui
 
             tui.run(interval=args.interval, project=args.project, root=args.root, provider=listing)

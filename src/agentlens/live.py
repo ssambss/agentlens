@@ -22,7 +22,7 @@ from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
-from agentlens import timings
+from agentlens import providers, timings
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     DELEGATING_TOOLS,
@@ -33,7 +33,23 @@ from agentlens.adapters.claude_transcripts import (
 from agentlens.advise import SESSION_NAME as ADVISE_SESSION_NAME
 from agentlens.autopilot import SESSION_NAME as AUTOPILOT_SESSION_NAME
 from agentlens.curate import SESSION_NAME as CURATE_SESSION_NAME
-from agentlens.model import ACTIVE_KINDS, PROGRAM, AgentRun, Event, FileChange, Session, Span
+from agentlens.model import (
+    ACTIVE_KINDS,
+    PROGRAM,
+    TURN_APPROVAL,
+    TURN_ENDED,
+    TURN_FAILED,
+    TURN_NONE,
+    TURN_QUESTION,
+    TURN_STOPPED,
+    TURN_WORKING,
+    AgentRun,
+    Event,
+    FileChange,
+    Reading,
+    Session,
+    Span,
+)
 from agentlens.terminal import claude_env
 from agentlens.usage import SESSION_NAME as USAGE_SESSION_NAME
 
@@ -42,21 +58,27 @@ TAIL_BYTES = 4 * 1024 * 1024
 # lines, and a fifth of the time to read. The full tail follows straight after.
 QUICK_TAIL_BYTES = 1024 * 1024
 SUBAGENT_RECENT = timedelta(minutes=10)  # a subagent with no activity for this long isn't running
+# A turn agentlens can only read of, with nothing saved for this long and no end, isn't taken as under way.
+UNFINISHED_AFTER = timedelta(hours=1)
 
 # Live states, most urgent first.
 QUESTION = "question"
 APPROVAL = "approve plan"
+PERMISSION = "approve tool"
 WAITING = "waiting on you"
 BACKGROUND = "waiting on agents"
 WORKING = "working"
+IDLE = "idle"  # nothing under way, and it isn't known to be waiting on you (from_reading)
 OTHER = "other"
-URGENCY = {QUESTION: 0, APPROVAL: 0, WAITING: 1, BACKGROUND: 2, WORKING: 3, OTHER: 4}
+URGENCY = {QUESTION: 0, APPROVAL: 0, PERMISSION: 0, WAITING: 1, BACKGROUND: 2, WORKING: 3, IDLE: 4, OTHER: 4}
 STATE_STYLE = {
     QUESTION: "bold black on yellow",
     APPROVAL: "bold black on yellow",
+    PERMISSION: "bold black on yellow",
     WAITING: "bold yellow",
     BACKGROUND: "cyan",
     WORKING: "green",
+    IDLE: "dim",
     OTHER: "dim",
 }
 # Context windows. Every model since the 4.6 generation has 1M tokens; older ones 200K, unless Claude
@@ -115,6 +137,7 @@ class LiveSession:
     # machine found it. Empty for this machine's.
     machine: str = ""
     repo: str = ""
+    provider: str = providers.CLAUDE  # the program it runs in (agentlens.providers)
 
     @property
     def label(self) -> str:
@@ -282,6 +305,40 @@ def derive(
             live.state, live.detail = WAITING, "turn finished"
     if live.kind == "interactive" and session.human_prompts and max(session.human_prompts) in set(session.sdk_prompts):
         live.via_sdk = frozenset(session.sdk_prompts)  # a program runs it: agentlens, or another (run_by_program)
+    return live
+
+
+def from_reading(reading: Reading, *, now: datetime, watching: datetime) -> LiveSession:
+    """A session agentlens can only read, as the wall shows it. `watching`: since when agentlens has been
+    open. Whether such a session is still open isn't known, so one whose turn ended before that is idle:
+    it may be days done with. One that ends its turn while you watch waits on you, as any other does."""
+    session, who = reading.session, providers.get(reading.session.provider).name
+    live = LiveSession(
+        name=session.name or providers.native_id(session.provider, session.id)[:8], session_id=session.id,
+        project=session.project, title=session.title if session.title != "(untitled)" else "", kind="",
+        state=IDLE, since=reading.turn_at, detail="", feed=reading.feed, started=session.start,
+        main_spans=session.main.spans, cwd=session.cwd, worktree=session.worktree, changes=file_changes(session),
+        provider=session.provider)
+    set_context(live, session)
+    fresh = reading.turn_at is not None and reading.turn_at >= watching
+    if reading.turn == TURN_QUESTION:
+        live.state, live.detail = QUESTION, "asked you a question"
+    elif reading.turn == TURN_APPROVAL:
+        live.state, live.detail = PERMISSION, "wants your approval"
+    elif reading.turn == TURN_WORKING:
+        if now - session.main.end > UNFINISHED_AFTER:
+            live.detail = f"its last turn has no end, and {who} has saved nothing more of it"
+        else:
+            live.state, live.detail = WORKING, f"working, as far as {who} has saved"
+    elif reading.turn == TURN_ENDED:
+        live.state, live.detail = WAITING if fresh else IDLE, "turn finished"
+    elif reading.turn == TURN_FAILED:
+        live.state = WAITING if fresh else IDLE
+        live.detail = f"its turn failed{': ' + reading.error if reading.error else ''}"
+    elif reading.turn == TURN_STOPPED:
+        live.detail = "you stopped its turn"
+    elif reading.turn == TURN_NONE:
+        live.detail = "nothing under way"
     return live
 
 

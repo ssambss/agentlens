@@ -2,7 +2,7 @@
 
 Every Claude Code session you have open on this computer, on one screen in your terminal:
 which ones need you, what each is doing and has changed, and how much of your plan's limits
-you've used.
+you've used. [Codex's sessions](#codexs-sessions-read-only) can be beside them, read only (experimental).
 
 - **A live wall** of every open session on this computer, wherever it runs: a terminal, an
   editor or the background. Grouped into spaces by repository. When one starts needing you
@@ -187,7 +187,8 @@ Everything else is on the settings screen (`,`), saved as you pick:
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
   [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts), and
-  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
+  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions, and
+  [Codex's sessions](#codexs-sessions-read-only) beside Claude Code's,
   off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
@@ -918,6 +919,65 @@ ends the goal as it did. The summaries are kept with the goals in `~/.agentlens/
 Only goals' sessions change, which agentlens runs. Sessions in a terminal or an editor stay
 as they are.
 
+### Codex's sessions, read only
+
+Experimental, and off until you pick it. *Sessions from*, in the settings (`,`) under Experimental,
+has Claude Code, as always, *Claude Code and Codex (read only)*, or *Codex only (read only)*. With
+Codex picked, its sessions are on the wall beside the others and in History. You follow them
+here, and go to Codex to type to one or answer it.
+
+| What agentlens can do | Claude Code | Codex |
+|---|---|---|
+| Sessions on the wall | Yes | Yes |
+| Past sessions in History | Yes | Yes |
+| The files a session changed | Yes | Yes |
+| What a session waits on you for, as it happens | Yes | No |
+| How full its context window is | Yes | No |
+| The map of its subagents | Yes | No |
+| Your plan's usage | Yes | No |
+| Start or continue a session here | Yes | No |
+| Type into it, stop its turn | Yes | No |
+| Answer its questions, permission prompts and plans | Yes | No |
+| Hand it to the background and back | Yes | No |
+| Sessions from your other machines | Yes | No |
+
+What agentlens can't do with a session it tells you, and where to do it instead: in the zoomed view,
+where the box to type in would be, and when you press a key that would continue the session here or
+answer it for you.
+
+- **Which sessions.** The ones you started in Codex's desktop app, its command line or its editor
+  extension, not those a script ran (`codex exec`) or a session started for itself. Codex doesn't
+  say which are open, so the wall has those active in the past day, and History the older ones.
+  Closing one (`w`) takes it off the wall, and it stays in Codex.
+- **How one stands.** A session whose turn ends while agentlens is open waits on you, and rings as
+  any other does. One whose turn ended before that is *idle*: it may be days done with.
+  One with a turn under way says *working*, as far as Codex has saved. If Codex saves nothing
+  more of that turn for an hour, it's idle. **An approval or a question Codex waits on you for
+  doesn't show**: Codex keeps that to the window it's asked in, so the session looks like it's
+  working.
+- **What isn't known** is left out rather than guessed: how full the context window is, your
+  Codex plan's usage, and its subagents.
+- **Whose it is.** With both picked, every pane's border says *Claude Code* or *Codex*, and the
+  zoomed view has the session's id as that program knows it. The program and the model are kept
+  apart: a model's name doesn't say which program has the session. Two sessions with the same id
+  in the two programs stay two.
+- **Codex only** asks nothing of Claude Code: it needn't be installed. The sessions agentlens
+  starts are Claude Code's, so `n` and `G` wait until you pick it again, as do the sessions
+  agentlens ran last time.
+
+agentlens gets them from Codex's own program, through the interface it has for other programs
+(`codex app-server`), which Codex calls experimental. agentlens runs one of those in the background
+while Codex is picked, and only then, and asks it for the list of sessions and what's in them. It
+never starts a turn, changes a session, or touches `~/.codex` itself. It finds `codex` on your PATH,
+or the desktop app's in Windows; another can be set under *Codex*. If Codex can't be read,
+agentlens tells you once, says so in the top line, and tries again every minute; Claude Code's
+sessions aren't held up. An update to Codex can change what it gives: what agentlens doesn't
+know, it leaves out. It was made with Codex 0.178.
+
+The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. Codex's
+sessions stay off [your other machines](#your-other-machines)' walls, and `agentlens sessions`, the report
+and the other commands for scripting are about Claude Code's only.
+
 ## What leaves your machine
 
 agentlens reads your sessions on your machine. The sessions you start in it are your own
@@ -950,6 +1010,10 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   Claude Code's own system prompt, and the goal's summary is kept on your machine. Nothing
   else is sent. Off unless you turn it on.
 
+[Codex's sessions](#codexs-sessions-read-only), if you pick them, are read on your machine, and
+agentlens sends nothing of them anywhere. The `codex` it runs for that is OpenAI's own program, and may
+contact OpenAI by itself. Off unless you turn it on.
+
 And to [your other machines](#your-other-machines), if you list any, through `ssh`, and
 from them if they list this one: what each one's wall shows (its sessions, their
 conversations as far back as its panes have them, the files they changed, their
@@ -968,7 +1032,10 @@ for you to type.
 ## How it's built
 
 ```
+providers.py  the programs whose sessions show, and what agentlens can do with each one's
 adapters/   read one tool's data into a common model    (swap or add sources here)
+            claude_transcripts.py  Claude Code's transcripts
+            codex.py    Codex's sessions, through its own app-server, read only (experimental)
 model.py    sessions, agent runs, time spans
 metrics.py  flat metrics per session, subagent and day; flags scripted runs
 preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME), each written whole
