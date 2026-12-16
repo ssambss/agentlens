@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 from simulated_worker import QUESTION
 from test_tasks import brief, lens, on, project  # noqa: F401 - fixtures
 
-from agentlens import cli, tasks, tasks_mcp
+from agentlens import cli, tasks, tasks_mcp, workers
 from agentlens import config as config_mod
 from agentlens import handoffs as handoffs_mod
 
@@ -52,7 +52,6 @@ def test_a_program_does_it_all_with_its_tools_each_call_one_question_to_agentlen
         assert not failed and said.startswith("agentlens has taken split-parser.")
         assert "Handed over by codex, as coordinator" in said
         assert (await call(session, "submit_task", **given))[1].startswith("split-parser was handed over before.")
-        await asyncio.to_thread(lens.step)
         await asyncio.to_thread(lens.step)
         await asyncio.sleep(0.5)
         assert len(lens.asked) == 2  # it's blocked now, and nothing looked: that's for the next question to say
@@ -110,8 +109,8 @@ def test_its_tools_take_what_a_brief_has_and_say_which_only_read():
     by_name = {t["name"]: t for t in tasks_mcp.TOOLS}
     assert list(by_name) == list(tasks_mcp.OPS) and set(tasks_mcp.OPS.values()) == set(tasks.OPS)
     schema = by_name["submit_task"]["inputSchema"]
-    assert set(schema["properties"]) == set(handoffs_mod.Brief.__dataclass_fields__) - {"version"}
-    assert set(schema["properties"]) - set(schema["required"]) == {"runtime"}
+    assert set(schema["properties"]) == set(handoffs_mod.Brief.__dataclass_fields__) - {"version"} | {"check"}
+    assert set(schema["properties"]) - set(schema["required"]) == {"runtime", "check"}
     assert {n for n, t in by_name.items() if t["annotations"]["readOnlyHint"]} == {"task_status", "task_result"}
     assert {n for n, t in by_name.items() if t["annotations"]["destructiveHint"]} == {"cancel_task"}
 
@@ -127,14 +126,17 @@ def test_the_documents_setup_commands_and_errors_are_the_ones_there_are():
     parser = cli._parser()
     commands = [" ".join(added[1:]), *re.findall(r"^agentlens (task .+)$", DOC, re.M)]
     assert [parser.parse_args(shlex.split(c)).op for c in commands] == [
-        "mcp", "submit", "status", "reply", "result", "cancel"]
+        "mcp", "submit", "submit", "status", "reply", "result", "cancel"]
     assert re.findall(r"^\| (\w+_\w+) \|", DOC, re.M) == list(tasks_mcp.OPS)
     assert re.findall(r"^\| `(\w+)` \|", DOC.split("## When it can't be done")[1], re.M) == [
         tasks.OFF, tasks.UNAVAILABLE, tasks.BAD_BRIEF, tasks.NOT_A_PROJECT, tasks.UNKNOWN, tasks.UNSUPPORTED,
-        tasks.NO_RESULT, tasks.REFUSED]
+        tasks.NO_RESULT, tasks.FOR_USER, tasks.REFUSED]
     (settings,) = re.findall(r"```yaml\n(.+?)```", DOC, re.S)
     cfg = config_mod.parse(yaml.safe_load(settings))
     assert cfg.handoffs and cfg.handoff_projects == ["D:/work/demo"]
+    assert (cfg.handoff_worker, cfg.handoff_workers) == ("claude", {"D:/work/demo": "claude"})
+    for name in workers.TOOLS:
+        assert f"`{name}`" in DOC
 
 
 def test_the_simulated_worker_a_person_can_try_takes_the_brief_it_prints(tmp_path):
