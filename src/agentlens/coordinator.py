@@ -51,6 +51,7 @@ COORDINATOR = "coordinator"  # the lead's message to one of its sessions
 BOARD = "board"  # agentlens telling the lead what one of its sessions said
 HANDOVER = "handover"  # a lead's first message: the goal and plan another session handed over
 DEBATE = "debate"  # what the sessions one of its sessions debates said, passed on to it as it is
+HANDOFF = "handoff"  # a task's brief, or an answer, from whoever handed it over (agentlens.handoffs)
 
 # With its messages, so Claude knows you didn't type them. The transcript keeps them, which is how
 # agentlens tells them from yours there (said_by_it): keep this wording.
@@ -62,6 +63,8 @@ HANDOVER_NOTE = ("(Another Claude session handed this goal to you, the coordinat
                  "planned it there with that Claude, and didn't type this themselves.)")
 DEBATE_NOTE = ("(agentlens passed this on to you, word for word, from the goal's sessions you're debating: neither "
                "the user nor the coordinator wrote it.)")
+HANDOFF_NOTE = ("(agentlens passed this on to you from the session or program that handed this task over: the user "
+                "didn't type it. If something needs the user's own decision, say so and stop.)")
 AGREED = re.compile(r"^\W*agreed\b", re.IGNORECASE)  # a debating session's reply that says another convinced it
 
 # The tool a session agentlens runs has while the coordinator is on, beside its tools for your paused sessions
@@ -89,7 +92,8 @@ def said_by_it(text: str) -> tuple[str, str] | None:
     """A message in a transcript as the coordinator or agentlens sent it: (its tag, the message without
     its note). None if you sent it."""
     body = text.rstrip()
-    for note, tag in ((NOTE, COORDINATOR), (BOARD_NOTE, BOARD), (HANDOVER_NOTE, HANDOVER), (DEBATE_NOTE, DEBATE)):
+    for note, tag in ((NOTE, COORDINATOR), (BOARD_NOTE, BOARD), (HANDOVER_NOTE, HANDOVER), (DEBATE_NOTE, DEBATE),
+                      (HANDOFF_NOTE, HANDOFF)):
         if body.endswith(note):
             return tag, body[:-len(note)].rstrip()
     return None
@@ -394,6 +398,8 @@ class Coordinator:
         self.goals = load(file)
         self.keys: dict[str, tuple[str, int | None]] = {}  # pane key -> (goal, task); no task: the lead
         self.lead_keys: dict[str, str] = {}  # goal -> its lead's pane key
+        # goal -> the id of the task handed over that it's for (agentlens.handoffs): it has that one, and no lead
+        self.handed: dict[str, str] = {}
         # goal -> the tasks whose sessions goal_done closed: one that was mid-turn closes as that ends
         self.goal_closed: dict[str, set[int]] = {}
         self._asked: set[str] = set()  # goals whose lead asked you in the turn under way
@@ -489,6 +495,8 @@ class Coordinator:
             done = sum(1 for t in goal.tasks if t.status == DONE)
             return ("coordinator · goal done" if goal.done else
                     f"coordinator · {len(self.running(goal))} running · {done}/{len(goal.tasks)} done")
+        if goal.id in self.handed:
+            return f"handed over · {self.handed[goal.id]}{' · done' if task.status == DONE else ''}"
         others = [t for t in self.sides(goal, task) if t is not task]
         debating = f" · debating {_tasks(others)}" if others else ""
         return f"task {task.id} of {len(goal.tasks)}{' done' if task.status == DONE else ''}{debating} · coordinator"

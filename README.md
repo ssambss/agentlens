@@ -980,6 +980,7 @@ tui.py      the app
 driver.py   sessions agentlens runs itself
 autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to you (experimental)
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
+handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
 link.py     this machine's sessions for another machine's agentlens: the app's end on 127.0.0.1, and `agentlens link`
 remote.py   your other machines' sessions on this wall, through ssh, and what you type into them going there
@@ -1003,6 +1004,7 @@ crash.py    what agentlens leaves when it stops on an error (~/.agentlens/crash.
 
 Findings and advice, early versions that are hidden and off, are in
 [docs/findings-and-advice.md](docs/findings-and-advice.md): what they do, what they send, and their code.
+Tasks handed over as briefs, early and off too, are in [docs/handoffs.md](docs/handoffs.md).
 
 ## Caveat
 

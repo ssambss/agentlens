@@ -56,6 +56,9 @@ HEADER = """\
 # goals_not_sessions: with the coordinator on, a goal is its lead's pane on the wall, a line for each task, and a
 #   task's own pane shows only while it needs you; the lead asks only for real decisions, as cards, and ends the
 #   goal with a summary card in b. Experimental.
+# handoffs: another session or program can hand agentlens a task, as a brief, for a session to do; what's
+#   kept of each is in ~/.agentlens/handoffs.json. Experimental, and early: nothing hands one over yet. This PC's
+#   alone: it isn't in an export.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # batch_minutes, batch_times: with decision cards on, a session agentlens runs that starts needing you
@@ -278,6 +281,9 @@ class Config:
     autopilot: str = "off"  # experimental: one of autopilot.LEVELS, for sessions without their own
     autopilot_learns: bool = False  # experimental: rules from the answers you mark wrong (agentlens.learned)
     coordinator: bool = False  # experimental: G starts a goal that a lead Claude runs across sessions
+    # Experimental: tasks handed over as briefs (agentlens.handoffs). Not in PORTABLE: taking tasks from other programs
+    # is for you to turn on here, not for a file from somebody else.
+    handoffs: bool = False
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
     # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
@@ -406,6 +412,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         autopilot=data["autopilot"] if data.get("autopilot") in AUTOPILOT_LEVELS else defaults.autopilot,
         autopilot_learns=bool(data.get("autopilot_learns", defaults.autopilot_learns)),
         coordinator=bool(data.get("coordinator", defaults.coordinator)),
+        handoffs=bool(data.get("handoffs", defaults.handoffs)),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),

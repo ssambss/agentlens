@@ -48,7 +48,8 @@ SESSION = {"type": "string",
 FROM = {AUTOPILOT: "agentlens's autopilot, for the user", PROGRAM: "a program running the session",
         coordinator.COORDINATOR: "agentlens's coordinator", coordinator.BOARD: "agentlens, to the coordinator",
         coordinator.HANDOVER: "another session, handing a goal over",
-        coordinator.DEBATE: "the sessions it debated, passed on by agentlens"}
+        coordinator.DEBATE: "the sessions it debated, passed on by agentlens",
+        coordinator.HANDOFF: "whoever handed the task over, passed on by agentlens"}
 SAID = {"claude": "Claude", "question": "Claude asked", "plan": "Claude's plan"}
 ANSWERED = {APPROVED: "The user approved the plan", SENT_BACK: "The user sent the plan back",
             DECLINED: "The user didn't answer"}
