@@ -78,8 +78,9 @@ class _Version(argparse.Action):
 
 def _parser() -> argparse.ArgumentParser:
     # Findings and advice are early versions, hidden until you turn them on: so are their commands in
-    # the help, though one you run still says how to turn them on.
-    findings_and_advice = config_mod.load().findings_and_advice
+    # the help, though one you run still says how to turn them on. So is the one for tasks.
+    cfg = config_mod.load()
+    findings_and_advice = cfg.findings_and_advice
     parser = argparse.ArgumentParser(prog="agentlens", description=__doc__)
     parser.add_argument("--version", action=_Version)
     sub = parser.add_subparsers(required=False, metavar="command")
@@ -131,7 +132,50 @@ def _parser() -> argparse.ArgumentParser:
     p = add("link", cmd_link, "Show this PC's sessions on another PC's agentlens, which runs this over ssh: "
                               "lines on stdin and stdout", data=False)
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="Claude Code projects directory")
+    _task_parser(sub, listed=cfg.handoffs)
     return parser
+
+
+def _task_parser(sub, listed: bool) -> None:
+    about = "Hand the agentlens that's open here a task for another session to do, and ask after it (experimental)"
+    task = sub.add_parser("task", description=about, **({"help": about} if listed else {}))
+    task.set_defaults(func=cmd_task, experimental=False)
+    ops = task.add_subparsers(required=True, dest="op", metavar="what")
+
+    def add(op: str, about: str, named: bool = True) -> argparse.ArgumentParser:
+        p = ops.add_parser(op, help=about, description=about)
+        if named:
+            p.add_argument("task_id", help="the task's id, as its brief gave it")
+            p.add_argument("--json", action="store_true", help="all of the answer, for a script")
+        p.add_argument("--caller", default="",
+                       help="what the program that asks is called: kept with the tasks it hands over")
+        return p
+
+    p = add("submit", "Hand over a task, as a brief: the same one again gives back the task that's there", named=False)
+    p.add_argument("brief", help="the file with the brief, in JSON (- reads it from stdin)")
+    p.add_argument("--json", action="store_true", help="all of the answer, for a script")
+    add("status", "How a task stands: its state, its questions, and whether its result is in")
+    add("result", "What came of a task")
+    p = add("reply", "Answer a question a task is blocked on")
+    p.add_argument("number", type=int, help="the question's number, from the task's status")
+    p.add_argument("text", help="the answer")
+    p = add("cancel", "Cancel a task that isn't wanted any more")
+    p.add_argument("--why", default="", help="why, in a line")
+    add("mcp", "These as tools for another program, such as Codex, which runs this: an MCP server on stdin and stdout",
+        named=False)
+
+
+def cmd_task(args, console: Console) -> int:
+    if args.op == "mcp":
+        from agentlens import tasks_mcp
+
+        try:
+            return tasks_mcp.serve(args.caller)
+        except KeyboardInterrupt:
+            return 0
+    from agentlens import tasks
+
+    return tasks.run(args)
 
 
 def cmd_link(args, console: Console) -> int:
