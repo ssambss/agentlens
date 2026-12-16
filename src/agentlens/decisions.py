@@ -264,6 +264,9 @@ RECOMMENDED = re.compile(r"\s*\(recommended\)\s*", re.IGNORECASE)  # how Claude 
 PERMISSION_OPTIONS = [Option("Allow", "it runs, and Claude goes on"),
                       Option("Allow, and don't ask again", "it runs, and calls like it won't ask again"),
                       Option("Deny", "Claude is told no; type a reason instead to say why")]
+# The same for one your rules can't give (driver.PendingRequest.always_yours), whose second pick changes none.
+EACH_TIME_OPTIONS = [PERMISSION_OPTIONS[0], Option("Allow", "the same as 1: it asks each time, whatever your rules allow"),
+                     PERMISSION_OPTIONS[2]]
 PLAN_OPTIONS = [Option("Approve and start", "Claude starts the work as the plan says"),
                 Option("Keep planning", "Claude goes on planning; type what to change instead to say what")]
 
@@ -302,4 +305,5 @@ def from_request(pending, happened: str = "") -> Card | None:
         return Card("Approve Claude's plan?", happened=_plain(f"Claude planned: {heading}" if heading else happened),
                     options=list(PLAN_OPTIONS), by=REQUEST)
     what = f"{pending.tool_name}: {pending.summary}" if pending.summary else pending.tool_name
-    return Card(f"Allow {_plain(what, 200)}?", happened=happened, options=list(PERMISSION_OPTIONS), by=REQUEST)
+    options = EACH_TIME_OPTIONS if getattr(pending, "always_yours", "") else PERMISSION_OPTIONS
+    return Card(f"Allow {_plain(what, 200)}?", happened=happened, options=list(options), by=REQUEST)

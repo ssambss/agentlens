@@ -26,7 +26,7 @@ from agentlens.handoffs import (
     BLOCKED, CANCELLED, CARRY_ON, DONE, FAILED, QUEUED, REVIEW, RUNNING, Brief, BriefError, HandoffError, Handoffs,
 )
 
-RESULT = {"summary": "The parser is split.", "changed_files": ["src/parser.py"],
+RESULT = {"summary": "The parser is split.", "diff": "src/parser.py | 41 +++++", "changed_files": ["src/parser.py"],
           "checks": [{"name": "pytest", "outcome": "41 passed"}],
           "pull_request": "https://github.com/example/demo/pull/7", "open_questions": ["Drop the old name?"]}
 
@@ -39,6 +39,9 @@ class Agentlens:
         self.panes: dict[str, str] = {}  # the open ones: key -> session
         self.paused: set[str] = set()
         self.launched, self.sent, self.stopped, self.closed = [], [], [], []
+        self.runtimes = []  # the program each was launched in
+        self.default, self.project, self.wrong = "claude", "", ""  # your settings, and what's wrong with the checkout
+        self.waits: dict[str, str] = {}  # what a pane's session waits on you for
         self.opens = True
         self.board = Coordinator(
             open_task=lambda *a: None, send=lambda *a: False, alive=lambda key: key in self.panes,
@@ -48,18 +51,20 @@ class Agentlens:
         self.handoffs = Handoffs(
             self.board, launch=self.launch, send=self.send, stop=self.stopped.append,
             cannot=lambda runtime: "" if runtime in self.can else f"{runtime} can't do tasks here.",
-            default=lambda: "claude", file=folder / "handoffs.json")
+            default=lambda: self.default, project=lambda folder: self.project,
+            checkout=lambda brief: self.wrong, waits=lambda key: self.waits.get(key, ""), file=folder / "handoffs.json")
 
-    def launch(self, goal, task, session_id, more):
+    def launch(self, goal, task, session_id, more, runtime, by):
         if not self.opens:
             return ""
         key = f"pane-{len(self.launched) + 1}"
         self.launched.append((session_id, task.brief, more))
+        self.runtimes.append(runtime)
         self.panes[key] = session_id
         self.board.link(key, goal, task)
         return key
 
-    def send(self, key, text):
+    def send(self, key, text, by):
         self.paused.discard(key)
         self.sent.append((self.panes[key], text))
         return True
@@ -470,6 +475,8 @@ def test_one_it_cant_read_is_left_in_the_file_as_it_is(lens, tmp_path):
     assert [h.brief.task_id for h in lens.handoffs.all()] == ["split-parser"]
     lens.handoffs.dispatch("split-parser")
     assert odd in json.loads(file.read_text(encoding="utf-8"))["handoffs"]
+    with pytest.raises(HandoffError, match="odd was handed over to a newer agentlens"):  # so it isn't done twice
+        lens.handoffs.submit(brief(tmp_path, "odd"))
 
 
 def test_what_is_kept_is_the_task_and_no_conversation(lens, tmp_path):
@@ -478,7 +485,7 @@ def test_what_is_kept_is_the_task_and_no_conversation(lens, tmp_path):
     lens.handoffs.finish("split-parser", session, RESULT)
     (row,) = json.loads((tmp_path / "handoffs.json").read_text(encoding="utf-8"))["handoffs"]
     assert set(row) == {"brief", "goal_id", "state", "why", "runtime", "session_id", "earlier_sessions", "questions",
-                        "result", "late", "submitted", "changed", "caller"}
+                        "result", "late", "submitted", "changed", "caller", "picked", "chosen_by"}
     assert handoffs_mod.TEXT_CHARS <= 4000
 
 
@@ -499,6 +506,13 @@ class Claude(FakeClaude):
         await self.queue.put(text("Looking into it."))
         if not self.scripts.get("slow"):
             await self.queue.put(ResultMessage("success", 10, 10, False, 1, self.session_id, total_cost_usd=0.01))
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """Where the app's tasks are done: in a repository."""
+    (tmp_path / ".git").mkdir()
+    return tmp_path
 
 
 def app_with(projects, scripts=None, **settings):
@@ -552,9 +566,9 @@ def test_it_isnt_in_an_export_and_an_import_cant_turn_it_on(tmp_path):
 
 def test_a_task_handed_over_gets_one_session_that_comes_back_as_the_same_after_a_restart(projects, tmp_path):
     repo = tmp_path / "repo"
-    repo.mkdir()
-    app, started = app_with(projects, handoffs=True, autopilot="autonomous", default_mode="acceptEdits",
-                            coordinator=True, goals_not_sessions=True)
+    (repo / ".git").mkdir(parents=True)
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)], autopilot="autonomous",
+                            default_mode="acceptEdits", coordinator=True, goals_not_sessions=True)
     kept = {}
 
     async def first(pilot):
@@ -593,8 +607,8 @@ def test_a_task_handed_over_gets_one_session_that_comes_back_as_the_same_after_a
     drive(app, after)
 
 
-def test_a_session_whose_pane_you_closed_is_opened_again_not_a_second(projects, tmp_path):
-    app, started = app_with(projects, handoffs=True)
+def test_a_session_whose_pane_you_closed_is_opened_again_not_a_second(projects, repo, tmp_path):
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)])
 
     async def steps(pilot):
         app.handoffs.submit(brief(tmp_path))
@@ -612,8 +626,8 @@ def test_a_session_whose_pane_you_closed_is_opened_again_not_a_second(projects, 
     drive(app, steps)
 
 
-def test_a_session_open_somewhere_else_isnt_opened_here_too(projects, tmp_path):
-    app, started = app_with(projects, handoffs=True)
+def test_a_session_open_somewhere_else_isnt_opened_here_too(projects, repo, tmp_path):
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)])
 
     async def steps(pilot):
         handoff, _ = app.handoffs.submit(brief(tmp_path))
@@ -630,8 +644,8 @@ def test_a_session_open_somewhere_else_isnt_opened_here_too(projects, tmp_path):
     drive(app, steps)
 
 
-def test_cancelling_stops_its_turn_and_leaves_its_session_with_you(projects, tmp_path):
-    app, started = app_with(projects, {"slow": True}, handoffs=True)
+def test_cancelling_stops_its_turn_and_leaves_its_session_with_you(projects, repo, tmp_path):
+    app, started = app_with(projects, {"slow": True}, handoffs=True, handoff_projects=[str(tmp_path)])
     stopped = []
 
     async def steps(pilot):
@@ -651,8 +665,8 @@ def test_cancelling_stops_its_turn_and_leaves_its_session_with_you(projects, tmp
     drive(app, steps)
 
 
-def test_turned_off_its_sessions_are_yours_and_back_on_nothing_starts(projects, tmp_path, isolated_home):
-    app, started = app_with(projects, handoffs=True)
+def test_turned_off_its_sessions_are_yours_and_back_on_nothing_starts(projects, repo, tmp_path, isolated_home):
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)])
 
     async def steps(pilot):
         app.handoffs.submit(brief(tmp_path))
@@ -693,13 +707,14 @@ def test_a_file_it_cant_read_says_so_and_the_wall_opens(projects, isolated_home)
     assert json.loads(file.read_text(encoding="utf-8"))["version"] == 9
 
 
-def test_only_claude_code_can_do_one_for_now_and_codex_is_never_swapped_for_it(projects, tmp_path):
-    app, started = app_with(projects, handoffs=True)
+def test_only_claude_code_can_do_one_for_now_and_codex_is_never_swapped_for_it(projects, repo, tmp_path):
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)])
 
     async def steps(pilot):
         app.handoffs.submit(brief(tmp_path, runtime="codex"))
         handoff = app.handoffs.dispatch("split-parser")
-        assert (handoff.state, handoff.runtime) == (BLOCKED, "") and "can't have codex do a task" in handoff.why
+        assert (handoff.state, handoff.runtime) == (BLOCKED, "")
+        assert handoff.why.startswith("Codex can't do a task here. agentlens only reads Codex's sessions.")
         assert not started and not app.driven
 
     drive(app, steps)

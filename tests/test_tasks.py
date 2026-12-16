@@ -7,7 +7,6 @@ import json
 import re
 import socket
 import threading
-from pathlib import Path
 
 import pytest
 import yaml
@@ -20,13 +19,13 @@ from agentlens import cli, link, settings_file, tasks
 from agentlens import config as config_mod
 from agentlens import handoffs as handoffs_mod
 from agentlens.driver import WAITING
-from agentlens.handoffs import BLOCKED, CANCELLED, QUEUED, REVIEW, RUNNING
+from agentlens.handoffs import BLOCKED, CANCELLED, REVIEW, RUNNING
 
 
 @pytest.fixture
 def project(tmp_path):
     folder = tmp_path / "demo"
-    folder.mkdir()
+    (folder / ".git").mkdir(parents=True)  # all that's looked for: a task is done in a repository
     return folder
 
 
@@ -68,9 +67,8 @@ def submit(capsys, tmp_path, given, *args) -> tuple[int, dict]:
 
 def test_a_task_from_brief_to_result_by_its_id_from_a_terminal(lens, project, tmp_path, capsys):
     code, said = submit(capsys, tmp_path, brief(project))
-    assert code == 0 and said["new"] and (said["task"]["state"], said["task"]["worker"]) == (QUEUED, "")
-    lens.step()  # the worker starts
-    lens.step()  # and asks
+    assert code == 0 and said["new"] and (said["task"]["state"], said["task"]["worker"]) == (RUNNING, "claude")
+    lens.step()  # the worker asks
     _, said = task(capsys, "status", "split-parser")
     assert said["task"]["state"] == BLOCKED and not said["task"]["has_result"]
     assert [(q["number"], q["text"], q["replied"]) for q in said["task"]["questions"]] == [(1, QUESTION, "")]
@@ -96,7 +94,6 @@ def test_the_same_again_is_the_task_thats_there_and_changes_nothing(lens, projec
     assert submit(capsys, tmp_path, brief(project))[1]["new"]
     assert not submit(capsys, tmp_path, brief(project))[1]["new"]
     lens.step()
-    lens.step()
     code, said = submit(capsys, tmp_path, brief(project), "--caller", "another")  # whoever sends it, however it stands
     assert code == 0 and not said["new"]
     assert (said["task"]["state"], said["task"]["caller"]) == (BLOCKED, "command-line")
@@ -112,6 +109,7 @@ def test_the_same_again_is_the_task_thats_there_and_changes_nothing(lens, projec
     task(capsys, "cancel", "split-parser", "--why", "Enough")
     code, said = task(capsys, "cancel", "split-parser", "--why", "Again")
     assert code == 0 and (said["was"], said["task"]["why"]) == (CANCELLED, "Enough")
+    (project / ".git").rmdir()
     project.rmdir()  # even with its folder gone, it's the task that's there
     assert submit(capsys, tmp_path, brief(project))[1]["task"]["state"] == CANCELLED
     assert len(lens.worker.panes) == 1
@@ -119,7 +117,6 @@ def test_the_same_again_is_the_task_thats_there_and_changes_nothing(lens, projec
 
 def test_a_result_that_came_after_its_cancelled_says_so(lens, project, tmp_path, capsys):
     submit(capsys, tmp_path, brief(project))
-    lens.step()
     session = lens.worker.panes["pane-1"]
     task(capsys, "cancel", "split-parser")
     assert task(capsys, "result", "split-parser")[1]["error"]["code"] == tasks.NO_RESULT
@@ -134,13 +131,12 @@ def test_what_a_person_reads(lens, project, tmp_path, capsys):
     (tmp_path / "brief.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(brief(project)).encode())  # PowerShell's
     assert cli.main(["task", "submit", str(tmp_path / "brief.json")]) == 0
     said = capsys.readouterr().out
-    assert said.startswith("agentlens has taken split-parser.\nsplit-parser is queued.\n") and tasks.WAITS in said
-    lens.step()
+    assert said.startswith("agentlens has taken split-parser.\nsplit-parser is running.\n")
     lens.step()
     cli.main(["task", "status", "split-parser"])
     said = capsys.readouterr().out
     assert f"Question 1, waiting for a reply: {QUESTION}" in said
-    assert f"Handed over by command-line, as coordinator, for ABC-12 in {project}. Done by: claude." in said
+    assert f"Handed over by command-line, as coordinator, for ABC-12 in {project}. Done by: claude (the user's default)." in said
     assert cli.main(["task", "status", "other"]) == 1
     out, err = capsys.readouterr()
     assert (out, err) == ("", "No task called other has been handed over. Those that have: split-parser.\n")
@@ -153,7 +149,6 @@ def test_what_a_person_reads(lens, project, tmp_path, capsys):
     ({"repository": "{project}/gone"}, tasks.BAD_BRIEF, "There's no folder"),
     ({"repository": "{project}/../other"}, tasks.NOT_A_PROJECT, "isn't in a project agentlens takes tasks for"),
     ({"repository": "{project}-2"}, tasks.NOT_A_PROJECT, "The user can add it in agentlens's settings"),
-    ({"runtime": "codex"}, tasks.UNSUPPORTED, "only claude. Leave runtime out to have agentlens pick."),
 ])
 def test_a_brief_it_cant_take_says_what_to_do_and_leaves_nothing(lens, project, tmp_path, capsys, isolated_home,
                                                                 changes, code, says):
@@ -182,7 +177,7 @@ def test_a_task_in_a_project_thats_off_the_list_cant_be_asked_after_until_its_ba
     _, said = task(capsys, "status", "other")
     assert said["error"]["code"] == tasks.UNKNOWN and "split-parser" not in said["error"]["message"]
     lens.projects.append(str(project))
-    assert task(capsys, "status", "split-parser")[1]["task"]["state"] == QUEUED
+    assert task(capsys, "status", "split-parser")[1]["task"]["state"] == RUNNING
 
 
 def test_only_whole_paths_are_projects(project):
@@ -201,7 +196,6 @@ def test_who_asks_is_kept_apart_from_their_role_and_from_who_does_it(on, isolate
                 ("own", "codex", "coordinator", "codex", "codex"), ("other", "codex", "reviewer", "claude", "claude"),
                 ("either", "codex", "coordinator", None, "claude"), ("claudes", "claude", "codex", "claude", "claude")):
             submit(capsys, tmp_path, brief(project, task_id, role=role, runtime=runtime), "--caller", caller)
-            lens.step()
             said = task(capsys, "status", task_id)[1]["task"]
             assert (said["caller"], said["role"], said["asked_for"], said["worker"]) == (
                 caller, role, runtime or "", worker)
@@ -216,6 +210,7 @@ def test_a_record_from_before_callers_were_kept_still_loads(lens, project, isola
     file = isolated_home / "handoffs.json"
     data = json.loads(file.read_text(encoding="utf-8"))
     assert data["handoffs"][0].pop("caller") == "command-line"
+    del data["handoffs"][0]["picked"], data["handoffs"][0]["chosen_by"]
     file.write_text(json.dumps(data), encoding="utf-8")
     _, said = task(capsys, "status", "split-parser")
     assert said["task"]["caller"] == "" and "a program that gave no name" in tasks.describe(said)
@@ -337,14 +332,15 @@ def test_the_help_has_it_only_once_its_on(isolated_home, capsys):
     assert not tasks.turned_on()  # one it can't read turns nothing on
 
 
-def test_neither_setting_is_in_an_export_and_an_import_sets_neither(tmp_path, project):
-    mine = config_mod.Config(handoffs=True, handoff_projects=[str(project)])
+def test_none_of_its_settings_is_in_an_export_and_an_import_sets_none(tmp_path, project):
+    mine = config_mod.Config(handoffs=True, handoff_projects=[str(project)], handoff_worker="codex",
+                             handoff_workers={str(project): "codex"})
     exported = settings_file.export(mine, tmp_path / "export.yaml")
     said = exported.read_text(encoding="utf-8")
     assert "handoff" not in said
-    exported.write_text(said.replace("settings:", "settings:\n  handoffs: true\n  handoff_projects: ['C:/']", 1),
-                        encoding="utf-8")
-    assert not {"handoffs", "handoff_projects"} & set(settings_file.read(exported).changes(config_mod.Config()))
+    exported.write_text(said.replace("settings:", "settings:\n  handoffs: true\n  handoff_projects: ['C:/']\n"
+                                     "  handoff_worker: codex\n  handoff_workers: {'C:/': codex}", 1), encoding="utf-8")
+    assert not [name for name in settings_file.read(exported).changes(config_mod.Config()) if "handoff" in name]
 
 
 def test_the_projects_as_the_settings_file_may_have_them():
@@ -404,34 +400,37 @@ async def ask(op, caller="codex", **given) -> dict:
         return {"error": e.code}
 
 
-def test_handing_one_over_and_asking_after_it_starts_no_session_no_lead_and_no_model(projects, project):
+def test_handing_one_over_starts_its_session_once_and_no_lead_nor_any_for_asking_after_it(projects, project):
     async def steps(app, pilot, started):
         said = await ask("submit", brief=brief(project))
-        assert said["new"] and said["task"]["state"] == QUEUED and said["task"]["why"] == ""
+        assert said["new"] and (said["task"]["state"], said["task"]["waiting_on"]) == (RUNNING, "")
+        (worker,) = app.driven.values()
+        await until(pilot, lambda: worker.state == WAITING)
         for _ in range(3):
             await ask("status", task_id="split-parser")
         assert not (await ask("submit", brief=brief(project)))["new"]
         await pilot.pause(0.2)
-        assert not app.driven and not app.coordinator.lead_keys
+        assert list(app.driven.values()) == [worker] and not app.coordinator.lead_keys
         (goal,) = app.coordinator.goals.values()  # it's on the coordinator's board, in a goal with no lead
-        assert goal.lead_session_id == "" and [t.status for t in goal.tasks] == ["planned"]
-        assert (await ask("cancel", task_id="split-parser", why="Enough"))["was"] == QUEUED
+        assert goal.lead_session_id == "" and [t.status for t in goal.tasks] == ["running"]
+        assert (await ask("cancel", task_id="split-parser", why="Enough"))["was"] == RUNNING
         await ask("cancel", task_id="split-parser")
+        assert list(app.driven.values()) == [worker]  # yours now
 
     started, notes = drive(projects, steps, handoffs=True, handoff_projects=[str(project)], coordinator=True,
                            autopilot="autonomous")
-    assert not started
+    assert [len(s.sent) for s in started] == [1]  # nor did autopilot answer it
     assert [note[:2] for note in notes] == [
-        ("A task was handed over", f"codex handed over split-parser, for ABC-12. {tasks.WAITS}"),
-        ("A task was cancelled", "codex cancelled split-parser, which was queued.")]
+        ("A task was handed over", "codex handed over split-parser, for ABC-12. Claude Code is on it, your default."),
+        ("A task was cancelled", "codex cancelled split-parser, which was running.")]
     assert all(kw["markup"] is False for *_, kw in notes)  # another program's words
 
 
 def test_a_session_at_work_asks_and_the_program_that_handed_it_over_answers(projects, project):
     async def steps(app, pilot, started):
         await ask("submit", brief=brief(project))
-        session = app.handoffs.dispatch("split-parser").session_id  # as it's started once agentlens does that itself
         (worker,) = app.driven.values()
+        session = worker.session_id or worker.new_id
         await until(pilot, lambda: worker.state == WAITING)
         app.handoffs.ask("split-parser", session, QUESTION)
         said = await ask("status", task_id="split-parser")
@@ -461,7 +460,7 @@ def test_off_the_app_turns_every_request_down_and_makes_nothing(projects, projec
         assert await ask("status", **given) == {"error": tasks.OFF}
 
     started, notes = drive(projects, steps, coordinator=True)
-    assert not started and [title for title, *_ in notes] == ["A task was handed over"]
+    assert len(started) == 1 and [title for title, *_ in notes] == ["A task was handed over"]  # only while it was on
 
 
 def test_the_settings_turn_it_on_for_the_projects_you_pick(projects, project):

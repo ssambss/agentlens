@@ -49,7 +49,8 @@ FROM = {AUTOPILOT: "agentlens's autopilot, for the user", PROGRAM: "a program ru
         coordinator.COORDINATOR: "agentlens's coordinator", coordinator.BOARD: "agentlens, to the coordinator",
         coordinator.HANDOVER: "another session, handing a goal over",
         coordinator.DEBATE: "the sessions it debated, passed on by agentlens",
-        coordinator.HANDOFF: "whoever handed the task over, passed on by agentlens"}
+        coordinator.HANDOFF: "whoever handed the task over, passed on by agentlens",
+        coordinator.YOUR_ANSWER: "The user, answering in agentlens"}
 SAID = {"claude": "Claude", "question": "Claude asked", "plan": "Claude's plan"}
 ANSWERED = {APPROVED: "The user approved the plan", SENT_BACK: "The user sent the plan back",
             DECLINED: "The user didn't answer"}
@@ -212,9 +213,10 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
 
 def options(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
             start: Callable[[str], Awaitable[tuple[bool, str]]],
-            hand_over: Callable[[str, str], tuple[bool, str]] | None = None) -> dict:
+            hand_over: Callable[[str, str], tuple[bool, str]] | None = None, more: Sequence[Any] = ()) -> dict:
     """What a session agentlens runs gets on top of Claude Code's own: these tools, allowed without asking, and
-    with `hand_over`, the coordinator's delegate tool beside them (see coordinator.delegate_tool)."""
+    with `hand_over`, the coordinator's delegate tool beside them (see coordinator.delegate_tool). `more`: others of
+    its own, as a task handed over has (agentlens.workers)."""
     from claude_agent_sdk import create_sdk_mcp_server
 
     made = tools(paused, conversation_of, start)
@@ -222,6 +224,8 @@ def options(paused: Callable[[], list[Paused]], conversation_of: Callable[[str],
     if hand_over is not None:
         made.append(coordinator.delegate_tool(hand_over))
         allowed.append(coordinator.DELEGATE_TOOL)
+    made += more
+    allowed += [f"mcp__{SERVER}__{t.name}" for t in more]
     server = create_sdk_mcp_server(SERVER, tools=made)
     server["instance"].instructions = INSTRUCTIONS  # the SDK's helper takes none; its MCP server does
     return {"mcp_servers": {SERVER: server}, "allowed_tools": allowed}

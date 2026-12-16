@@ -23,8 +23,10 @@ INSTRUCTIONS = (
     "remember its task_id: that's all you need to come back to it, from this conversation or another. Nothing comes "
     "back by itself. When the user asks how it's going, or you need to know to go on, ask task_status once; don't ask "
     "over and over, start another agent to watch it, or wait in a loop: say it's under way and end your turn. A "
-    "blocked task has a numbered question: put to the user what's theirs to decide, then answer with reply_to_task. "
-    "Once it's awaiting_review, task_result has its report. agentlens never reads or writes Linear: the brief is what "
+    "blocked task says who it waits on. With a question for you, put to the user what's theirs to decide, then answer "
+    "with reply_to_task. What it needs the user for, such as a permission, a push or more than the brief asks for, only "
+    "they can give, in agentlens: tell them. Once it's awaiting_review, task_result has its report, and the user "
+    "accepts it in agentlens. agentlens never reads or writes Linear: the brief is what "
     "you make of the issue, and what you write there is between you and the user.")
 
 TASK_ID = {"type": "string", "description": "The task's id, as its brief gave it"}
@@ -45,8 +47,8 @@ def _tool(name: str, title: str, about: str, properties: dict, optional: tuple[s
 TOOLS = [
     _tool("submit_task", "Hand agentlens a task",
           "Hand agentlens a task, as a brief whole enough to start on without this conversation. The same brief again "
-          "gives back the task that's there, so after an error it's safe to send again. It says how the task stands, "
-          "and doesn't wait for it.",
+          "gives back the task that's there, so after an error it's safe to send again. A session starts on it, if "
+          "nothing is in the way. It says how the task stands, and doesn't wait for it.",
           {"task_id": {"type": "string", "description": "A name for the task, yours to pick: letters, digits, '.', '_' "
                                                         "and '-'. The same id is the same task"},
            "linear": {"type": "string", "description": "The Linear issue it's for: its id, as ABC-12, or its address"},
@@ -57,8 +59,10 @@ TOOLS = [
            "role": {"type": "string", "description": "What you are to this task, such as coordinator. Not which "
                                                      "program you are, nor which one does it"},
            "runtime": {"type": "string", "description": "The program that should do it, such as claude, only if the "
-                                                        "user minds. Left out, agentlens picks"}},
-          optional=("runtime",)),
+                                                        "user minds. Left out, it's the one their settings say"},
+           "check": {"type": "boolean", "description": "True to only hear which program would do it and what's in the "
+                                                       "way: nothing is handed over"}},
+          optional=("runtime", "check")),
     _tool("task_status", "How a task stands",
           "How a task stands now: its state, what it's blocked on, its questions with their numbers, and whether its "
           "result is in.", {"task_id": TASK_ID}, readOnlyHint=True),
@@ -66,7 +70,8 @@ TOOLS = [
           "What came of a task: a summary, the files changed, the checks, the pull request and what's open.",
           {"task_id": TASK_ID}, readOnlyHint=True),
     _tool("reply_to_task", "Answer a task's question",
-          "Answer a question a task is blocked on, by its number. What's the user's to decide, ask them first.",
+          "Answer a question a task is blocked on, by its number. What's the user's to decide, ask them first. One "
+          "that's for the user is turned down: they answer it in agentlens.",
           {"task_id": TASK_ID, "number": {"type": "integer", "minimum": 1, "description": "The question's number, from "
                                                                                           "the task's status"},
            "text": {"type": "string", "description": "The answer"}}),
@@ -123,7 +128,8 @@ class Server:
             if op is None:
                 raise tasks.TaskError(tasks.UNSUPPORTED, f"agentlens has no tool {tool!r}, only {', '.join(OPS)}.")
             if op == "submit":  # whole: what a brief hasn't got a place for is said, not dropped
-                said = tasks.ask(op, self.caller, brief={"version": BRIEF_VERSION, **given})
+                check = {"check": True} if given.pop("check", False) is True else {}
+                said = tasks.ask(op, self.caller, brief={"version": BRIEF_VERSION, **given}, **check)
             else:
                 said = tasks.ask(op, self.caller, **{name: given[name] for name in GIVEN if name in given})
             return {"content": [{"type": "text", "text": tasks.describe(said)}], "isError": False}

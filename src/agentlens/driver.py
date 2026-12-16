@@ -80,6 +80,9 @@ PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 # so five quiet minutes means no turn is coming; any longer only keeps you from a turn that's yours.
 QUIET_SECONDS = 5 * 60
 
+# The line under a session that does a task handed over, which ended its turn with work of its own still going.
+ON_ITS_WORK = "waiting on work it started"
+
 # What Claude Code last wrote to stderr, kept to explain a failure. Its terminal codes are
 # dropped: one it writes on exit is "show the cursor".
 STDERR_LINES = 20
@@ -95,6 +98,7 @@ class PendingRequest:
     suggestions: list = field(default_factory=list)
     future: asyncio.Future | None = None
     answers: dict[str, str] = field(default_factory=dict)  # question text -> chosen label(s)
+    always_yours: str = ""  # a permission your rules can't give: what it would do (DrivenSession.always_yours)
 
     @property
     def questions(self) -> list[dict]:
@@ -336,6 +340,9 @@ class DrivenSession:
         # it failed, and says whether the session waits quietly and the line under its title, or None for
         # what it would do without it. A turn you stopped is given too: stopped_by_you says so.
         self.options_extra: dict = {}
+        # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
+        # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
+        self.always_yours: Callable[[str, Any], str] | None = None
         # What it's told on top of Claude Code's system prompt (and the lead's instructions), each on its own: the
         # instructions of agentlens's settings that are on, such as decision cards. Read each time Claude Code
         # starts for it, so a setting changed meanwhile reaches it then.
@@ -401,6 +408,12 @@ class DrivenSession:
             "env": dict(CLAUDE_ENV),
             **self.options_extra,
         }
+        if self.always_yours is not None:
+            from claude_agent_sdk import HookMatcher
+
+            hooks = dict(options.get("hooks") or {})
+            hooks["PreToolUse"] = [*hooks.get("PreToolUse", []), HookMatcher(hooks=[self._stop_for_you])]
+            options["hooks"] = hooks
         if told := [text for text in self.instructions() if text]:
             prompt = dict(options["system_prompt"])
             prompt["append"] = "\n\n".join([*filter(None, [prompt.get("append")]), *told])
@@ -810,6 +823,18 @@ class DrivenSession:
 
     # Internals --------------------------------------------------------------------------
 
+    async def _stop_for_you(self, given: dict, call: str | None, context: Any) -> dict:
+        """Before each tool, in a session with always_yours: one of those goes to you, through _can_use_tool. Its "ask"
+        wins over a rule that allows the call, in every permission mode (Claude Code 2.1.348)."""
+        try:
+            what = self.always_yours(str(given.get("tool_name") or ""), given.get("tool_input"))
+        except Exception as e:  # noqa: BLE001 - not known to be fine, so it's yours
+            what = f"something agentlens couldn't check ({type(e).__name__})"
+        if not what:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                       "permissionDecisionReason": f"The user allows {what} each time."}}
+
     async def _can_use_tool(self, tool_name: str, tool_input: dict, context) -> Any:
         if tool_name == "AskUserQuestion":
             kind, state, detail = "question", QUESTION, "asked you a question"
@@ -822,6 +847,8 @@ class DrivenSession:
         future = asyncio.get_running_loop().create_future()
         self.pending = PendingRequest(kind, tool_name, tool_input, summary,
                                       list(getattr(context, "suggestions", None) or []), future)
+        if kind == "permission" and self.always_yours is not None:
+            self.pending.always_yours = self.always_yours(tool_name, tool_input)
         self._set(state, detail)
         try:
             return await future
@@ -1107,6 +1134,9 @@ class DrivenSession:
             if instead is not None:
                 quiet, detail = instead
                 self._set(BACKGROUND if quiet else WAITING, detail[:200])
+                if detail == ON_ITS_WORK:  # as when autopilot leaves it to that: yours if nothing comes of it
+                    self._awaiting = True
+                    self._time_the_quiet()
             elif self.on_turn_end is None and not queued and self._pilot_due(message):
                 self._set(WORKING, "autopilot is reading the reply")
                 self._piloting = asyncio.ensure_future(self._pilot())
