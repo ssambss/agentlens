@@ -26,7 +26,7 @@ from textual.widgets.option_list import Option
 
 from agentlens import attention, keys as keys_mod
 from agentlens.attention import Measures
-from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOVER
+from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOFF, HANDOVER
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind
 from agentlens.model import AUTOPILOT
@@ -40,7 +40,8 @@ SAME = 0.2  # within a fifth of the week before reads as about the same
 BEFORE = "the 7 days before"
 # Who gave an approval: you, or the sender of the message that started the turn that delivered.
 WHO = {"you": "You", AUTOPILOT: "Autopilot", COORDINATOR: "The coordinator",
-       BOARD: "A session's report to its goal's lead", HANDOVER: "A goal's handover", DEBATE: "A debate"}
+       BOARD: "A session's report to its goal's lead", HANDOVER: "A goal's handover", DEBATE: "A debate",
+       HANDOFF: "Whoever handed the task over"}
 # What they did, after who: "You approved a plan".
 DID = {attention.PLAN: "approved a plan", attention.DECISION: "picked an option on a decision card",
        attention.DELIVER: "gave the go-ahead to deliver"}
