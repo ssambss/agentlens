@@ -132,7 +132,7 @@ def test_something_that_isnt_a_brief_says_what_one_is(lens, given):
 def test_the_documents_brief_is_one_and_its_tables_have_every_field_and_state():
     doc = (Path(__file__).parent.parent / "docs" / "handoffs.md").read_text(encoding="utf-8")
     Brief.parse(json.loads(re.search(r"```json\n(.+?)```", doc, re.S)[1]))
-    named = re.findall(r"^\| `(\w+)` \|", doc, re.M)
+    named = re.findall(r"^\| `(\w+)` \|", doc.split("## When it can't be done")[0], re.M)
     assert named == ["version", "task_id", "linear", "repository", "objective", "criteria", "constraints", "role",
                      "runtime", QUEUED, RUNNING, BLOCKED, REVIEW, DONE, CANCELLED, FAILED]
     assert set(named) == {f.name for f in fields(Brief)} | set(handoffs_mod.ON_BOARD)
@@ -478,7 +478,7 @@ def test_what_is_kept_is_the_task_and_no_conversation(lens, tmp_path):
     lens.handoffs.finish("split-parser", session, RESULT)
     (row,) = json.loads((tmp_path / "handoffs.json").read_text(encoding="utf-8"))["handoffs"]
     assert set(row) == {"brief", "goal_id", "state", "why", "runtime", "session_id", "earlier_sessions", "questions",
-                        "result", "late", "submitted", "changed"}
+                        "result", "late", "submitted", "changed", "caller"}
     assert handoffs_mod.TEXT_CHARS <= 4000
 
 

@@ -24,7 +24,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
-from agentlens import coordinator as coordinator_mod
+from agentlens import coordinator as coordinator_mod, tasks as tasks_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.tui_colors import ColorsScreen
 from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
@@ -42,7 +42,7 @@ CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": 
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
               "set-decision-cards": "decision_cards", "set-autopilot-learns": "autopilot_learns",
-              "set-goal-wall": "goals_not_sessions"}
+              "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
 BORDER_SAMPLE = [("selected", "selected"), ("question", "needs you"), ("working", "working"),
@@ -262,6 +262,14 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "a card there too: what was done, what was delivered where, and what's left for you to check. "
                          "What the lead is told comes from when its Claude Code next starts.",
                          classes="settings-note")
+            yield row("Tasks", Checkbox("From other programs", cfg.handoffs, compact=True, id="set-handoffs"))
+            projects = row("For projects", TextInput("; ".join(cfg.handoff_projects), compact=True,
+                                                     placeholder="none: pick a folder, or type them with ; between",
+                                                     id="set-handoff-projects"),
+                           Button("Add a folder…", compact=True, id="set-handoff-add"), id="set-handoff-own")
+            projects.display = cfg.handoffs
+            yield projects
+            yield Static(id="set-handoff-note", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
             aims = [
@@ -302,6 +310,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_editor()
         self._show_keys_note()
         self._show_batch()
+        self._show_handoffs()
 
     def _set(self, name: str, value: object) -> None:
         self._app.change_setting(name, value)
@@ -424,6 +433,42 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if path != self._app.config.codex_path:
             self._set("codex_path", path)
 
+    @on(Input.Submitted, "#set-handoff-projects")
+    @on(Input.Blurred, "#set-handoff-projects")
+    def _handoff_projects(self) -> None:
+        """Once you've typed it all, not at each letter: half a path can be another folder."""
+        projects = config_mod.folders(self.query_one("#set-handoff-projects", Input).value)
+        if projects != self._app.config.handoff_projects:
+            self._set("handoff_projects", projects)
+        self._show_handoffs()
+
+    @on(Button.Pressed, "#set-handoff-add")
+    def _add_handoff_project(self) -> None:
+        box = self.query_one("#set-handoff-projects", Input)
+
+        def picked(folder: str | None) -> None:
+            if folder:
+                box.value = "; ".join(config_mod.folders([*config_mod.folders(box.value), folder]))
+                self._handoff_projects()
+            box.focus()
+
+        self.app.push_screen(FolderPickerScreen(self._app.config.last_folder or str(Path.home())), picked)
+
+    def _show_handoffs(self) -> None:
+        cfg = self._app.config
+        self.query_one("#set-handoff-own").display = cfg.handoffs
+        note = ("Another program on this PC, such as Codex, can hand agentlens a task as a brief, ask how it stands, "
+                "read its result, answer its questions and cancel it, with agentlens task or as tools of its own "
+                "(docs/handoffs.md). Only for the projects you list: each folder, and what's in it. agentlens keeps "
+                "the task, and doesn't start a session for one by itself yet. Export leaves this out, and nothing in a "
+                "project can turn it on.")
+        lost = [p for p in cfg.handoff_projects if (folder := tasks_mod.whole(p)) is None or not folder.is_dir()]
+        if cfg.handoffs and not cfg.handoff_projects:
+            note = "No projects yet, so every task is turned down: add one. " + note
+        elif cfg.handoffs and lost:
+            note = f"There's no folder {', '.join(lost)} on this PC. " + note
+        self.query_one("#set-handoff-note", Static).update(Text(note))
+
     @on(Select.Changed, "#set-batch")
     def _batch(self, event: Select.Changed) -> None:
         at_times = event.value == AT_TIMES
@@ -527,6 +572,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 self.query_one("#set-new-goal", Checkbox).disabled = not self._app.config.coordinator
                 self._show_batch()  # batched only with decision cards on
                 self.query_one("#set-goal-wall", Checkbox).disabled = not self._app.config.coordinator
+                self._show_handoffs()
                 for widget in self.query(".aims"):
                     widget.display = self._app.config.findings_and_advice
             return
@@ -570,6 +616,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         await self.recompose()  # with what you changed in the file
         self._paint_sample()
         self._show_batch()
+        self._show_handoffs()
 
     def _transfer_file(self) -> Path:
         # Quoted, as Windows' Copy as path gives it.
@@ -627,4 +674,5 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
     def action_close(self) -> None:
         self._codex_path()  # if you were still in it
+        self._handoff_projects()
         self.dismiss(None)

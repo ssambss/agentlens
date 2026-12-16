@@ -15,6 +15,10 @@ here, `link` reads the open sessions itself, and they can only be read.
 One JSON object a line. `link` first sends the app {"type": "auth", "token": ...}. The machine that
 has the sessions then says {"type": "hello", "protocol": 1, "machine": "mursu", "driving": true}, and
 sends its wall: everything at first, then only what changed (see Publisher).
+
+A program on this machine that hands tasks over (agentlens.tasks, experimental) comes in here too, with
+"role": "tasks" in its auth. It's answered, a line for each it sends, and that's all it gets: never the wall,
+and nothing it says goes to a session except through its task.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no age
 FEED_CAP = 1500
 LINE_LIMIT = 256 * 1024 * 1024  # the longest line read: the first wall has every session's conversation in it
 AUTH_SECONDS = 10.0
+TASKS = "tasks"  # the role of a program that hands tasks over. Another machine's agentlens has none
 
 
 def info_path() -> Path:
@@ -278,12 +283,14 @@ def line(message: dict) -> bytes:
 class Host:
     """What the app gives the link: its own sessions (not other machines') with what those it runs
     have beyond that, its usage reading, and what to do with a message from the other machine,
-    which answers with messages back (a notice of what went wrong, say)."""
+    which answers with messages back (a notice of what went wrong, say). `tasks`: the answer to a request
+    from a program that hands tasks over."""
 
     wall: Callable[[], tuple[dict[str, LiveSession], dict[str, dict]]]
     usage: Callable[[], dict | None]
     command: Callable[[dict], Awaitable[list[dict]] | list[dict] | None]
     driving: bool = True
+    tasks: Callable[[dict], dict] | None = None
 
 
 class LinkServer:
@@ -329,10 +336,15 @@ class LinkServer:
         try:
             first = await asyncio.wait_for(reader.readline(), AUTH_SECONDS)
             try:
-                token = str(json.loads(first).get("token", ""))
+                auth = json.loads(first)
+                token, role = str(auth.get("token", "")), auth.get("role")
             except (ValueError, AttributeError):
-                token = ""
+                token, role = "", None
             if not hmac.compare_digest(token.encode(), self.token.encode()):
+                return
+            if role:  # one this doesn't know gets nothing, rather than the wall
+                if role == TASKS and self.host.tasks is not None:
+                    await self._answer_tasks(reader, writer, self.host.tasks)
                 return
             self._writers.add(writer)
             writer.write(line({"type": "hello", "protocol": PROTOCOL, "machine": self.machine,
@@ -360,6 +372,18 @@ class LinkServer:
             writer.close()
             if task is not None:
                 self._serving.discard(task)
+
+    async def _answer_tasks(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                            answer: Callable[[dict], dict]) -> None:
+        writer.write(line({"type": "hello", "protocol": PROTOCOL, "machine": self.machine, "role": TASKS}))
+        async for raw in reader:
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                writer.write(line(answer(message)))
+                await writer.drain()
 
     async def _send_changes(self, writer: asyncio.StreamWriter) -> None:
         publisher, last_usage, failed = Publisher(), None, False
@@ -420,9 +444,10 @@ def budget_reply(spend: budget_mod.Spend, root: Path, since: str) -> dict:
             "spent": round(spend.month(root, now, since), 4), "machine": machine_name()}
 
 
-def connect_app(path: Path | None = None, timeout: float = 5.0) -> tuple[socket.socket, BinaryIO, bytes] | None:
+def connect_app(path: Path | None = None, timeout: float = 5.0,
+                role: str = "") -> tuple[socket.socket, BinaryIO, bytes] | None:
     """The agentlens running here, signed in to: its socket, what it says, read from (already past its
-    hello), and the hello. None if there's none."""
+    hello), and the hello. None if there's none. `role`: TASKS to hand tasks over, rather than see the wall."""
     try:
         info = json.loads((path or info_path()).read_text(encoding="utf-8"))
         port, token = int(info["port"]), str(info["token"])
@@ -433,7 +458,7 @@ def connect_app(path: Path | None = None, timeout: float = 5.0) -> tuple[socket.
     except OSError:
         return None  # it has quit, and left the file behind
     try:
-        sock.sendall(line({"type": "auth", "token": token}))
+        sock.sendall(line({"type": "auth", "token": token, **({"role": role} if role else {})}))
         said = sock.makefile("rb")
         hello = said.readline()
         if not hello:

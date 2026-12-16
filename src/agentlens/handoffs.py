@@ -68,6 +68,10 @@ class BriefError(HandoffError):
     """The brief isn't one: everything that's wrong with it."""
 
 
+class UnknownTask(HandoffError):
+    """Nothing has been handed over under that id."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -193,6 +197,7 @@ class Handoff:
     late: Result | None = None  # one that came once it was cancelled: kept, and it stays cancelled
     submitted: str = ""
     changed: str = ""
+    caller: str = ""  # the program that handed it over, by its own account: not its role, nor who does the task
 
     @property
     def folder(self) -> Path:
@@ -378,7 +383,7 @@ class Handoffs:
     def _of(handoffs: dict[str, Handoff], task_id: str) -> Handoff:
         handoff = handoffs.get(str(task_id))
         if handoff is None:
-            raise HandoffError(f"No task called {task_id} has been handed over.")
+            raise UnknownTask(f"No task called {task_id} has been handed over.")
         return handoff
 
     @contextmanager
@@ -444,14 +449,15 @@ class Handoffs:
 
     # Whoever hands it over ------------------------------------------------------------------------
 
-    def submit(self, data: Any) -> tuple[Handoff, bool]:
+    def submit(self, data: Any, caller: str = "") -> tuple[Handoff, bool]:
         """Takes a brief, and says whether it's new. The same one again is the one it has, however it stands, so
-        sending it twice is safe. Another under the same id isn't taken."""
+        sending it twice is safe, whoever does. Another under the same id isn't taken. `caller`: the program that
+        hands it over, kept beside the brief and never read from it."""
         brief = Brief.parse(data)
         with self._changing() as handoffs:
             known = handoffs.get(brief.task_id)
             if known is None:
-                known = handoffs[brief.task_id] = Handoff(brief, uuid.uuid4().hex[:8], submitted=_now())
+                known = handoffs[brief.task_id] = Handoff(brief, uuid.uuid4().hex[:8], submitted=_now(), caller=caller)
                 return known, True
             if known.brief != brief:
                 differs = ", ".join(f.name for f in fields(Brief) if getattr(brief, f.name) != getattr(known.brief, f.name))
