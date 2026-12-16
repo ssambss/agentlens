@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from agentlens import batching, keys as keys_mod
+from agentlens import batching, keys as keys_mod, providers
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.preferences import home, write_whole
 
@@ -62,6 +62,9 @@ HEADER = """\
 #   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
 #   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
 #   is at work, ring at once anyway. Experimental.
+# providers: whose sessions show: claude (Claude Code), codex, or both. agentlens only reads Codex's, through
+#   Codex's own app-server; one that isn't listed is never looked for. Experimental. This PC's alone: it isn't
+#   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
 # machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
 #   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
 #   link there, if `agentlens link` isn't on its PATH:
@@ -213,7 +216,8 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 
 
 # The settings that go to another PC (settings_file): how agentlens looks and behaves, and your editor.
-# Not this PC's spaces (its folders), its Claude Code, or its sessions.
+# Not this PC's spaces (its folders), its Claude Code, or its sessions. Nor whose sessions show (`providers`):
+# a file from somebody else mustn't have agentlens read another program's sessions here.
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
@@ -293,7 +297,13 @@ class Config:
     driven_sessions: list[dict] = field(default_factory=list)
     hidden_sessions: list[str] = field(default_factory=list)  # panes you closed that a terminal or an editor has
     machines: list[Machine] = field(default_factory=list)  # your other machines, whose sessions show here too
+    # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code.
+    providers: list[str] = field(default_factory=lambda: [providers.CLAUDE])
+    codex_path: str | None = None  # the codex to run; empty finds it (adapters.codex.find_codex)
     path: Path | None = None
+
+    def shows(self, provider: str) -> bool:
+        return provider in self.providers
 
     def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
         """`repo`: the repository's name, when another machine has found it (its folders aren't here)."""
@@ -421,6 +431,8 @@ def parse(data: dict, path: Path | None = None) -> Config:
         ],
         hidden_sessions=[str(s) for s in data.get("hidden_sessions") or []],
         machines=_machines(data.get("machines")),
+        providers=providers.picked(data.get("providers")),
+        codex_path=str(data["codex_path"]) if data.get("codex_path") else None,
         path=path,
     )
 

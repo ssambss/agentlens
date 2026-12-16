@@ -7,11 +7,13 @@ matters is on the Rules screen, and what to do about it is advice's job."""
 from __future__ import annotations
 
 from rich.console import Console, Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
 
+from agentlens import providers
 from agentlens.model import ACTIVE_KINDS, AWAY, DELEGATED, DORMANT, WAITING_ON_BACKGROUND, WAITING_ON_YOU, Session
 from agentlens.profile import AWAY_LABEL, Profile
 from agentlens.rules import Finding, FindingGroup, Muted, Rule, group_findings
@@ -247,9 +249,13 @@ def render_sessions(console: Console, rows: list[dict]) -> None:
 
 def session_parts(session: Session, sub_rows: dict[str, dict], findings: list[Finding]) -> list[RenderableType]:
     main = session.main
+    named = providers.native_id(session.provider, session.id)
+    if session.provider != providers.CLAUDE:
+        named = f"{providers.get(session.provider).name} · {named}"
     parts: list[RenderableType] = [
         Panel.fit(
-            f"[bold]{session.title}[/]\n{session.project} · {session.id} · {session.entrypoint} · v{session.version}\n"
+            f"[bold]{escape(session.title)}[/]\n{escape(session.project)} · {named} · {escape(session.entrypoint)} · "
+            f"v{escape(session.version)}\n"
             f"{session.start.astimezone():%Y-%m-%d %H:%M} → {session.end.astimezone():%Y-%m-%d %H:%M}",
             border_style="blue",
         )

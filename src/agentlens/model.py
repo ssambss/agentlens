@@ -11,6 +11,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from agentlens.providers import CLAUDE
+
 # What a stretch of wall-clock time was spent on. Each span is classified by the
 # record that ends it: a human prompt ends a wait on you, a tool result ends a tool
 # run, and so on.
@@ -31,6 +33,15 @@ AUTOPILOT = "autopilot"  # a message event's tag: autopilot sent it for you
 # A message event's tag: a program sent it through the Agent SDK, in a session that program runs (another
 # Claude's test script, say), not you. Claude Code records it as a prompt like yours.
 PROGRAM = "program"
+
+# How a session's newest turn stands, whichever program runs it.
+TURN_NONE = ""  # it hasn't had one
+TURN_WORKING = "working"
+TURN_ENDED = "ended"  # it replied, and waits on your next message
+TURN_STOPPED = "stopped"  # you stopped it
+TURN_FAILED = "failed"
+TURN_QUESTION = "question"  # it asked you something
+TURN_APPROVAL = "approval"  # it wants to run or change something, and needs your yes
 
 
 @dataclass
@@ -119,6 +130,7 @@ class Session:
     # The name Claude Code knows it by, if it has saved one (/rename, or agentlens naming it after its title),
     # which it takes back when resumed. Without one, a resumed session goes by its folder's name again.
     name: str = ""
+    provider: str = CLAUDE  # the program it runs in (agentlens.providers), which its model's name doesn't say
 
     @property
     def start(self) -> datetime:
@@ -127,3 +139,14 @@ class Session:
     @property
     def end(self) -> datetime:
         return max([self.main.end, *(s.end for s in self.subagents)])
+
+
+@dataclass
+class Reading:
+    """A session as an adapter that only reads found it: what live.from_reading makes a pane of."""
+
+    session: Session
+    feed: list[Event] = field(default_factory=list)  # the end of its conversation, oldest first
+    turn: str = TURN_NONE  # TURN_*: how its newest turn stands
+    turn_at: datetime | None = None  # when it came to stand so
+    error: str = ""  # what a failed turn said went wrong

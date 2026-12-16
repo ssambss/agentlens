@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 from rich.console import Group, RenderableType
@@ -54,7 +55,7 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import learned as learned_mod
-from agentlens import link as link_mod, remote as remote_mod
+from agentlens import link as link_mod, providers, remote as remote_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
 from agentlens.adapters.claude_transcripts import (
@@ -106,6 +107,7 @@ from agentlens.frames import PacedScreen
 from agentlens.live import (
     APPROVAL,
     BACKGROUND,
+    IDLE,
     OTHER,
     QUESTION,
     WAITING,
@@ -116,6 +118,7 @@ from agentlens.live import (
     TranscriptTails,
     ago,
     derive,
+    from_reading,
     run_by_program,
     file_changes,
     model_name,
@@ -152,6 +155,7 @@ STATE_CLASS = {
     ENDED: "st-other",
     PAUSED: "st-other",
     FAILED: "st-failed",
+    IDLE: "st-other",
     OTHER: "st-other",
 }
 # Colours come from the settings file as CSS variables ($al-<name>); see resolve_colors.
@@ -163,6 +167,8 @@ STATE_COLOR = {
     "st-failed": "$al-failed",
     "st-other": "$al-other",
 }
+READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
+READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
 LEAD_COLORED = ("st-working", "st-background", "st-other")  # a goal's lead takes its own colour in these
 
 
@@ -439,6 +445,9 @@ class SessionPane(Vertical, can_focus=True):
         kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": " · here"}
         suffix = (f" · {data.machine}" if data.machine else "") + (
             " · run by a program" if data.by_program else kinds.get(data.kind, ""))
+        runs_in = providers.get(data.provider)
+        if len(app.config.providers) > 1 or data.provider != providers.CLAUDE:  # else it goes without saying
+            suffix += f" · {runs_in.name}{' · read only' if runs_in.read_only else ''}"
         if data.model:  # after here or bg: the model it runs on, as the zoom names it
             suffix += f" · {model_name(data.model)}"
         driven = app.typeable(self.session_id)
@@ -482,7 +491,7 @@ class SessionPane(Vertical, can_focus=True):
             if app.view_mode == "activity":
                 feed.show(activity_log(events, app.palette, show_times=cfg.show_times))
             else:
-                feed.show(conversation(events, app.palette, show_times=cfg.show_times))
+                feed.show(conversation(events, app.palette, show_times=cfg.show_times, speaker=runs_in.speaker))
 
         subagents.display = bool(data.subagents)
         rows = [(sub.description, f"last {sub.last_tool} " if sub.last_tool else "", ago(now - sub.last_active))
@@ -812,6 +821,10 @@ class ZoomScreen(QuietFocusScreen):
                     yield Selectable(id="zoom-subs-body")
         if self.app.typeable(self.session_id) is not None:  # type: ignore[attr-defined]
             yield Composer(self.session_id, id="zoom-composer")
+        else:
+            session = self.app.sessions.get(self.session_id)  # type: ignore[attr-defined]
+            if session is not None and (why := providers.get(session.provider).missing(providers.MESSAGE)):
+                yield Static(Text(f"Read only. {why}"), id="zoom-read-only")
         yield KeyFooter()
 
     def on_mount(self) -> None:
@@ -851,10 +864,13 @@ class ZoomScreen(QuietFocusScreen):
         if data.machine:  # its id there, not this wall's key for it
             shown_id = (driven.session_id if driven is not None else "") or remote_mod.host_key(data.session_id)
         else:
-            shown_id = (driven.session_id or "starting") if driven else data.session_id
+            shown_id = ((driven.session_id or "starting") if driven else
+                        providers.native_id(data.provider, data.session_id))
+        runs_in = providers.get(data.provider)
+        named = runs_in.name if len(app.config.providers) > 1 or data.provider != providers.CLAUDE else ""
         since = f" for {ago(now - data.since)}" if data.since else ""
-        where = Text(" · ".join(dict.fromkeys(p for p in (data.project, data.worktree, data.machine, shown_id) if p)),
-                     style="dim")
+        where = Text(" · ".join(dict.fromkeys(
+            p for p in (data.project, data.worktree, data.machine, named, shown_id) if p)), style="dim")
         title = Text(data.title or "(untitled)", style="bold")
         title.append(f"   {data.state}{since}: {data.detail}", style="italic")
         if (where, title) != self._head_text:  # this runs on every streamed word
@@ -879,7 +895,7 @@ class ZoomScreen(QuietFocusScreen):
                 main.show(activity_log(events, app.palette, show_times=app.config.show_times, limit=300))
             else:
                 main.show(conversation(events, app.palette, full=True, show_times=app.config.show_times,
-                                       max_blocks=200))
+                                       max_blocks=200, speaker=runs_in.speaker))
         self._show_changes(data, app.config.show_times)
         agents = [*data.subagents, *data.past_subagents]
         running = any(a.running for a in agents)  # only then does the map move with the clock
@@ -888,7 +904,9 @@ class ZoomScreen(QuietFocusScreen):
                            a.finished, len(a.spans)) for a in agents))
         if subs_key != self._subs_key:  # this runs on every streamed word
             self._subs_key = subs_key
-            subs.show(SubagentMap(agents, data.main_spans, now, app.palette))
+            unread = runs_in.missing(providers.SUBAGENTS)  # not "none": it isn't known
+            subs.show(Text(unread, style="dim") if unread and not agents else
+                      SubagentMap(agents, data.main_spans, now, app.palette))
 
     def _show_changes(self, data: LiveSession, show_times: bool) -> None:
         files = self.query_one("#zoom-files", ChangedFiles)
@@ -1248,7 +1266,9 @@ class HistoryScreen(QuietFocusScreen):
 
     @work(thread=True, exclusive=True, group="history")
     def _read(self, app: AgentlensApp, reading: int, since: datetime | None) -> None:
-        paths = recent_transcripts(app.root, since)  # the latest written first: most likely what you want
+        claude = app.config.shows(providers.CLAUDE)
+        # The latest written first: most likely what you want.
+        paths = recent_transcripts(app.root, since) if claude else []
         worker = get_current_worker()
         batch: list[Session] = []
         posted = float("-inf")  # the first at once
@@ -1261,8 +1281,14 @@ class HistoryScreen(QuietFocusScreen):
             if time.perf_counter() - posted > 0.1:  # a few times a second
                 app.call_from_thread(self._add, reading, batch, f"{done} of {len(paths)}")
                 batch, posted = [], time.perf_counter()
+        if app.config.shows(providers.CODEX):
+            app.call_from_thread(self._add, reading, batch, "and Codex's")
+            batch = app.codex_history(since)
+            if worker.is_cancelled:
+                return
         # Then the ones only agentlens has now: Claude Code has deleted their transcripts.
-        app.call_from_thread(self._add, reading, batch, None, app.session_cache.gone(app.root, since))
+        app.call_from_thread(self._add, reading, batch, None,
+                             app.session_cache.gone(app.root, since) if claude else [])
 
     def _add(self, reading: int, sessions: list[Session], progress: str | None,
              deleted: list[Session] | None = None) -> None:
@@ -1279,7 +1305,7 @@ class HistoryScreen(QuietFocusScreen):
             self.sessions[session.id] = session
             self.rows.append(row)
             if self._matches(row, needle):
-                self._add_row(table, row, session.id in self.deleted)
+                self._add_row(table, row, self._note(session.id))
         if sessions or deleted:
             self._analysis = None  # findings in the details come from the sessions read by then
             self._sort(table)
@@ -1297,9 +1323,16 @@ class HistoryScreen(QuietFocusScreen):
     def _matches(row: dict, needle: str) -> bool:
         return not needle or needle in row["title"].lower() or needle in row["project"].lower()
 
+    def _note(self, session_id: str) -> str:
+        """What its title is followed by: which program has it, if not Claude Code, or that it's gone there."""
+        if session_id in self.deleted:
+            return "deleted by Claude Code"
+        provider = self.sessions[session_id].provider
+        return "" if provider == providers.CLAUDE else providers.get(provider).name
+
     @staticmethod
-    def _add_row(table: DataTable, row: dict, deleted: bool = False) -> None:
-        title = Text.assemble(row["title"], (" · deleted by Claude Code", "dim") if deleted else "")
+    def _add_row(table: DataTable, row: dict, note: str = "") -> None:
+        title = Text.assemble(row["title"], (f" · {note}", "dim") if note else "")
         table.add_row(f"{row['start'].astimezone():%Y-%m-%d %H:%M}", row["project"], title,
                       fmt_min(row["wall_min"]), fmt_min(row["active_min"]), fmt_min(row["waiting_on_you_min"]),
                       str(row["human_prompts"]), str(row["subagents"] or ""), key=row["id"])
@@ -1317,7 +1350,7 @@ class HistoryScreen(QuietFocusScreen):
         needle = event.value.lower()
         for row in self.rows:
             if self._matches(row, needle):
-                self._add_row(table, row, row["id"] in self.deleted)
+                self._add_row(table, row, self._note(row["id"]))
         self._sort(table)
 
     def _cursor_key(self) -> str | None:
@@ -1334,11 +1367,21 @@ class HistoryScreen(QuietFocusScreen):
                         "session was last active), so it can't continue it. agentlens kept what it found in it, "
                         "under Details.", title="Can't continue it")
             return None
-        return self.sessions.get(key) if key is not None else None
+        session = self.sessions.get(key) if key is not None else None
+        if session is not None and (why := providers.get(session.provider).missing(providers.START)):
+            self.notify(why, title="Can't continue it here")
+            return None
+        return session
 
     def _details(self, key: str) -> None:
+        session = self.sessions.get(key)
+        if session is not None and session.provider != providers.CLAUDE:
+            # On its own: what's found in sessions, and what they're compared with, is about Claude Code's.
+            self.app.push_screen(SessionDetailScreen(key, analysis_mod.from_sessions([session])))
+            return
         if self._analysis is None:
-            self._analysis = analysis_mod.from_sessions(list(self.sessions.values()))
+            self._analysis = analysis_mod.from_sessions(
+                [s for s in self.sessions.values() if s.provider == providers.CLAUDE])
         self.app.push_screen(SessionDetailScreen(key, self._analysis))
 
     def action_continue_here(self) -> None:
@@ -1381,7 +1424,8 @@ class SessionDetailScreen(QuietFocusScreen):
         if session is None:
             return
         rows = {r["id"]: r for r in self.data.entities["subagent"] if r["session_id"] == session.id}
-        self.query_one("#body", Static).update(Group(*session_parts(session, rows, self.data.findings_for(session.id))))
+        findings = self.data.findings_for(session.id) if session.provider == providers.CLAUDE else []
+        self.query_one("#body", Static).update(Group(*session_parts(session, rows, findings)))
 
 
 class AutopilotScreen(PacedScreen):
@@ -1849,7 +1893,9 @@ class UsageScreen(PacedScreen):
         every = (f"agentlens asks again every {app.config.usage_minutes:g} min while Claude Code is at work on "
                  "this PC (usage_minutes in the settings file; 0 turns the meter off), since each ask counts as a "
                  f"Claude Code session of yours.{others}"
-                 if app.config.usage_minutes > 0 else "The meter is off (usage_minutes: 0 in the settings file)")
+                 if app.usage_on() else "The meter is off (usage_minutes: 0 in the settings file)"
+                 if app.config.usage_minutes <= 0 else "The meter is off: it's Claude Code's, whose sessions you "
+                 "don't have on the wall")
         text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
                     f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
                     f"{keys_mod.name('refresh')} checks now.", style="dim")
@@ -2019,6 +2065,7 @@ class AgentlensApp(App):
         .composer-hint { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
         #zoom-row { height: 1fr; }
         #zoom-composer { padding: 0 2 1 2; max-height: 50%; }
+        #zoom-read-only { height: auto; padding: 0 2; color: $text-muted; background: $panel; }
         NewSessionScreen { align: center middle; }
         #new-dialog { width: 80; max-width: 100%; height: auto; padding: 1 2; border: round $accent;
                       background: $surface; }
@@ -2166,7 +2213,7 @@ class AgentlensApp(App):
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
         # Your plan's limits, from /usage and sessions' rate-limit events. Until the first check answers
         # (seconds, where starting `claude` is slow), the meter shows the last launch's, dimmed.
-        self.usage = (usage_mod.load_cached(datetime.now(timezone.utc)) if self.config.usage_minutes > 0
+        self.usage = (usage_mod.load_cached(datetime.now(timezone.utc)) if self.usage_on()
                       else usage_mod.Usage())
         self.usage_checking = False
         self._usage_timed = False  # the first check's time is in the startup timings
@@ -2182,6 +2229,17 @@ class AgentlensApp(App):
         self.machines: dict[str, remote_mod.RemoteMachine] = {}
         self.remote_connect = remote_mod.ssh_connect
         self._told_unreachable: set[str] = set()  # machines you've been told can't be reached, until they can
+        # Codex's sessions, if you picked them: read only, on their own, so neither they nor a Codex that doesn't
+        # answer holds up Claude Code's. What reads them (None until it's needed); tests swap in their own.
+        self.codex = None
+        self.codex_factory: Callable[[str | None], Any] | None = None
+        self._codex_sessions: list[LiveSession] = []
+        self._codex_current = False  # they've been read since they were picked
+        self._codex_reading = False
+        self._codex_error = ""  # why they couldn't be, as you've been told
+        self._codex_retry = 0.0  # not before this, on the monotonic clock
+        self._opened = datetime.now(timezone.utc)  # a turn that ended before this doesn't wait on you (from_reading)
+        self._cant_list = False  # Claude Code's sessions couldn't be listed, the last time
         # This machine's end of a link: what another machine's agentlens shows of its sessions, and types into.
         self.serve_link = True
         self.link: link_mod.LinkServer | None = None
@@ -2249,7 +2307,7 @@ class AgentlensApp(App):
                     yield Activity(id="activity")
                     yield UsageMeter(id="usage-meter")
                 with Grid(id="grid"):
-                    yield Static("Looking for your open Claude Code sessions…", id="looking")
+                    yield Static(f"Looking for your {self._whose()} sessions…", id="looking")
         yield KeyFooter()
 
     def on_mount(self) -> None:
@@ -2282,6 +2340,8 @@ class AgentlensApp(App):
             await machine.stop()
         if self.link is not None:
             await self.link.close()
+        if self.codex is not None:
+            await asyncio.to_thread(self.codex.close)
 
     @work(thread=True, group="version")
     def _show_version(self) -> None:
@@ -2339,6 +2399,9 @@ class AgentlensApp(App):
         if action in self.DRIVEN_ONLY:
             driven = self._focused_typeable(strict=True) if (on_wall or in_zoom) else None
             if driven is None or (action == "detach" and isinstance(driven, RemoteDriven)):
+                focused = self._focused_session(strict=True) if (on_wall or in_zoom) else None
+                if action == "compose" and focused is not None and providers.get(focused.provider).read_only:
+                    return None  # dimmed in the footer: its pane says it's read only, and zoomed in, why
                 return False
             if action == "choose":
                 return driven.pending is not None
@@ -2412,6 +2475,8 @@ class AgentlensApp(App):
         self._warn_bad_colors()
         self._warn_key_clashes()
         self._batch_changed()  # when the next batch is, as the file says now
+        if {"providers", "codex_path"} & set(names):
+            self._providers_changed()
         self.action_refresh()
         if tell:
             self.notify(f"Took what you changed in it: {', '.join(names)}.", title="Settings file", timeout=4)
@@ -2472,8 +2537,11 @@ class AgentlensApp(App):
             self._forget_old_sessions()
         elif name in ("usage_minutes", "budget_dollars"):
             self._schedule_usage()
-            if self.config.usage_minutes > 0:
+            if self.usage_on():
                 self.refresh_usage()
+        elif name in ("providers", "codex_path"):
+            self._providers_changed()
+            self.action_refresh()
         elif name == "keys":
             self._use_keys()
         elif name == "findings_and_advice" and value:
@@ -2535,6 +2603,7 @@ class AgentlensApp(App):
 
     def action_refresh(self) -> None:
         self._hide_cursor()  # also after a resize the console didn't report
+        self._read_codex()
         if self._listing:
             # One at a time. Where listing and reading take longer than the interval, a worker
             # thread can't be stopped, so they piled up and slowed each other down.
@@ -2565,12 +2634,12 @@ class AgentlensApp(App):
     def _list_and_read(self, generation: int) -> None:
         now = datetime.now(timezone.utc)
         try:
-            entries = self.provider()
+            entries = self.provider() if self.config.shows(providers.CLAUDE) else []
         except (RuntimeError, OSError, ValueError) as e:
             self.call_from_thread(self._listing_failed, str(e))
             return
         finally:
-            if generation == 1 and self.config.usage_minutes > 0:
+            if generation == 1 and self.usage_on():
                 # Not before: where starting a program is slow, a second `claude` holds up the listing.
                 self.call_from_thread(self.refresh_usage)
         if generation == 1:
@@ -2599,7 +2668,10 @@ class AgentlensApp(App):
 
     def _listing_failed(self, error: str) -> None:
         self._stop_looking()
+        self._cant_list = True
         self.notify(error, title="Can't list sessions", severity="error")
+        if self._codex_sessions:  # they don't depend on it
+            self._apply(self._monitored, datetime.now(timezone.utc), listed=False)
 
     def _stop_looking(self) -> None:
         """The first listing is in, or failed: the wall isn't waiting for it any more."""
@@ -2608,16 +2680,20 @@ class AgentlensApp(App):
 
     def _apply(self, monitored: list[LiveSession], now: datetime,
                driven_tails: dict[str, Session | None] | None = None, generation: int | None = None,
-               first_look: bool = False) -> None:
+               first_look: bool = False, listed: bool = True) -> None:
+        """`listed`: Claude Code's sessions have been, so it's known which of last time's are open elsewhere."""
         self._monitored = monitored
         if driven_tails is not None:
             self._driven_tails = driven_tails
         if generation is not None:
+            self._cant_list = False
             self._stop_looking()
             # A listing fetched after a session finished closing no longer has it.
             self._closing_sessions = {sid: closed for sid, closed in self._closing_sessions.items()
                                       if closed is None or closed >= generation}
-        if not self._restored:
+        if not listed or not self.config.shows(providers.CLAUDE):
+            pass  # last time's sessions stay saved, and come back once Claude Code's are listed
+        elif not self._restored:
             self._restore_driven(monitored)
             timings.mark(f"restored {counted(len(self.driven), 'session')} agentlens ran last time")
         elif self._waiting:
@@ -2634,6 +2710,7 @@ class AgentlensApp(App):
         sessions += [self._driven_live(d, now) for d in self.driven.values()]
         # Your other machines' (agentlens.remote), under keys of this wall's own.
         sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
+        sessions += [s for s in self._codex_sessions if s.session_id not in hidden]
         # Stable order: by when the session started, so panes don't jump around.
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
@@ -2669,7 +2746,10 @@ class AgentlensApp(App):
         if generation is not None and not first_look:  # a fresh listing, read in full
             # Another machine's sessions are kept while it isn't connected: they're there, if not here.
             away = [m for m in self.machines.values() if m.status != remote_mod.CONNECTED]
-            self.read.keep_only(self.sessions, also=lambda sid: any(m.owns(sid) for m in away))
+            # Nor are Codex's forgotten before they've been read.
+            unread = self.config.shows(providers.CODEX) and not self._codex_current
+            self.read.keep_only(self.sessions, also=lambda sid: any(m.owns(sid) for m in away) or (
+                unread and sid.startswith(providers.key(providers.CODEX, ""))))
         self._update_sidebar()
         self._apply_visibility()
         if isinstance(self.screen, ZoomScreen) and self.screen.session_id in self.sessions:
@@ -2682,6 +2762,100 @@ class AgentlensApp(App):
                 self.set_timer(PRELOAD_SECONDS, self.preload_history)
             else:
                 self.call_later(self.preload_history)
+
+    # Codex's sessions, read only (experimental) --------------------------------------------------
+
+    def _whose(self) -> str:
+        """Whose sessions the wall shows, for what it says while it has none."""
+        if not self.config.shows(providers.CODEX):
+            return "open Claude Code"
+        return " and ".join(providers.get(p).name for p in self.config.providers)
+
+    def _codex(self) -> Any:
+        if self.codex is None:
+            if self.codex_factory is None:
+                from agentlens.adapters.codex import Codex  # only once you've picked it
+
+                self.codex_factory = Codex
+            self.codex = self.codex_factory(self.config.codex_path)
+        return self.codex
+
+    def _read_codex(self) -> None:
+        if self._codex_reading or not self.config.shows(providers.CODEX) or time.monotonic() < self._codex_retry:
+            return
+        self._codex_reading = True
+        self._load_codex(self._codex())
+
+    @work(thread=True, group="codex")
+    def _load_codex(self, reader: Any) -> None:
+        now, error, found = datetime.now(timezone.utc), "", []
+        try:
+            found = [from_reading(r, now=now, watching=self._opened) for r in reader.recent(now - READ_ONLY_WINDOW)
+                     if not self.project or self.project.lower() in r.session.project.lower()]
+        except RuntimeError as e:  # adapters.codex.CodexError
+            error = str(e)
+        if self.is_running and not get_current_worker().is_cancelled:
+            self.call_from_thread(self._codex_read, reader, found, now, error)
+
+    def _codex_read(self, reader: Any, found: list[LiveSession], now: datetime, error: str) -> None:
+        if reader is not self.codex:
+            return  # turned off, or its program changed, since
+        self._codex_reading = False
+        if error:
+            self._codex_retry = time.monotonic() + READ_ONLY_RETRY
+            if error != self._codex_error:  # once, not at every try
+                self._codex_error = error
+                self.notify(error, title="Can't read Codex's sessions", severity="warning", timeout=10)
+                if not self.screen_stack[0].query("#looking"):  # else the first listing's end shows it
+                    self._summary()
+            return
+        changed = found != self._codex_sessions or not self._codex_current
+        self._codex_sessions, self._codex_current, self._codex_error = found, True, ""
+        if self.config.shows(providers.CLAUDE) and not self._restored and not self._cant_list:
+            return  # the first listing of Claude Code's is under way, and shows these with them
+        if changed:
+            self._apply(self._monitored, now, listed=False)
+
+    def _providers_changed(self) -> None:
+        """Whose sessions show, or which codex runs, has changed: what's no longer picked goes, and stops."""
+        reader, self.codex = self.codex, None
+        self._codex_sessions, self._codex_current, self._codex_reading = [], False, False
+        self._codex_error, self._codex_retry = "", 0.0
+        if reader is not None:
+            self.run_worker(reader.close, thread=True, group="codex-close", exclusive=False)
+        self._schedule_usage()
+        if not self.config.shows(providers.CLAUDE):
+            self._monitored = []  # the ones agentlens runs stay: they're yours to close
+            self.usage = usage_mod.Usage()
+            self._paint_usage()
+        elif self.usage_on() and not self.usage.windows:
+            self.refresh_usage()
+        self._apply(self._monitored, datetime.now(timezone.utc), listed=False)
+        self._repaint()  # every pane says whose it is once there are two
+
+    def codex_history(self, since: datetime | None) -> list[Session]:
+        """Codex's sessions for History, read in full. Called off the app's thread."""
+        try:
+            return list(self._codex().sessions(since))
+        except RuntimeError as e:
+            self.call_from_thread(self.notify, str(e), title="Can't read Codex's sessions", severity="warning")
+            return []
+
+    def _cant(self, session: LiveSession, capability: str) -> bool:
+        """Whether agentlens can't do this with the session, as it only reads its provider's: you're told why."""
+        why = providers.get(session.provider).missing(capability)
+        if why:
+            self.notify(why, title=session.label, timeout=6)
+        return bool(why)
+
+    def _needs_claude_code(self) -> bool:
+        """What you asked for starts Claude Code, whose sessions you don't have on: you're told so."""
+        if self.config.shows(providers.CLAUDE):
+            return False
+        self.notify("The sessions agentlens starts are Claude Code's, which are off. Turn them on in settings "
+                    f"({keys_mod.name('settings')}), under Experimental.", title="Only Codex's sessions show",
+                    timeout=6)
+        return True
 
     def _focus_past(self, gone: list[SessionPane]) -> str | None:
         """Before panes come off the wall, move focus from the one you're in to the pane that takes
@@ -3245,6 +3419,9 @@ class AgentlensApp(App):
         elif session.kind == "background":
             body = (f"It stops working; the conversation is kept, and {keys_mod.name('bring-here')} brings it here "
                     f"or {keys_mod.name('attach')} opens it in Claude Code.")
+        elif session.provider != providers.CLAUDE:
+            body = (f"It stays in {providers.get(session.provider).name}; this only takes it off the wall. "
+                    "Ctrl+P > Show hidden sessions brings it back.")
         else:
             body = ("It stays open in its terminal or editor; this only takes it off the wall. "
                     "Ctrl+P > Show hidden sessions brings it back.")
@@ -3266,7 +3443,9 @@ class AgentlensApp(App):
         self.config.hidden_sessions.append(session.session_id)
         self._save_config()
         self._apply(self._monitored, datetime.now(timezone.utc))
-        self.notify("It's still open in its terminal or editor; close it there to end it. "
+        where = ("open in its terminal or editor; close it there to end it" if session.provider == providers.CLAUDE
+                 else f"in {providers.get(session.provider).name}")
+        self.notify(f"It's still {where}. "
                     "Ctrl+P > Show hidden sessions brings it back here.", title="Hidden from the wall",
                     timeout=6)
 
@@ -3464,7 +3643,8 @@ class AgentlensApp(App):
             self.push_screen(ZoomScreen(key))
 
     def action_new_session(self) -> None:
-        self._new_dialog(goal=False)
+        if not self._needs_claude_code():
+            self._new_dialog(goal=False)
 
     def _new_dialog(self, goal: bool) -> None:
         """The dialog n and G open, for a session or a goal. While the coordinator is on, it offers
@@ -3504,7 +3684,8 @@ class AgentlensApp(App):
             self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Experimental.",
                         title="The coordinator is off")
             return
-        self._new_dialog(goal=True)
+        if not self._needs_claude_code():
+            self._new_dialog(goal=True)
 
     def start_goal(self, cwd: str, text: str, mode: str, space: str, *, title: str = "", note: str = "",
                    by: str = "", focus: bool = True) -> DrivenSession | None:
@@ -3684,7 +3865,7 @@ class AgentlensApp(App):
         session = self._focused_session()
         if session is None:
             return
-        if self.elsewhere(session, "open it in Claude Code there."):
+        if self.elsewhere(session, "open it in Claude Code there.") or self._cant(session, providers.START):
             return
         driven = self.driven.get(session.session_id)
         if driven is not None:
@@ -4229,13 +4410,19 @@ class AgentlensApp(App):
         needs = len(needing)
         working = sum(1 for s in sessions if s.state == WORKING)
         background = sum(1 for s in sessions if s.state == BACKGROUND)
+        read_only = sum(1 for s in sessions if s.provider != providers.CLAUDE)
         if needing != self._needing:
             self._needing = needing
             self.refresh_bindings()  # show or hide j in the footer
         text = Text()
         # Clickable while it counts something, like j.
         text.append(f"{needs} need you", style=Style(bold=True, meta={"@click": "app.jump"}) if needs else "dim")
-        text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions)} open")
+        text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only} open")
+        if read_only:  # recent: whether they're open isn't known
+            text.append(f"  ·  {read_only} from Codex")
+        if self._codex_error:  # with the ones it read before, if it did
+            text.append("  ·  ")
+            text.append("can't read Codex", style=self.palette.error)
         if answered := self.pilot_new():  # clickable, like the count of those that need you
             text.append("  ·  ")
             text.append(f"autopilot answered {answered}",
@@ -4285,7 +4472,7 @@ class AgentlensApp(App):
                     and self.current_space not in self.space_of.values()):
                 message = f"No sessions in {self.current_space}. {keys_mod.name('new-session')} starts one here; {spaces}."
             elif not sessions:
-                message = "No open Claude Code sessions. Start one and it appears here."
+                message = self._nothing_open()
             else:
                 filter_key = keys_mod.name("toggle-working" if self.only_working else "toggle-filter")
                 message = f"Nothing to show in this view. {spaces}, {filter_key} shows everything again."
@@ -4298,6 +4485,17 @@ class AgentlensApp(App):
         else:
             for widget in empty:
                 widget.remove()
+
+    def _nothing_open(self) -> str:
+        if not self.config.shows(providers.CODEX):
+            return "No open Claude Code sessions. Start one and it appears here."
+        if not self._codex_current and not self._codex_error:
+            return f"Looking for your {self._whose()} sessions…"
+        if self._codex_error:
+            found = f"Codex's couldn't be read: {self._codex_error}"
+        else:
+            found = "No session was active in Codex in the past day. Start one there and it appears here."
+        return found if not self.config.shows(providers.CLAUDE) else f"No open Claude Code sessions. {found}"
 
     # Layout and navigation ----------------------------------------------------------------
 
@@ -4429,7 +4627,8 @@ class AgentlensApp(App):
         session = self._focused_session()
         if session is None:
             return
-        if self.elsewhere(session, "its autopilot is set in the agentlens there."):
+        if self.elsewhere(session, "its autopilot is set in the agentlens there.") or self._cant(
+                session, providers.MESSAGE):
             return
         driven = self.driven.get(session.session_id)
         if driven is None:
@@ -4463,7 +4662,8 @@ class AgentlensApp(App):
 
     def action_attach(self) -> None:
         session = self._focused_session()
-        if session is None or self.elsewhere(session, "attach to it there."):
+        if session is None or self.elsewhere(session, "attach to it there.") or self._cant(
+                session, providers.BACKGROUND):
             return
         if session.kind != "background":
             self.notify(
@@ -4500,10 +4700,11 @@ class AgentlensApp(App):
     def action_copy_reply(self) -> None:
         session = self._focused_session()
         reply = next((e.detail or e.text for e in reversed(session.feed) if e.kind == "claude"), "") if session else ""
+        speaker = providers.get(session.provider if session else providers.CLAUDE).speaker
         if not reply:
-            self.notify("Nothing from Claude to copy yet.", timeout=3)
+            self.notify(f"Nothing from {speaker} to copy yet.", timeout=3)
             return
-        self.copy_to_clipboard(reply, "Claude's last reply")
+        self.copy_to_clipboard(reply, f"{speaker}'s last reply")
 
     def open_link(self, href: str, widget: Widget | None = None) -> None:
         """A link you clicked: web pages open in your browser, files in your editor. Anything
@@ -4604,7 +4805,7 @@ class AgentlensApp(App):
         self._paint_usage()
 
     def _remote_usage(self, machine: remote_mod.RemoteMachine, message: dict) -> None:
-        if self.is_running and self.config.usage_minutes > 0:
+        if self.is_running and self.usage_on():
             self._adopt_usage(message, machine.name)
 
     def _remote_budget(self, machine: remote_mod.RemoteMachine) -> None:
@@ -4629,11 +4830,11 @@ class AgentlensApp(App):
 
     def _link_wall(self) -> tuple[dict[str, LiveSession], dict[str, dict]]:
         """This machine's own sessions on the wall, not other machines' shown here: what a link shows of it."""
-        own = {key: s for key, s in self.sessions.items() if not s.machine}
+        own = {key: s for key, s in self.sessions.items() if not s.machine and s.provider == providers.CLAUDE}
         return own, {key: link_mod.encode_driven(d) for key, d in self.driven.items() if key in own}
 
     def _link_usage(self) -> dict | None:
-        if self.config.usage_minutes <= 0:
+        if not self.usage_on():
             return None  # the meter is off here: nothing to share, and nothing taken from the other machine
         return link_mod.encode_usage(self.usage, self._usage_at, self.usage_from)
 
@@ -4642,7 +4843,7 @@ class AgentlensApp(App):
         its usage reading."""
         kind = message.get("type")
         if kind == "usage":
-            if self.config.usage_minutes > 0:
+            if self.usage_on():
                 self._adopt_usage(message, str(message.get("from") or "another machine"))
             return []
         driven = self.driven.get(str(message.get("key") or ""))
@@ -4679,11 +4880,15 @@ class AgentlensApp(App):
 
     # Plan usage ------------------------------------------------------------------------------
 
+    def usage_on(self) -> bool:
+        """Whether the usage meter is: it's Claude Code's, so not while its sessions aren't picked."""
+        return self.config.usage_minutes > 0 and self.config.shows(providers.CLAUDE)
+
     def _schedule_usage(self) -> None:
         if self._usage_timer is not None:
             self._usage_timer.stop()
         self._usage_timer = None
-        if self.config.usage_minutes > 0:
+        if self.usage_on():
             self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_tick)
 
     @work(thread=True, exclusive=True, group="usage-tick")
