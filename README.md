@@ -239,6 +239,13 @@ there, all of its sessions can only be read. What needs that machine stays there
 agentlens says so: bringing a session into agentlens, opening a file or its folder in your
 editor, Claude Code in this terminal, attaching to a background session, its autopilot.
 
+In that machine's space, `n` starts a session there: you give a folder of that machine's (the
+dialog offers the one of its session you're on), and its agentlens runs the session, which
+comes onto the wall here and is the pane you're in. For that, agentlens has to be running
+there when this one connects to it, and be as new as this one; when it isn't, or the machine
+can't be reached, agentlens says so and starts nothing. A goal's lead runs on this machine, so `G` there asks you to pick This
+PC or a space first.
+
 Plan usage counts all of them. Your plan's limits are the same wherever you ask, so the
 meter shows the newest reading from any of your machines, and the usage view (`U`) says
 which one it's from. While another machine has checked lately, this one doesn't ask: each
@@ -1018,7 +1025,8 @@ And to [your other machines](#your-other-machines), if you list any, through `ss
 from them if they list this one: what each one's wall shows (its sessions, their
 conversations as far back as its panes have them, the files they changed, their
 subagents), its plan usage reading, and what its sessions cost this month. What you type
-into a session there goes there. Nothing of it goes anywhere else. None unless you list
+into a session there goes there, as does a session you start there: its folder, first
+message and the images pasted with it, mode and model. Nothing of it goes anywhere else. None unless you list
 a machine.
 
 ## Command line

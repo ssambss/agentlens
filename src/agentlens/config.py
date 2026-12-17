@@ -75,7 +75,8 @@ HEADER = """\
 #       ssh: me@mursu.example.com
 #       command: cd ~/src/agentlens && uv run agentlens link
 #   ssh has to sign in without asking (a key), and agentlens has to be installed there. While agentlens
-#   runs there, you can type into the sessions it runs; otherwise they can only be read.
+#   runs there, you can type into the sessions it runs and start new ones there from its space;
+#   otherwise they can only be read.
 """
 
 # How far back History goes, as the settings screen offers it: days, and what that is.

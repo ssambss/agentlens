@@ -19,11 +19,13 @@ from test_tui import entry, until
 from agentlens import budget as budget_mod
 from agentlens import config as config_mod
 from agentlens import link, remote
+from agentlens import tui as tui_mod
 from agentlens import usage as usage_mod
 from agentlens.driver import PERMISSION, WAITING
 from agentlens.live import LiveSession
 from agentlens.model import Event, FileChange, Span
 from agentlens.tui import AgentlensApp, DrivenPane, SessionPane, SpacesTree
+from agentlens.tui_driven import MessageBox, NewSessionScreen
 
 
 def ev(minute: float, kind: str = "claude", body: str = "", **kw) -> Event:
@@ -87,13 +89,13 @@ def test_the_wall_goes_across_once_then_only_what_changed():
 class FakeMachine:
     """What another machine's agentlens says over a link, and what it was told."""
 
-    def __init__(self) -> None:
+    def __init__(self, driving: bool = True) -> None:
         self.sessions: dict[str, LiveSession] = {}
         self.driven: dict[str, dict] = {}
         self.usage: dict | None = None
         self.told: list[dict] = []
         self.server = link.LinkServer(link.Host(wall=lambda: (self.sessions, self.driven), usage=lambda: self.usage,
-                                                command=self.command), machine="mursu")
+                                                command=self.command, driving=driving), machine="mursu")
 
     def command(self, message: dict) -> list[dict]:
         self.told.append(message)
@@ -249,12 +251,89 @@ def test_your_machines_are_in_the_spaces_list_each_showing_its_own_sessions(proj
             assert "machine: This PC" in str(app.query_one("#where").render())
             await pilot.press("]")
             assert app.current_space == "machine:mursu" and shown() == ["r-mursu-term-1", "r-mursu-term-2"]
-            assert app._new_session_folder() != "/home/me/src/demo"  # a session started from here runs on this PC
+            assert app._new_session_folder() != "/home/me/src/demo"  # one started here, from This PC's, isn't there
             # It can't be reached: its entry says so, rather than that it has none.
             await fake.server.close()
             await until(pilot, lambda: "▶ mursu  can't reach" in rows())
             assert config_mod.load(isolated_home / "config.yaml").last_space == "machine:mursu"
     asyncio.run(go())
+
+
+def test_n_in_another_machines_space_starts_the_session_there(projects, isolated_home, tmp_path):
+    fake = FakeMachine()
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"term-1": session("term-1")}
+    app = viewer(projects, isolated_home, fake)
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: "r-mursu-term-1" in app.sessions)
+            app._set_space("machine:mursu")
+            app.action_new_session()
+            await until(pilot, lambda: isinstance(app.screen, NewSessionScreen) and app.screen.query("#new-prompt"))
+            await pilot.pause()
+            dialog = app.screen
+            assert dialog._title().plain == "New session on mursu" and not dialog.query("#new-browse")
+            assert dialog._folder() == "/home/me/src/demo"  # its session's, a path of that machine's as it is
+            dialog.query_one("#new-prompt", MessageBox).value = "fix the build"
+            dialog._start()
+            await until(pilot, lambda: fake.told)
+            assert fake.told == [{"type": "open", "cwd": "/home/me/src/demo", "prompt": "fix the build", "images": [],
+                                  "mode": "default", "model": None}]
+            assert app.driven == {} and app.current_space == "machine:mursu"  # nothing started on this PC
+
+            # Its agentlens starts it there: it comes onto the wall here, and is the pane you're in.
+            fake.sessions = {**fake.sessions, "d-new": session("d-new", state="working", kind="agentlens")}
+            fake.driven = {"d-new": {**permission(), "pending": None}}
+            await until(pilot, lambda: getattr(app.focused, "session_id", None) == "r-mursu-d-new")
+            assert app._opening == {}
+
+            # One that comes on long after you asked is that machine's own: you stay where you are.
+            app._opening["mursu"] = (set(fake.driven), time.monotonic() - tui_mod.OPENING_SECONDS - 1)
+            fake.sessions = {**fake.sessions, "d-late": session("d-late", kind="agentlens")}
+            fake.driven = {**fake.driven, "d-late": {**permission(), "pending": None}}
+            await until(pilot, lambda: "r-mursu-d-late" in app.sessions)
+            await pilot.pause(0.1)
+            assert getattr(app.focused, "session_id", None) == "r-mursu-d-new" and app._opening == {}
+        await fake.server.close()
+    asyncio.run(go())
+
+
+def test_n_in_another_machines_space_starts_nothing_here_when_its_agentlens_cant(projects, isolated_home, tmp_path):
+    fake = FakeMachine(driving=False)  # `link` reading its sessions, with no agentlens running there
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"term-1": session("term-1")}
+    app = viewer(projects, isolated_home, fake, coordinator=True)
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: "r-mursu-term-1" in app.sessions)
+            app._set_space("machine:mursu")
+            app.action_new_session()
+            await pilot.pause()
+            assert not isinstance(app.screen, NewSessionScreen) and app.driven == {} and fake.told == []
+            assert any(n.title == "Can't start a session on mursu" and "wasn't running on mursu" in n.message
+                       for n in app._notifications)
+            app.action_new_goal()  # a goal's lead would run on this PC
+            await pilot.pause()
+            assert not isinstance(app.screen, NewSessionScreen) and app.driven == {}
+            assert any(n.title == "Not on mursu" for n in app._notifications)
+        await fake.server.close()
+    asyncio.run(go())
+
+
+def test_a_machine_says_when_a_session_cant_start_there():
+    machine = remote.RemoteMachine(config_mod.Machine("mursu", "me@mursu"))
+    assert "can't reach mursu" in machine.cannot_start()
+    machine.handle({"type": "hello", "protocol": link.PROTOCOL, "machine": "mursu", "driving": False})
+    assert "wasn't running on mursu" in machine.cannot_start()
+    machine.handle({"type": "hello", "protocol": 1, "machine": "mursu", "driving": True})
+    assert "too old" in machine.cannot_start()
+    machine.handle({"type": "hello", "protocol": link.STARTS_SESSIONS, "machine": "mursu", "driving": True})
+    assert machine.cannot_start() == ""
+    assert machine.open_session("/home/me/src/demo", "go", [], "plan", None) is False  # nothing to send it on
 
 
 def test_another_machines_usage_reading_and_spending_count_here(projects, isolated_home, tmp_path, monkeypatch):
@@ -349,6 +428,46 @@ def test_another_machine_sees_the_sessions_run_here_and_answers_them(projects, t
             writer.write(link.line({"type": "send", "key": "d-gone", "text": "hello"}))
             notice = await read_message(reader, "notice")
             assert "isn't open" in notice["text"]
+            writer.close()
+    asyncio.run(go())
+
+
+def test_a_session_another_machine_asks_for_starts_here(projects, tmp_path):
+    app, folder, fakes = app_with_session(projects, tmp_path, {"go": [reply("on it"), done()]})
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: app.link is not None)
+            reader, writer = await asyncio.open_connection("127.0.0.1", app.link.port, limit=link.LINE_LIMIT)
+            writer.write(link.line({"type": "auth", "token": app.link.token}))
+            await read_message(reader, "hello")
+            writer.write(link.line({"type": "open", "cwd": str(tmp_path / "nowhere"), "prompt": "go", "images": [],
+                                    "mode": "plan", "model": None}))
+            notice = await read_message(reader, "notice")
+            assert "No such folder" in notice["text"] and app.driven == {}
+            # Nor a relative path, or the home of someone with none (which Linux's Path raises on): said, not dropped.
+            for typed in ("repo", "~nobody-agentlens-knows/src"):
+                writer.write(link.line({"type": "open", "cwd": typed, "prompt": "go", "images": [], "mode": "plan",
+                                        "model": None}))
+                notice = await read_message(reader, "notice")
+                assert "No such folder" in notice["text"] and typed in notice["text"] and app.driven == {}
+
+            writer.write(link.line({"type": "open", "cwd": str(folder), "prompt": "go", "images": [],
+                                    "mode": "plan", "model": None}))
+            await until(pilot, lambda: len(app.driven) == 1)
+            [driven] = app.driven.values()
+            assert Path(driven.cwd) == folder and driven.permission_mode == "plan"
+            await until(pilot, lambda: driven.events and driven.events[-1].text == "on it")
+            wall = await read_message(reader, "wall")
+            while driven.key not in (wall.get("driven") or {}):
+                wall = await read_message(reader, "wall")  # it's on the other machine's wall, typeable there
+
+            # A mode this machine doesn't start sessions in isn't taken: its own default is.
+            writer.write(link.line({"type": "open", "cwd": str(folder), "prompt": "", "images": [],
+                                    "mode": "bypassPermissions", "model": None}))
+            await until(pilot, lambda: len(app.driven) == 2)
+            [second] = [d for d in app.driven.values() if d is not driven]
+            assert second.permission_mode == app.config.default_mode
             writer.close()
     asyncio.run(go())
 

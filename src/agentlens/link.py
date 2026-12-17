@@ -9,11 +9,12 @@ signing in and the encryption.
 What goes out: the wall this agentlens shows (its sessions, their states, their conversations as
 far back as its panes have them, the files they changed, their subagents), its plan usage reading,
 and, when asked, what this machine's sessions cost this month. What comes in: your messages and
-answers for the sessions it runs, and the other machine's usage reading. With no agentlens running
-here, `link` reads the open sessions itself, and they can only be read.
+answers for the sessions it runs, sessions you start here from this machine's space on the other
+wall, and the other machine's usage reading. With no agentlens running here, `link` reads the open
+sessions itself, and they can only be read.
 
 One JSON object a line. `link` first sends the app {"type": "auth", "token": ...}. The machine that
-has the sessions then says {"type": "hello", "protocol": 1, "machine": "mursu", "driving": true}, and
+has the sessions then says {"type": "hello", "protocol": 2, "machine": "mursu", "driving": true}, and
 sends its wall: everything at first, then only what changed (see Publisher).
 """
 
@@ -42,7 +43,8 @@ from agentlens.live import LiveSession, LiveSubagent
 from agentlens.model import Event, FileChange, Span
 from agentlens.preferences import home, write_whole
 
-PROTOCOL = 1
+PROTOCOL = 2
+STARTS_SESSIONS = 2  # the protocol from which a machine starts a session the other one asks for ("open")
 TICK = 0.25  # how often the app looks for changes to its wall to send
 ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no agentlens running here
 # How many of a session's latest conversation events go across: the panes and a zoomed-in session
