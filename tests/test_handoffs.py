@@ -485,7 +485,8 @@ def test_what_is_kept_is_the_task_and_no_conversation(lens, tmp_path):
     lens.handoffs.finish("split-parser", session, RESULT)
     (row,) = json.loads((tmp_path / "handoffs.json").read_text(encoding="utf-8"))["handoffs"]
     assert set(row) == {"brief", "goal_id", "state", "why", "runtime", "session_id", "earlier_sessions", "questions",
-                        "result", "late", "submitted", "changed", "caller", "picked", "chosen_by"}
+                        "result", "late", "submitted", "changed", "caller", "picked", "chosen_by", "turns", "last_turn",
+                        "go_ahead"}
     assert handoffs_mod.TEXT_CHARS <= 4000
 
 

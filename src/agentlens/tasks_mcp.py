@@ -64,8 +64,9 @@ TOOLS = [
                                                        "way: nothing is handed over"}},
           optional=("runtime", "check")),
     _tool("task_status", "How a task stands",
-          "How a task stands now: its state, what it's blocked on, its questions with their numbers, and whether its "
-          "result is in.", {"task_id": TASK_ID}, readOnlyHint=True),
+          "How a task stands now: its state, what it's blocked on, its questions with their numbers, whether its "
+          "result is in, and what it has used: its turns, and its replies' tokens by model, as its program reported "
+          "them. Asking takes no turn of it.", {"task_id": TASK_ID}, readOnlyHint=True),
     _tool("task_result", "A task's result",
           "What came of a task: a summary, the files changed, the checks, the pull request and what's open.",
           {"task_id": TASK_ID}, readOnlyHint=True),

@@ -21,7 +21,8 @@ a folder, and what's in it counts too. With none listed, every task is turned do
 for a session to start there on each task that comes in, with the project's own Claude Code settings and hooks, as
 any session there has.
 
-In `~/.agentlens/config.yaml` those are, with [who does them](#who-does-it), which you can leave out:
+In `~/.agentlens/config.yaml` those are, with [who does them](#who-does-it) and [how far one goes without
+you](#what-it-uses-and-how-far-it-goes-without-you), which you can leave out:
 
 ```yaml
 handoffs: true
@@ -30,6 +31,7 @@ handoff_projects:
 handoff_worker: claude
 handoff_workers:
   D:/work/demo: claude
+handoff_turns: 10
 ```
 
 They're this computer's alone. Export leaves them all out, an import can't set them, and neither do the coordinator
@@ -103,6 +105,36 @@ left open. **That's the session's own account**: agentlens doesn't run the check
 Its pane is on the wall like any other, marked `handed over`. Type in it whenever you like: that answers what it had
 asked. A turn that ends with neither a question nor a report waits for you.
 
+## What it uses, and how far it goes without you
+
+**Its turns** are counted by agentlens: each time its session ends one, counted once however often that's told
+(Claude Code gives each turn's end an id), and kept in `handoffs.json`, so the count holds after a restart. Only its
+own sessions' turns count, a try after one that failed too: never those of the program that handed it over, even if
+that's Claude Code as well.
+
+**What its replies used** is what its program reported, in its sessions' transcripts on this computer, its
+subagents' with them: by model, the tokens in, read from the cache, written to it, and out. A reply is counted once,
+though a transcript writes it more than once and a resumed or forked session repeats it. What isn't known says
+unknown, and is never taken for none: a count a reply didn't give, a session whose transcript isn't here (not written
+yet, deleted, on another machine), or a program agentlens can't read that of (Codex, which can't do a task yet).
+
+You'll find both in the task's status (`usage`, for whoever asks), under **Tasks handed over** in Usage (`U`), and on
+the cards of its result and of one that has had its turns. They're apart from **your plan's usage**, at the top of
+Usage as before: a task's counts are never a share of that, which is all you run in that program, and nothing is
+priced. Asking how a task stands reads its record and those files: no model is asked, and no turn is taken.
+
+**Without you** (`handoff_turns`), under Experimental, is off unless you pick a number of turns. Once a task's
+sessions have had that many since you last had it go on, nothing more starts for it by itself: an answer from the
+program that handed it over is kept for it, and one that waited for room waits on. For whoever asks it's `blocked` then,
+saying why, and waits on you. Its card in Decisions lets it go on, with as many again and what was kept, or cancels
+it. Whatever you do yourself to have it go on counts as that too: your answer to it, sending its result back, trying
+it again or having it carry on, typing in its pane. A turn its session starts by itself, as work it left going in the
+background finishes, isn't stopped: it's counted.
+
+**A plan's window is its own program's.** The coordinator's limit of 80% of your five-hour window is Claude Code's,
+so it holds up only a task that Claude Code does. agentlens doesn't read another program's window, so that doesn't
+hold one up.
+
 ## From Codex
 
 Codex starts `agentlens task mcp` itself, an [MCP server](https://developers.openai.com/codex/mcp) that gives it five
@@ -126,7 +158,7 @@ A conversation has the tools it started with, so start a new one after turning t
 | Tool | What it does |
 |---|---|
 | submit_task | Hands over a [brief](#a-brief), which starts it, and says how it stands. It doesn't wait for it |
-| task_status | Its state, who it waits on, who does it, its questions with their numbers, and whether its result is in |
+| task_status | Its state, who it waits on, who does it, its questions with their numbers, whether its result is in, and what it has used |
 | task_result | The summary, the change, the files changed, the checks, the pull request, open questions |
 | reply_to_task | Answers a question, by its number |
 | cancel_task | It's not wanted any more: the work stops |
@@ -229,9 +261,10 @@ it's context for the task, not a conversation.
 - **The program that does it** is settled as it first starts, and kept apart from what the brief asked for.
 - **Its session's id is kept before it starts**, and Claude Code starts under that id. So whatever stops in
   between, it goes on in that session. A new one is only started for a task that failed.
-- **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window. One that
-  isn't accepted yet counts, as its session is open. A task over a limit starts once there's room, while agentlens
-  stays open. After a restart it's yours to start.
+- **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window, for a
+  task that Claude Code does. One that isn't accepted yet counts, as its session is open. A task over a limit starts
+  once there's room, while agentlens stays open. After a restart it's yours to start. With [Without
+  you](#what-it-uses-and-how-far-it-goes-without-you) set, there's that too.
 - **After a restart** its session is back in its pane, paused, as all of yours are. You have it carry on in Decisions,
   or by typing to it.
 - **With several agentlenses open**, programs reach the one opened last. A task whose session is in another goes on
@@ -284,5 +317,6 @@ It opens a stand-in for agentlens in a folder of its own, and prints the command
 the lines to give Codex. Its worker asks one question, and reports once that's answered. Trying it from Codex uses
 your Codex plan, as any conversation does.
 
-The code is `src/agentlens/handoffs.py` (the brief and the record), `workers.py` (who does it, and what stops for you),
-`handoff_cards.py` (the cards in Decisions), `tasks.py` (asking, and agentlens's answers) and `tasks_mcp.py` (the tools).
+The code is `src/agentlens/handoffs.py` (the brief and the record, its turns and their limit), `workers.py` (who does
+it, and what stops for you), `handoff_cards.py` (the cards in Decisions), `tasks.py` (asking, and agentlens's answers),
+`tasks_mcp.py` (the tools) and `metrics.py` (what its replies used).

@@ -334,12 +334,13 @@ def test_the_help_has_it_only_once_its_on(isolated_home, capsys):
 
 def test_none_of_its_settings_is_in_an_export_and_an_import_sets_none(tmp_path, project):
     mine = config_mod.Config(handoffs=True, handoff_projects=[str(project)], handoff_worker="codex",
-                             handoff_workers={str(project): "codex"})
+                             handoff_workers={str(project): "codex"}, handoff_turns=10)
     exported = settings_file.export(mine, tmp_path / "export.yaml")
     said = exported.read_text(encoding="utf-8")
     assert "handoff" not in said
     exported.write_text(said.replace("settings:", "settings:\n  handoffs: true\n  handoff_projects: ['C:/']\n"
-                                     "  handoff_worker: codex\n  handoff_workers: {'C:/': codex}", 1), encoding="utf-8")
+                                     "  handoff_worker: codex\n  handoff_workers: {'C:/': codex}\n  handoff_turns: 1",
+                                     1), encoding="utf-8")
     assert not [name for name in settings_file.read(exported).changes(config_mod.Config()) if "handoff" in name]
 
 

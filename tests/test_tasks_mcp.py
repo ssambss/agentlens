@@ -134,7 +134,7 @@ def test_the_documents_setup_commands_and_errors_are_the_ones_there_are():
     (settings,) = re.findall(r"```yaml\n(.+?)```", DOC, re.S)
     cfg = config_mod.parse(yaml.safe_load(settings))
     assert cfg.handoffs and cfg.handoff_projects == ["D:/work/demo"]
-    assert (cfg.handoff_worker, cfg.handoff_workers) == ("claude", {"D:/work/demo": "claude"})
+    assert (cfg.handoff_worker, cfg.handoff_workers, cfg.handoff_turns) == ("claude", {"D:/work/demo": "claude"}, 10)
     for name in workers.TOOLS:
         assert f"`{name}`" in DOC
 
