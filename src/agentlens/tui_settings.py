@@ -37,6 +37,7 @@ OWN_EDITOR = "own"  # the editor option for a command of your own
 JUDGE = ""  # the style option that leaves it to agentlens, from your sessions
 AT_TIMES = "times"  # the alerts option for batches at times of day you type
 AS_ANY, AS_ANY_LABEL = "", "As above"  # a project's tasks go to the program any task does
+TURN_CHOICES = [("No limit", 0), ("5 turns", 5), ("10 turns", 10), ("20 turns", 20), ("50 turns", 50)]
 USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), ("Every 5 minutes", 5.0),
                  ("Every 10 minutes", 10.0), ("Every 15 minutes", 15.0), ("Every 30 minutes", 30.0)]
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
@@ -106,6 +107,9 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         budgets = [("No budget", 0.0)] + [(f"${d:,.0f} a month", d) for d in budget_mod.CHOICES]
         if cfg.budget_dollars not in [d for _, d in budgets]:
             budgets.append((f"${cfg.budget_dollars:,.0f} a month", cfg.budget_dollars))
+        turns = list(TURN_CHOICES)
+        if cfg.handoff_turns not in [n for _, n in turns]:
+            turns.append((f"{cfg.handoff_turns} turns", cfg.handoff_turns))
         history = [(label, days) for days, label in config_mod.HISTORY_WINDOWS.items()]
         if cfg.history_days not in config_mod.HISTORY_WINDOWS:
             history.append((f"Past {cfg.history_days} days", cfg.history_days))
@@ -290,6 +294,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                              compact=True, id="set-handoff-project-worker"), id="set-handoff-by-project")
             own.display = cfg.handoffs and bool(listed)
             yield own
+            limit = row("Without you", Select(turns, value=cfg.handoff_turns, allow_blank=False, compact=True,
+                                              id="set-handoff-turns"), id="set-handoff-limit")
+            limit.display = cfg.handoffs
+            yield limit
             yield Static(id="set-handoff-note", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
@@ -515,9 +523,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._set("handoff_workers", {**picked, **({str(project): str(event.value)} if event.value else {})})
         self._show_handoffs()
 
+    @on(Select.Changed, "#set-handoff-turns")
+    def _handoff_turns(self, event: Select.Changed) -> None:
+        if event.value != self._app.config.handoff_turns:
+            self._set("handoff_turns", int(event.value))  # type: ignore[arg-type]
+            self._show_handoffs()
+
     def _show_handoffs(self) -> None:
         cfg = self._app.config
-        for row_id in ("#set-handoff-own", "#set-handoff-by"):
+        for row_id in ("#set-handoff-own", "#set-handoff-by", "#set-handoff-limit"):
             self.query_one(row_id).display = cfg.handoffs
         self.query_one("#set-handoff-by-project").display = cfg.handoffs and bool(cfg.handoff_projects)
         if self._listed != cfg.handoff_projects:
@@ -530,6 +544,13 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 "a task as it comes in. A push, a merge, a pull request and anything beyond the brief wait for you, "
                 f"and you accept the result in Decisions ({keys_mod.name('decisions')}). One whose program can't do it "
                 "waits too, and never goes to another. Export leaves this out, and nothing in a project can turn it on.")
+        if cfg.handoffs:
+            note += (f" What each task used, as its program reported it, is under Usage ({keys_mod.name('usage')}), "
+                     "apart from your plan's.")
+        if cfg.handoffs and cfg.handoff_turns:
+            note += (f" Once a task has had {cfg.handoff_turns} turns without you, nothing more starts for it by "
+                     "itself, an answer from the program that handed it over included, until you let it go on, in "
+                     "Decisions.")
         lost = [p for p in cfg.handoff_projects if (folder := tasks_mod.whole(p)) is None or not folder.is_dir()]
         used = dict.fromkeys([cfg.handoff_worker, *(cfg.handoff_workers.get(p) or cfg.handoff_worker
                                                     for p in cfg.handoff_projects)])

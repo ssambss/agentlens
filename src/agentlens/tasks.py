@@ -24,6 +24,7 @@ from typing import Any
 from agentlens import config as config_mod, link, providers, workers
 from agentlens.handoffs import (BLOCKED, CALLER as WHO_ASKED, CANCELLED, QUEUED, REVIEW, RUNNING, USER, Brief,
                                 BriefError, Handoff, HandoffError, Handoffs, UnknownTask, UsersToAnswer)
+from agentlens.metrics import Used
 
 OPS = ("submit", "status", "result", "reply", "cancel")
 ANSWER_SECONDS = 15.0  # longer than agentlens waits for its turn with the file (handoffs.LOCK_SECONDS)
@@ -214,12 +215,16 @@ def _result(handoff: Handoff, handoffs: Handoffs) -> dict:
 
 def view(handoff: Handoff, handoffs: Handoffs) -> dict:
     """A task as it stands, for whoever asks. Not its session's id: a program has no use for that here. One whose
-    session waits on you for something its record doesn't have, as a permission, is blocked for whoever asks."""
-    brief, on_you = handoff.brief, handoffs.on_you(handoff)
+    session waits on you for something its record doesn't have, as a permission, or that has had its turns without you,
+    is blocked for whoever asks. Reading it starts nothing, and no model is asked: what it used is what its sessions
+    reported, read from their transcripts."""
+    brief, on_you, paused = handoff.brief, handoffs.on_you(handoff), handoffs.paused(handoff)
     return {
         "task_id": brief.task_id, "linear": brief.linear, "repository": brief.repository,
-        "state": BLOCKED if on_you else handoff.state,
-        "why": on_you or (NOT_OPEN_HERE if handoffs.not_open(handoff) else handoff.why),
+        "state": BLOCKED if on_you or paused else handoff.state,
+        "why": on_you or (NOT_OPEN_HERE if handoffs.not_open(handoff) else "") or (
+            paused if handoff.state != BLOCKED else "") or handoff.why,
+        "paused": paused,  # it has had its turns without the user: nothing more starts for it until they say
         "waiting_on": handoffs.waiting_on(handoff),  # who has to do something for it to go on: the user, or the caller
         "caller": handoff.caller, "role": brief.role,  # who handed it over, and what they are to it
         "asked_for": brief.runtime, "worker": handoff.runtime,  # the program the brief named, and the one that does it
@@ -229,7 +234,18 @@ def view(handoff: Handoff, handoffs: Handoffs) -> dict:
                       for q in handoff.questions],
         "has_result": handoff.result is not None or handoff.late is not None,
         "submitted": handoff.submitted, "changed": handoff.changed,
+        "usage": usage(handoff, handoffs),
     }
+
+
+def usage(handoff: Handoff, handoffs: Handoffs) -> dict:
+    """What it has used, as its program reported it: its turns, counted by agentlens, and its replies' tokens by
+    model, None where that isn't known. Never a share of the user's plan, which is that program's, across all they
+    run, and never a cost."""
+    used = handoffs.usage(handoff)
+    return {"runtime": handoff.runtime, "sessions": len(handoff.earlier_sessions) + bool(handoff.session_id),
+            "turns": handoff.turns, "turns_without_user": handoff.turns - handoff.go_ahead,
+            "turn_limit": handoffs.limit() or None, "models": None if used is None else [u.row() for u in used]}
 
 
 def told(message: dict, said: dict) -> tuple[str, str] | None:
@@ -308,22 +324,41 @@ def describe(said: dict) -> str:
         if question.get("options"):
             lines.append(f"It offers: {'; '.join(question['options'])}.")
     if waiting_on == WHO_ASKED:
-        lines.append("It goes on once each is replied to, by its number.")
+        lines.append("It goes on once each is replied to, by its number." if not task.get("paused") else
+                     "A reply to each, by its number, is kept, and reaches it once the user lets it go on.")
     elif task["state"] == BLOCKED and waiting:
         lines.append("Only they can answer that one: tell them it waits.")
     for question in task["questions"]:
         if question["replied"]:
             lines.append(f"Question {question['number']}, replied to: {question['text']}")
             lines.append(f"{'The user said' if question.get('replied_by') == USER else 'Reply'}: {question['reply']}")
+    if task.get("paused") and task["why"] != task["paused"]:
+        lines.append(f"Paused: {task['paused']}")
     if task["has_result"]:
         lines.append("Its result is in. The user accepts it in agentlens, or sends it back." if task["state"] == REVIEW
                      else "It has a result.")
+    if task.get("usage"):  # an agentlens from before this, open still, doesn't say it
+        lines.append(used_in_words(task["usage"]))
     by = f"Handed over by {task['caller'] or 'a program that gave no name'}, as {task['role']}"
     # An agentlens from before this, open still, says only which program, once there is one.
     selection = task.get("selection") or {"program": task["worker"] or "not settled", "from": ""}
     lines.append(f"{by}, for {task['linear']} in {task['repository']}. "
                  f"{'Done by' if task['worker'] else 'To be done by'}: {_chosen(selection)}.")
     return "\n".join(lines)
+
+
+def used_in_words(said: dict) -> str:
+    """'Used: 12 turns, 3 of 10 since the user last had it go on.' and each model's replies, as its program reported
+    them."""
+    turns = f"{said['turns']} {'turn' if said['turns'] == 1 else 'turns'}"
+    if said.get("turn_limit"):
+        turns += f", {said['turns_without_user']} of {said['turn_limit']} since the user last had it go on"
+    if said["models"] is None:
+        return f"Used: {turns}. What its replies used isn't known: agentlens can't read that of its sessions here."
+    if not said["models"]:
+        return f"Used: {turns}, and no model replies yet."
+    return f"Used: {turns}. As its program reported it, each reply once:\n" + "\n".join(
+        f"- {Used.from_row(row).in_words()}" for row in said["models"])
 
 
 def _chosen(selection: dict) -> str:

@@ -61,7 +61,9 @@ HEADER = """\
 #   ~/.agentlens/handoffs.json. Experimental. handoff_projects: the folders it takes them for, each with what's in it;
 #   none, and it takes none. handoff_worker: the program that does them (claude), unless the task's brief or your pick
 #   for it says another. handoff_workers: another one for a project, by its folder. One that can't do a task is never
-#   swapped for another. All of these are this PC's alone: they aren't in an export, and nothing in a project sets them.
+#   swapped for another. handoff_turns: the turns a task has without you; once it has had them, nothing more starts for
+#   it by itself until you let it go on, in b. 0, as it is unless you set it: no limit. All of these are this PC's
+#   alone: they aren't in an export, and nothing in a project sets them.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # batch_minutes, batch_times: with decision cards on, a session agentlens runs that starts needing you
@@ -294,6 +296,7 @@ class Config:
     handoff_projects: list[str] = field(default_factory=list)  # the folders it takes tasks for; none: it takes none
     handoff_worker: str = providers.CLAUDE  # the program that does them, unless the task or its project says another
     handoff_workers: dict[str, str] = field(default_factory=dict)  # a project's folder -> the program for its tasks
+    handoff_turns: int = 0  # the turns a task has without you, before it waits for you to let it go on; 0: no limit
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
     # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
@@ -433,6 +436,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         # As written, though agentlens may not know it: a task says so then, rather than going to another program.
         handoff_worker=_program(data.get("handoff_worker")) or defaults.handoff_worker,
         handoff_workers=_programs(data.get("handoff_workers")),
+        handoff_turns=_days(data.get("handoff_turns"), defaults.handoff_turns),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),

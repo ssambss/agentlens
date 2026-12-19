@@ -5,13 +5,20 @@ Adding a metric here makes it available to every rule pack without other code ch
 
 Scripted runs, a script starting `claude -p` over a list, are flagged `scripted` and left
 out of days, baselines, findings and the profile: they're not how you work with Claude.
+
+Apart from those, and in none of them: what a program reported its model replies used, by model (`Used`), for a
+task handed over (agentlens.handoffs). Not your plan's usage, nor a share of it, and not priced.
 """
 
 from __future__ import annotations
 
 import statistics
 from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 from agentlens.model import (
     ACTIVE_KINDS,
@@ -285,3 +292,90 @@ def _minutes(start: datetime, end: datetime) -> float:
 
 def _local_date(t: datetime) -> str:
     return t.astimezone().date().isoformat()
+
+
+# What was used, as reported ------------------------------------------------------------------------------------
+# What a program says each of its model replies used, by model: for a task handed over, its sessions'. Each reply is
+# counted once, by its id, though a transcript writes one several times and a resumed or forked session repeats
+# another's. A count that a reply didn't give is unknown (None), never taken for 0. This is apart from your plan's
+# usage (agentlens.usage), which is a share of a window across everything you run, and nothing here is priced: the
+# program's own reports are all there is. Nothing here goes into the entities above, nor into rules or the report.
+
+# What a reply's usage says, as Claude Code writes it, by what agentlens calls each.
+REPORTED = {"input": "input_tokens", "output": "output_tokens", "cache_read": "cache_read_input_tokens",
+            "cache_write": "cache_creation_input_tokens"}
+
+
+@dataclass
+class Used:
+    """One model's replies, and the tokens they reported. A count is None if a reply didn't give it."""
+
+    model: str
+    replies: int = 0
+    input: int | None = 0  # not from the cache
+    output: int | None = 0
+    cache_read: int | None = 0
+    cache_write: int | None = 0
+
+    def row(self) -> dict:
+        """For a program that asks: the counts by their names, None for one that isn't known."""
+        return {"model": self.model, "replies": self.replies, "input_tokens": self.input,
+                "output_tokens": self.output, "cache_read_tokens": self.cache_read,
+                "cache_write_tokens": self.cache_write}
+
+    @classmethod
+    def from_row(cls, row: dict) -> Used:
+        return cls(row["model"], row["replies"], row["input_tokens"], row["output_tokens"], row["cache_read_tokens"],
+                   row["cache_write_tokens"])
+
+    def in_words(self) -> str:
+        """'claude-opus-5-5: 40 replies, 1.2K in, 1.1M read from the cache, 20K written to it, 5.7K out'."""
+        from agentlens.live import token_count  # its way of writing them, as the wall has them
+
+        def count(n: int | None, what: str) -> str:
+            return f"{'unknown' if n is None else token_count(n)} {what}"
+
+        return (f"{self.model}: {self.replies} {'reply' if self.replies == 1 else 'replies'}, "
+                f"{count(self.input, 'in')}, {count(self.cache_read, 'read from the cache')}, "
+                f"{count(self.cache_write, 'written to it')}, {count(self.output, 'out')}")
+
+
+def by_model(replies: Iterable[tuple[str, Any]]) -> list[Used]:
+    """Each reply's (model, usage) summed by model, most replies first. A reply without its usage, or without one of
+    its counts, makes that count unknown for its model."""
+    found: dict[str, Used] = {}
+    for model, usage in replies:
+        used = found.setdefault(model, Used(model))
+        used.replies += 1
+        for name, reported in REPORTED.items():
+            n = usage.get(reported) if isinstance(usage, dict) else None
+            known = isinstance(n, int) and not isinstance(n, bool) and n >= 0
+            had = getattr(used, name)
+            setattr(used, name, had + n if known and had is not None else None)
+    return sorted(found.values(), key=lambda u: (-u.replies, u.model))
+
+
+class Reported:
+    """What sessions' transcripts say their replies used, kept for each file until it changes: as agentlens.budget's
+    Spend, asking again reads only what's new. `read(path)` gives a file's replies by their ids, each (model, usage)."""
+
+    def __init__(self, read: Callable[[Path], Mapping[str, tuple[str, Any]]]) -> None:
+        self.read = read
+        self._files: dict[Path, tuple[tuple[int, int], Mapping[str, tuple[str, Any]]]] = {}
+
+    def of(self, paths: Iterable[Path]) -> list[Used] | None:
+        """By model, each reply once across all of them. None if none of the files is there: not known."""
+        replies: dict[str, tuple[str, Any]] = {}
+        found = False
+        for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            found = True
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            hit = self._files.get(path)
+            if hit is None or hit[0] != stamp:
+                hit = self._files[path] = (stamp, self.read(path))
+            replies.update(hit[1])
+        return by_model(replies.values()) if found else None

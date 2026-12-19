@@ -295,6 +295,7 @@ class DrivenSession:
         self._asked: dict[str, list[dict]] = {}  # questions Claude asked, by call, until they're answered
         self._plans: dict[str, bool] = {}  # plan calls, by id, until answered: whether the plan is shown
         self.cost_usd = 0.0
+        self.result_id = ""  # the id Claude Code gave the last turn's end, so one told twice is one (handoffs)
         self.error: str | None = None
         self.parked = False  # restored from last time: connects to Claude Code when you next type
         self.remembered = False  # saved so agentlens restores it on the next launch
@@ -1112,6 +1113,7 @@ class DrivenSession:
                     event.tag, queued = "", True  # whatever was queued has been read by now
             self.session_id = getattr(message, "session_id", None) or self.session_id
             self.cost_usd += getattr(message, "total_cost_usd", None) or 0.0
+            self.result_id = str(getattr(message, "uuid", None) or "")
             failed = ""
             # A turn you stopped ends as an error too (Claude Code 2.1.318: error_during_execution, with its own
             # diagnostic): it didn't fail, so it shows none.
