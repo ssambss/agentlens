@@ -268,7 +268,8 @@ def test_a_program_can_read_a_result_and_has_no_way_to_accept_it(lens, tmp_path)
     session = started(lens, tmp_path)
     lens.handoffs.finish("split-parser", session, RESULT)
     said = tasks.answer({"op": "result", "task_id": "split-parser"}, lens.handoffs, [str(tmp_path)])
-    assert {k: v for k, v in said["result"].items() if k not in ("at", "after_cancelled")} == RESULT
+    assert {k: v for k, v in said["result"].items() if k not in ("at", "after_cancelled")} == {
+        **RESULT, "criteria": ["The tests pass", "The CLI works as before"], "accepted": False}  # the brief's, unsigned
     assert said["task"]["waiting_on"] == USER and session not in json.dumps(said)
     for op in ("accept", "finish", "dispatch", "retry", "pick", "approve"):
         said = tasks.answer({"op": op, "task_id": "split-parser"}, lens.handoffs, [str(tmp_path)])
