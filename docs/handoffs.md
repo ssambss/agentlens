@@ -15,7 +15,7 @@ well, [Codex can hand it over](#from-codex) and Claude Code do it, by settings a
 [a walkthrough](handoffs-walkthrough.md) takes you through that from Codex's desktop app.
 
 **So far only Claude Code can do a task, and it has been tried only with stand-ins for it, never in a session with
-a model.** The walkthrough hasn't been run live yet either. To see the program's side of it without one,
+a model.** The walkthrough has been run live only in part. To see the program's side of it without one,
 [try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
