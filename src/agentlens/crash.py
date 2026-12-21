@@ -5,12 +5,18 @@ back to normal, on a console that's gone when its tab closes. The log keeps it, 
 agentlens's own threads (which go unseen, as it keeps running) and Python's own crashes, which
 faulthandler writes. Another program ending it (Stop-Process -Force, taskkill /f) leaves it no chance
 to write anything.
+
+On Windows, faulthandler hears every exception raised in the process, including ones that are caught
+where they're raised: COM's 0x8001xxxx ones, from threads of Windows' own, come now and then. Those
+leave a "Windows fatal exception: code 0x8001..." line with no traceback, and agentlens runs on. A
+crash shows the traceback of the thread that crashed, when it's a Python thread.
 """
 
 from __future__ import annotations
 
 import faulthandler
 import platform
+import sys
 import threading
 import traceback
 from collections.abc import Iterator
@@ -67,7 +73,10 @@ def logged() -> Iterator[None]:
         try:
             file.parent.mkdir(parents=True, exist_ok=True)
             crashes = file.open("a", encoding="utf-8")
-            faulthandler.enable(crashes, all_threads=True)
+            # Only the thread it's heard from, on Windows: the others run on while it reads their
+            # frames, and when one changed under it, it read freed memory. From inside an exception
+            # Windows would have caught, that crashed agentlens itself, three times by 2026-12-21.
+            faulthandler.enable(crashes, all_threads=sys.platform != "win32")
         except OSError:
             pass  # the rest still goes to the log, as far as it can be written
     try:

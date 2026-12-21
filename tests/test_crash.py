@@ -71,6 +71,26 @@ def test_a_crash_of_pythons_own_is_logged(tmp_path):
     assert 'File "<string>", line 4' in text
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="faulthandler hears exceptions that are caught only on Windows")
+def test_an_exception_windows_catches_is_noted_without_reading_the_other_threads(tmp_path):
+    """Reading the other threads' frames while they ran on crashed agentlens on such an exception."""
+    src = Path(crash.__file__).parents[1]
+    env = {**os.environ, "AGENTLENS_HOME": str(tmp_path), "PYTHONPATH": str(src)}
+    script = ("import ctypes, threading\nfrom agentlens import crash\n"
+              "kernel32 = ctypes.WinDLL('kernel32')\n"
+              "kernel32.IsBadReadPtr.argtypes = [ctypes.c_void_p, ctypes.c_size_t]\n"
+              "with crash.logged():\n"  # an access violation that IsBadReadPtr catches itself
+              "    thread = threading.Thread(target=kernel32.IsBadReadPtr, args=(1, 1))\n"
+              "    thread.start()\n"
+              "    thread.join()\n"
+              "print('ran on')\n")
+    run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert run.returncode == 0 and "ran on" in run.stdout
+    text = (tmp_path / "crash.log").read_text(encoding="utf-8")
+    assert "Windows fatal exception: access violation" in text and "in _bootstrap" in text  # its thread's stack
+    assert "\nThread 0x" not in text  # the main thread, running on, is left alone
+
+
 def test_an_error_that_stops_the_app_is_logged(projects):
     app = tui.AgentlensApp(provider=lambda: [], root=projects, interval=60)
 

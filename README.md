@@ -1093,7 +1093,9 @@ could add to the adapter later; it can't replace it, since hooks don't carry Cla
 replies or token counts.
 
 When agentlens stops on an error, its traceback is kept in `~/.agentlens/crash.log`, as are
-errors in its threads and crashes of Python's own. One ended by another program
+errors in its threads and crashes of Python's own. On Windows it can also hold a
+"Windows fatal exception: code 0x8001…" line with no traceback: an exception Windows raised and
+caught itself, which agentlens ran on through. One ended by another program
 (`Stop-Process -Force`, `taskkill /f`) leaves nothing there, but its files are written whole,
 so your goals and settings stay as they were last saved.
 
