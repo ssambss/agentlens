@@ -584,3 +584,51 @@ def test_nothing_is_kept_for_review_from_a_list_of_what_a_lead_or_session_assume
             assert kept.read_text(encoding="utf-8") == '[{"id": "a", "text": "from before"}]'
 
     asyncio.run(go())
+
+
+# A task handed over (agentlens.handoffs), with goals, not sessions on ------------------------------------------
+
+def test_a_task_handed_over_shows_as_it_has_no_lead_and_whoever_takes_it_over_keeps_its_replies(projects, tmp_path,
+                                                                                                 monkeypatch):
+    """No lead's pane says how it's going, so its own pane is on the wall, and under no coordinator. You type in it: what
+    it had asked is answered as yours, its reply is yours, and the program that handed it over can't answer it any more.
+    With tasks turned off after, it's a session of yours like any other, on the wall still."""
+    from test_workers_app import ASK, Try
+
+    from agentlens import tasks
+    from agentlens.handoffs import BLOCKED, IN_ITS_SESSION, RUNNING, USER
+
+    repo = tmp_path / "demo"
+    (repo / ".git").mkdir(parents=True)
+    at = Try(projects, repo, monkeypatch, [[ASK], [], []], {"coordinator": True, "goals_not_sessions": True})
+
+    async def steps():
+        app = at.app
+        await at.ask("submit")
+        await at.until(lambda: at.task.state == BLOCKED and at.waits())
+        key = at.worker.key
+        assert app.goal_mode() and key in shown(app) and app.goal_views() == []
+        assert at.worker.detail == "asks codex: Keep the old name?"
+
+        app.composer_submit(key, "Keep it, and go on.")  # you take it over
+        await at.until(lambda: len(at.fakes[0].sent) == 2 and at.waits())
+        assert at.worker.events[-1].text == "That's it for now." and at.worker.detail == "turn finished"
+        question = at.task.questions[0]
+        assert (question.reply, question.replied_by, at.task.state) == (IN_ITS_SESSION, USER, RUNNING)
+        said = (await at.ask("status"))["task"]
+        assert said["questions"][0]["replied_by"] == USER and said["waiting_on"] == USER
+        assert await at.ask("reply", number=1, text="Drop it") == {"error": tasks.REFUSED}
+        app.action_refresh()
+        await at.pilot.pause(0.2)
+        assert key in shown(app) and len(at.fakes) == 1
+
+        app.change_setting("handoffs", False)  # turned off: the session is yours, and stays
+        app.action_refresh()
+        await at.pilot.pause(0.2)
+        assert key in shown(app) and app.goal_views() == [] and app.on_wall(key, tui_mod.ALL)
+        app.composer_submit(key, "Add a test too.")
+        await at.until(lambda: len(at.fakes[0].sent) == 3 and app.driven[key].state == WAITING)
+        assert at.worker is None and app.driven[key].events[-1].text == "That's it for now."  # yours, read by no one
+        assert key in shown(app) and len(at.fakes) == 1
+
+    at.run(steps)

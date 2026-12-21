@@ -24,6 +24,7 @@ from agentlens.driver import PAUSED, WAITING, WORKING
 from agentlens.live import LiveSession
 from agentlens.handoffs import (
     BLOCKED, CANCELLED, CARRY_ON, DONE, FAILED, QUEUED, REVIEW, RUNNING, Brief, BriefError, HandoffError, Handoffs,
+    Result,
 )
 
 RESULT = {"summary": "The parser is split.", "diff": "src/parser.py | 41 +++++", "changed_files": ["src/parser.py"],
@@ -200,6 +201,12 @@ def test_a_result_that_isnt_one_is_turned_down_and_the_task_goes_on(lens, tmp_pa
     with pytest.raises(HandoffError) as error:
         lens.handoffs.finish("split-parser", session, {**RESULT, **changes})
     assert says in str(error.value) and lens.handoffs.get("split-parser").state == RUNNING
+
+
+def test_the_change_keeps_its_lines_lined_up_as_git_gave_them():
+    stat = "\n src/demo/lexer.py  | 2 ++\n src/demo/parser.py | 6 ++++--\n 2 files changed, 6 insertions(+), 2 deletions(-)\n"
+    assert Result.parse({**RESULT, "diff": stat}).diff == stat.strip("\n")
+    assert Result.parse({**RESULT, "diff": "   "}).diff == "" and Result.parse(RESULT).diff == RESULT["diff"]
 
 
 def test_only_the_session_that_does_it_speaks_for_it(lens, tmp_path):

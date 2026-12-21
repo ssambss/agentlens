@@ -485,6 +485,11 @@ class Coordinator:
         keys = {task_id: key for key, (goal_id, task_id) in self.keys.items() if goal_id == goal.id}
         return [t for t in goal.tasks if t.status == RUNNING and self.alive(keys.get(t.id, ""))]
 
+    def has_lead(self, goal: Goal) -> bool:
+        """Whether a lead runs it: one's pane is linked to it here, or one has had a session (its id is kept from its
+        first start). A task handed over (agentlens.handoffs) is in a goal that never has, with that turned off too."""
+        return goal.id in self.lead_keys or bool(goal.lead_session_id)
+
     def key_of(self, goal: Goal, task: Task) -> str:
         return next((key for key, (g, t) in self.keys.items() if g == goal.id and t == task.id), "")
 

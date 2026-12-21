@@ -27,7 +27,9 @@ INSTRUCTIONS = (
     "with reply_to_task. What it needs the user for, such as a permission, a push or more than the brief asks for, only "
     "they can give, in agentlens: tell them. Once it's awaiting_review, task_result has its report, and the user "
     "accepts it in agentlens. agentlens never reads or writes Linear: the brief is what "
-    "you make of the issue, and what you write there is between you and the user.")
+    "you make of the issue, and what you write there is between you and the user. The report reads as it is in the "
+    "issue, if they want it there. Don't merge the work, or close the issue or mark it done, until task_result says the "
+    "user accepted it, and then only as they ask.")
 
 TASK_ID = {"type": "string", "description": "The task's id, as its brief gave it"}
 

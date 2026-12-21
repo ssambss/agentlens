@@ -10,8 +10,12 @@ A task's session starts as the task comes in, in the folder its brief names, wit
 picked](#who-does-it). What's yours to decide [waits for you](#what-waits-for-you), and so does its result:
 agentlens merges nothing, and changes nothing in Linear.
 
+One program is enough: [Claude Code alone](#with-claude-code-alone) can hand a task over and do it. With Codex as
+well, [Codex can hand it over](#from-codex) and Claude Code do it, by settings alone, and
+[a walkthrough](handoffs-walkthrough.md) takes you through that from Codex's desktop app.
+
 **So far only Claude Code can do a task, and it has been tried only with stand-ins for it, never in a session with
-a model.** To see the program's side of it without one,
+a model.** The walkthrough hasn't been run live yet either. To see the program's side of it without one,
 [try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
@@ -47,6 +51,22 @@ stays. The sessions are open still, and yours; the record is as it was. A push t
 in a session that's running a push goes on stopping for you. Once that session is started again, by a restart of
 agentlens say, it's one like any other, and your own permission rules say. Turned back on, nothing starts by itself:
 each task that hasn't is a card in Decisions.
+
+## Upgrading
+
+Upgrading changes nothing until you turn tasks on: no setup to go through, no new shortcuts or changed ones, no look
+for Codex or another program, nothing new running or listening, and your sessions, history, coordinator and goals as
+they were. Two people who share a checkout each have their own settings, in their own `~/.agentlens`, so one turning
+tasks on changes nothing for the other.
+
+To try it, turn it on and list a project, [as above](#turn-it-on). To stop, turn **Tasks: From other programs** off
+again, or set `handoffs: false`, and restart agentlens if you like. Its sessions are back paused, as all of yours are,
+and you can type to them or read them in history. A task that waited for room doesn't start, nor does any other.
+`handoffs.json` stays, unread while it's off, and so do the handed-over goals on the board.
+
+This is a release gate: before a release, `pytest -m release_gate` passes. It starts two people on one checkout from
+the settings, goals and history an earlier version wrote, with its coordinator on, has one of them turn tasks on and
+then off again, and checks all of the above (`tests/test_upgrade.py`).
 
 ## Who does it
 
@@ -135,7 +155,26 @@ background finishes, isn't stopped: it's counted.
 so it holds up only a task that Claude Code does. agentlens doesn't read another program's window, so that doesn't
 hold one up.
 
+## With Claude Code alone
+
+Nothing else needs to be installed or set. A session of yours plans the work, as the lead, and hands a task over;
+another session, which agentlens starts, does it. Give Claude Code agentlens's tools once, under another name than the
+ones agentlens gives its own sessions:
+
+```
+claude mcp add agentlens-tasks -- agentlens task mcp --caller claude
+```
+
+A conversation has the tools it started with, so start a new one after that. Then, in it, as you would with Codex
+[below](#from-codex): hand the task over, ask how it's going, answer it, read what came of it. Or use
+[the commands](#from-a-terminal-or-a-script) from a terminal. Either way, the task is done in a session of its own,
+with [what waits for you](#what-waits-for-you) as it is for any task, and no coordinator of agentlens's is started for
+it: the session that handed it over is the lead.
+
 ## From Codex
+
+Codex hands the task over, and Claude Code does it. Codex's sessions can show on the wall too, read only (`providers` in
+the settings), but needn't: agentlens never runs Codex, and only reads its sessions if you've picked them.
 
 Codex starts `agentlens task mcp` itself, an [MCP server](https://developers.openai.com/codex/mcp) that gives it five
 tools. Add it once:
@@ -181,8 +220,8 @@ conversation. Each call is one question to the agentlens that's open, and costs 
 conversation does. No second session is started to watch the task, nothing polls between calls, and agentlens
 runs no model to answer.
 
-Claude Code can have the same tools, under another name than the ones agentlens gives its own sessions:
-`claude mcp add agentlens-tasks -- agentlens task mcp --caller claude`.
+[The walkthrough](handoffs-walkthrough.md) has the whole of it, step by step, with what was seen offline and what's
+still to be seen live.
 
 ## From a terminal or a script
 
@@ -269,6 +308,39 @@ it's context for the task, not a conversation.
   or by typing to it.
 - **With several agentlenses open**, programs reach the one opened last. A task whose session is in another goes on
   there, and an answer given here reaches it there.
+
+## What comes back
+
+`task_result`, or `agentlens task result`, once its session has reported. This one is from the scenario in
+[the walkthrough](handoffs-walkthrough.md): a test runs it offline, and checks that what comes back is this, word for
+word (`tests/test_handoff_walkthrough.py`).
+
+```text
+split-lexer is awaiting_review. Its result:
+The lexer is split out of the parser, and the old name stays as an alias.
+The change:
+ src/demo/lexer.py  | 2 ++
+ src/demo/parser.py | 6 ++++--
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+Files changed:
+- src/demo/lexer.py
+- src/demo/parser.py
+Checks:
+- tests/check.py: 2 passed
+Open questions:
+- Not pushed: the user didn't allow it.
+It was to meet:
+- tests/check.py passes
+- parse() works as before
+That's its session's own account: agentlens didn't run the checks again or compare the files.
+Sign-off: the user hasn't accepted this yet. They accept it or send it back in agentlens. Until they do, it isn't to be merged, and the issue isn't to be closed or marked done.
+```
+
+It reads as it is: for Codex to review against what the task was to meet, and in the Linear issue if you have Codex
+put it there (agentlens doesn't). Whether you've signed it off is in it. Until you accept it in Decisions, it says
+it isn't to be merged and the issue isn't to be closed. Once you have, it says that merging and closing are still yours
+to do, or to ask for. Codex's tools are told the same. With `--json` there's all of it, with `criteria` and
+`accepted`.
 
 ## Where it's kept
 
