@@ -14,8 +14,8 @@ One program is enough: [Claude Code alone](#with-claude-code-alone) can hand a t
 well, [Codex can hand it over](#from-codex) and Claude Code do it, by settings alone, and
 [a walkthrough](handoffs-walkthrough.md) takes you through that from Codex's desktop app.
 
-**So far only Claude Code can do a task, and it has been tried only with stand-ins for it, never in a session with
-a model.** The walkthrough has been run live only in part. To see the program's side of it without one,
+**So far only Claude Code can do a task, and it has done one in a real session once**, in the walkthrough, which went
+through Codex's command line. Everything else has been tried with stand-ins. To see the program's side of it without one,
 [try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
