@@ -1429,14 +1429,15 @@ def test_messages_sent_while_working_are_marked_and_state_follows_new_turns():
 
 
 def test_large_messages_from_claude_code_are_read():
-    from agentlens.driver import MAX_MESSAGE_BYTES
+    from agentlens.engines.claude import MAX_MESSAGE_BYTES
 
     d, _ = make({})
-    assert d.options().max_buffer_size == MAX_MESSAGE_BYTES > 1024 * 1024  # an image result can pass 1 MiB
+    assert d.engine.options(d).max_buffer_size == MAX_MESSAGE_BYTES > 1024 * 1024  # an image result can pass 1 MiB
 
 
 def test_when_claude_code_stops_the_session_pauses_and_your_next_message_continues_it():
-    from agentlens.driver import MAX_MESSAGE_BYTES, PAUSED
+    from agentlens.driver import PAUSED
+    from agentlens.engines.claude import MAX_MESSAGE_BYTES
     from agentlens.feed import Palette
     from agentlens.tui_driven import placeholder, request_card
 
@@ -1475,10 +1476,10 @@ def test_claude_code_exiting_or_failing_to_start_again_leaves_the_session_contin
             async def connect(self):
                 raise RuntimeError("no network")
 
-        d.client_factory = lambda o: WontStart(o, {})
+        d.engine.client_factory = lambda o: WontStart(o, {})
         await d.send("hello?")
         assert d.state == PAUSED and "no network" in d.error  # still there to try again
-        d.client_factory = lambda o: fakes.append(FakeClaude(o, {"again": [done()]})) or fakes[-1]
+        d.engine.client_factory = lambda o: fakes.append(FakeClaude(o, {"again": [done()]})) or fakes[-1]
         await d.send("again")
         await settle(lambda: d.state == WAITING)
         assert fakes[-1].sent == ["again"]
@@ -1529,7 +1530,7 @@ def test_claude_codes_stderr_stays_off_the_screen_and_explains_a_failure():
 
     async def go():
         d = DrivenSession("D:/work/demo", client_factory=lambda o: Crashing(o, {}), cli_path="claude")
-        assert d.options().stderr is not None  # the SDK pipes stderr only when given a callback
+        assert d.engine.options(d).stderr is not None  # the SDK pipes stderr only when given a callback
         await d.start()
         await settle(lambda: d.state == FAILED)
         assert d.events[-1].detail.endswith("Claude Code's last output:\nError: No conversation found")

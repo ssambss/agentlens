@@ -244,9 +244,9 @@ def test_what_the_gate_couldnt_check_is_asked_too(trying):
         await at.until(at.waits)
         driven = at.worker
         ls = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
-        assert await driven._stop_for_you(ls, None, None) == {}
+        assert await driven.engine._stop_for_you(driven, ls, None, None) == {}
         driven.always_yours = broken
-        assert (await driven._stop_for_you(ls, None, None))["hookSpecificOutput"]["permissionDecision"] == "ask"
+        assert (await driven.engine._stop_for_you(driven, ls, None, None))["hookSpecificOutput"]["permissionDecision"] == "ask"
 
     at.run(steps)
 

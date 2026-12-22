@@ -22,7 +22,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DirectoryTree, Label, OptionList, Select, Static, TextArea, Tree
 
-from agentlens import keys as keys_mod
+from agentlens import keys as keys_mod, providers
 from agentlens.commands import Catalog, Choice, Suggestion
 from agentlens.driver import (
     APPROVAL,
@@ -74,6 +74,11 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
     if d.partial.strip():
         first = next((ln for ln in d.partial.splitlines() if ln.strip()), "")
         feed.append(Event(now, "claude", first[:240], d.partial))
+    repo = ""
+    if d.provider == providers.CODEX:
+        from agentlens.adapters import codex as codex_mod  # only for Codex's: none's loaded while it's off
+
+        repo = codex_mod.CHATS if codex_mod.chat_folder(d.cwd) else ""  # its chats share one space
     return LiveSession(
         name=d.name,
         session_id=d.key,
@@ -88,11 +93,33 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
         worktree=d.worktree,
         cwd=d.cwd,
         model=d.running_model,
+        provider=d.provider,
+        repo=repo,
     )
+
+
+def _program(d) -> tuple[str, str, bool]:
+    """Its program's name, who speaks in it, and whether it's Claude Code (another machine's always is)."""
+    engine = getattr(d, "engine", None)
+    if engine is None or engine.provider == providers.CLAUDE:
+        return "Claude Code", "Claude", True
+    return engine.name, engine.speaker, False
 
 
 def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
     p = d.pending
+    program, speaker, claude_code = _program(d)
+    if p is None and not claude_code:
+        new = keys_mod.name("new-session")
+        if d.state == FAILED:
+            return Text(f"✗ {d.error}\nPress {new} for a new session.", style=palette.error)
+        if d.state == ENDED:
+            return Text(f"This session has ended. It's in {program}, to continue there or from History.", style="dim")
+        if d.state == PAUSED and d.error:
+            return Text.assemble((f"✗ {d.error}\n", palette.error),
+                                 (f"The conversation is kept: type to continue it here, or open it in {program}.",
+                                  "dim"))
+        return None
     if p is None:
         claude, new = keys_mod.name("claude-code"), keys_mod.name("new-session")
         if d.state == FAILED:
@@ -107,7 +134,7 @@ def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
         return None
     keys = Text(style="dim")
     if p.kind == "permission":
-        head = Text.assemble(("Claude wants to use ", "bold"), (p.tool_name, f"bold {palette.you}"))
+        head = Text.assemble((f"{speaker} wants to use ", "bold"), (p.tool_name, f"bold {palette.you}"))
         body = Text(p.summary or "", style=palette.tool)
         if p.always_yours:
             body.append(f"\nA task handed over asks for {p.always_yours} each time, whatever your rules allow.",
@@ -118,7 +145,7 @@ def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
         parts: list[RenderableType] = [head, body, keys]
     elif p.kind == "question":
         q = p.current_question or {}
-        head = Text(str(q.get("question", "Claude has a question")), style="bold")
+        head = Text(str(q.get("question", f"{speaker} has a question")), style="bold")
         options = Text()
         for i, option in enumerate(q.get("options") or [], start=1):
             if not isinstance(option, dict):
@@ -135,7 +162,8 @@ def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
             return None
         parts = [head, options, keys]
     else:  # plan: it runs longer than the card is tall, so it's in the conversation, all of it zoomed in
-        head = Text.assemble(("Claude's plan is ready for review", "bold"), (" · it's above, in the conversation", "dim"))
+        head = Text.assemble((f"{speaker}'s plan is ready for review", "bold"),
+                             (" · it's above, in the conversation", "dim"))
         keys.append("1 approve and start · 3 keep planning (type what to change and Enter)")
         parts = [head, keys]
     return Framed(Group(*parts), (0, 1), f"on {palette.card}")
@@ -203,8 +231,9 @@ def placeholder(d: DrivenSession) -> str:
         return "Type your own answer…"
     if d.state == APPROVAL:
         return "What should change in the plan?"
+    program, speaker, _ = _program(d)
     if d.state == STARTING:
-        return "Starting Claude Code…"
+        return f"Starting {program}…"
     if d.state == PAUSED:
         return "Type to continue this session…  (Enter to send, Esc to leave the box)"
     if d.state in (ENDED, FAILED):
@@ -212,8 +241,8 @@ def placeholder(d: DrivenSession) -> str:
     pilot = pilot_label(d, " for this pane") if d.on_turn_end is None else ""  # the coordinator's: not autopilot's
     pilot = f"{pilot}, {keys_mod.name('autopilot')} changes it · " if pilot else ""
     if d.state == WORKING:
-        return f"Message Claude… it reads this at its next step  ({pilot}Enter to send, Esc to leave the box)"
-    return f"Message Claude…  ({pilot}Enter to send, Esc to leave the box)"
+        return f"Message {speaker}… it reads this at its next step  ({pilot}Enter to send, Esc to leave the box)"
+    return f"Message {speaker}…  ({pilot}Enter to send, Esc to leave the box)"
 
 
 class ImageInput(MessageBox):
@@ -300,11 +329,13 @@ class CommandMenu(OptionList, can_focus=False):
     The box keeps the focus."""
 
 
-def default_hint() -> Text:
-    """Under the box: what to type, with your key for the keys list."""
-    return Text(f"Type / for Claude Code's commands, @ for your other sessions · Shift+Enter starts a new line · "
-                f"Esc leaves the box; then {keys_mod.name('show-keys')} lists every key · Alt+V pastes an image",
-                style="dim")
+def default_hint(claude_code: bool = True) -> Text:
+    """Under the box: what to type, with your key for the keys list. Another program's has agentlens's own
+    commands, and no @: naming your other sessions to it is Claude Code's."""
+    typed = "Type / for Claude Code's commands, @ for your other sessions" if claude_code else \
+        "Type / for agentlens's commands"
+    return Text(f"{typed} · Shift+Enter starts a new line · Esc leaves the box; then "
+                f"{keys_mod.name('show-keys')} lists every key · Alt+V pastes an image", style="dim")
 
 
 MENU_HINT = "↑↓ choose · Tab fills it in · Enter runs it · Esc closes the list"
@@ -456,7 +487,12 @@ class Composer(Vertical):
         yield Static(classes="composer-images")
         yield ComposerInput(self.key, classes="composer-input")
         yield CommandMenu(classes="command-menu", compact=True, markup=False)
+        self._hint = self._plain_hint()
         yield Static(self._hint, classes="composer-hint")
+
+    def _plain_hint(self) -> Text:
+        driven = getattr(self.app, "driven", {}).get(self.key)
+        return default_hint(getattr(driven, "provider", providers.CLAUDE) == providers.CLAUDE)
 
     def on_mount(self) -> None:
         self.query_one(CommandMenu).display = False
@@ -556,7 +592,7 @@ class Composer(Vertical):
         else:
             if menu.option_count:
                 menu.clear_options()
-            self._show_hint(command_hint(catalog, text) or default_hint())
+            self._show_hint(command_hint(catalog, text) or self._plain_hint())
 
     @staticmethod
     def _line_to_cursor(box: ComposerInput) -> str:
@@ -573,7 +609,7 @@ class Composer(Vertical):
     def close_menu(self) -> None:
         self.suggestions = []
         self.query_one(CommandMenu).display = False
-        self._show_hint(default_hint())
+        self._show_hint(self._plain_hint())
 
     def menu_key(self, key: str) -> None:
         menu = self.query_one(CommandMenu)
@@ -648,15 +684,18 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
     for the coordinator, whose lead starts with the goal as its first message; with `both`, you pick
     which at the top (Ctrl+G switches), starting on `goal`. `models`: the ones Claude Code offers.
     `machine`: another of yours, whose agentlens starts the session in a folder there: a session only,
-    and its folder isn't looked for here."""
+    and its folder isn't looked for here. `runs`: the programs it can run a session in (agentlens.providers), the
+    first to begin with; with more than one, you pick."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel"),
                 Binding("ctrl+g", "switch_kind", "Session or goal", show=False, priority=True)]
 
     def __init__(self, folder: str, mode: str, space: Callable[[str, str, bool], str] | None = None,
                  goal: bool = False, both: bool = False, models: list[Choice] | None = None,
-                 machine: str = "") -> None:
+                 machine: str = "", runs: list[str] | None = None) -> None:
         super().__init__()
+        self.runs = [providers.CLAUDE] if machine or not runs else list(runs)
+        self.provider = self.runs[0]
         self.folder, self.mode = folder, mode if mode in PERMISSION_MODES else "default"
         self.models = model_options(models or [])
         self.machine = machine
@@ -674,6 +713,11 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             if self.both:
                 yield Select([("A session", "session"), ("A goal, for the coordinator", "goal")],
                              value="goal" if self.goal else "session", allow_blank=False, id="new-kind")
+            if len(self.runs) > 1:
+                runs = Select([(f"Runs in {providers.get(p).name}", p) for p in self.runs], value=self.provider,
+                              allow_blank=False, id="new-runs")
+                runs.display = not self.goal  # a goal's lead and its sessions are Claude Code's
+                yield runs
             with Horizontal(id="new-folder-row"):
                 yield TextInput(self.folder, placeholder=f"Folder on {self.machine}" if self.machine
                                 else "Folder to work in", id="new-folder")
@@ -681,12 +725,14 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
                     yield Button("Browse…", id="new-browse")
             # The folder isn't always the space's: in a space you made, it goes in that space wherever it works.
             yield Static(self._space_line(self.folder, ""), id="new-space")
-            yield Select([(label, mode) for mode, label in MODE_LABELS.items()], value=self.mode,
-                         allow_blank=False, id="new-mode")
+            mode = Select([(label, mode) for mode, label in MODE_LABELS.items()], value=self.mode,
+                          allow_blank=False, id="new-mode")
+            mode.display = self._claude_code  # Codex's approvals and sandbox are as your Codex has them
+            yield mode
             # Always Claude Code's default to begin with: a model you picked once is for that session.
             model = Select(self.models, value=DEFAULT_MODEL, allow_blank=False, id="new-model")
-            model.display = not self.goal  # a goal's lead starts on the default; its sessions on what it gives them
-            yield model
+            model.display = not self.goal and self._claude_code  # a goal's lead starts on the default; its sessions on
+            yield model  # what it gives them
             yield Static(self._note(self.folder), id="new-note")
             yield FirstMessageInput(placeholder=self._placeholder(), id="new-prompt")
             yield Static(id="new-images")
@@ -697,6 +743,10 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             return Text(f"New session on {self.machine}", style="bold")
         return Text("New goal" if self.goal else "New session", style="bold")
 
+    @property
+    def _claude_code(self) -> bool:
+        return self.goal or self.provider == providers.CLAUDE
+
     def _about(self) -> Text:
         if self.goal:
             about = ("A lead Claude plans it in this folder, starts a session for each part and keeps them going. "
@@ -704,6 +754,9 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         elif self.machine:
             about = (f"agentlens on {self.machine} runs your own Claude Code there, in this folder of that machine's, "
                      "typeable right here.")
+        elif not self._claude_code:
+            about = (f"Runs your own {providers.get(self.provider).name} in this folder, typeable right here. Its "
+                     "approvals and sandbox are as you've set it up. Experimental.")
         else:
             about = "Runs your own Claude Code in this folder, typeable right here."
         if self.both:
@@ -711,8 +764,8 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         return Text(about, style="dim")
 
     def _note(self, folder: str) -> Text:
-        if self.machine:
-            return Text("")  # what this machine's Claude Code trusts says nothing of that one's
+        if self.machine or not self._claude_code:
+            return Text("")  # what this machine's Claude Code trusts says nothing of that one's, or of Codex
         return Text("The mode is for the sessions it starts.", style="dim") if self.goal else folder_note(folder)
 
     def _placeholder(self) -> str:
@@ -729,13 +782,26 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         if (event.value == "goal") == self.goal:
             return
         self.goal = event.value == "goal"
-        self.query_one("#new-title", Label).update(self._title())
-        self.query_one("#new-about", Static).update(self._about())
-        self.query_one("#new-note", Static).update(self._note(self._folder()))
-        self.query_one("#new-model", Select).display = not self.goal
+        for runs in self.query("#new-runs"):
+            runs.display = not self.goal
+        self._show_program()
         self.query_one("#new-prompt", MessageBox).placeholder = self._placeholder()
         self.query_one("#new-error", Static).update("")
         self._show_space()
+
+    @on(Select.Changed, "#new-runs")
+    def _runs_changed(self, event: Select.Changed) -> None:
+        if event.value != self.provider:
+            self.provider = str(event.value)
+            self._show_program()
+
+    def _show_program(self) -> None:
+        """What the dialog says and offers, for a goal or a session, and for the program it runs in."""
+        self.query_one("#new-title", Label).update(self._title())
+        self.query_one("#new-about", Static).update(self._about())
+        self.query_one("#new-note", Static).update(self._note(self._folder()))
+        self.query_one("#new-mode", Select).display = self._claude_code
+        self.query_one("#new-model", Select).display = not self.goal and self._claude_code
 
     def _folder(self) -> str:
         return self.query_one("#new-folder", TextInput).value.strip().strip('"')
@@ -814,8 +880,10 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             "prompt": self.query_one("#new-prompt", MessageBox).value,
             "images": list(self.images),
             "mode": self.query_one("#new-mode", Select).value,
-            "model": None if self.goal or model == DEFAULT_MODEL else model,  # None: Claude Code's own
+            # None: its program's own. Another program's is as you've set that program up.
+            "model": None if self.goal or model == DEFAULT_MODEL or not self._claude_code else model,
             "goal": self.goal,
+            "provider": providers.CLAUDE if self.goal else self.provider,
         })
 
     def action_cancel(self) -> None:

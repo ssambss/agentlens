@@ -70,7 +70,8 @@ def cannot(runtime: str, drivers: Mapping[str, Driver]) -> str:
         return f"agentlens doesn't know a program called {runtime}, only {', '.join(providers.PROVIDERS)}."
     for capability in NEEDS:
         if why := provider.missing(capability):
-            return f"{provider.name} can't do a task here. {why}"
+            # Having agentlens run its sessions is no way out: a task needs a driver too.
+            return f"{provider.name} can't do a task here. {why.removesuffix(providers.RUN_IT)}"
     driver = drivers.get(runtime)
     if driver is None:
         return f"{provider.name} can't do a task here: agentlens has no way to run one in it."

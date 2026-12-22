@@ -204,11 +204,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                            "desktop app's", compact=True, id="set-codex-path"), id="set-codex-own")
             codex.display = cfg.shows(providers.CODEX)
             yield codex
-            yield Static("Whose sessions are on the wall and in History. agentlens only reads Codex's: the ones "
-                         "active in the past day are on the wall, and to type to one or answer it you go to Codex. "
-                         "They come from Codex's own program, which agentlens runs in the background while this is "
-                         "on, and only then. It can't tell you that one waits on an approval, as Codex doesn't say.",
-                         classes="settings-note")
+            drive = row("Codex's sessions", Select([("Read only: you type to them in Codex", "read"),
+                                                    ("Run here too: type, answer, start, continue", "run")],
+                                                   value="run" if providers.CODEX in cfg.drive else "read",
+                                                   allow_blank=False, compact=True, id="set-codex-drive"),
+                        id="set-codex-drive-row")
+            drive.display = cfg.shows(providers.CODEX)
+            yield drive
+            yield Static("Whose sessions are on the wall and in History. Codex's come from Codex's own program, "
+                         "which agentlens runs in the background while they're on, and only then: the ones active "
+                         "in the past day are on the wall. Read only, you go to Codex to type to one or answer it, "
+                         "and agentlens can't tell you that one waits on an approval, as Codex doesn't say. Run here, "
+                         "n starts one in a pane you type into, and History or "
+                         f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals and "
+                         "questions in the pane, as Claude Code's are.", classes="settings-note")
             pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
             yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
                                           allow_blank=False, compact=True, id="set-autopilot"))
@@ -453,6 +462,14 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if event.value != tuple(self._app.config.providers):
             self._set("providers", list(event.value))  # type: ignore[arg-type]
             self.query_one("#set-codex-own").display = self._app.config.shows(providers.CODEX)
+            self.query_one("#set-codex-drive-row").display = self._app.config.shows(providers.CODEX)
+
+    @on(Select.Changed, "#set-codex-drive")
+    def _codex_drive(self, event: Select.Changed) -> None:
+        drive = [p for p in self._app.config.drive if p != providers.CODEX] + (
+            [providers.CODEX] if event.value == "run" else [])
+        if drive != self._app.config.drive:
+            self._set("drive", drive)
 
     @on(Input.Submitted, "#set-codex-path")
     @on(Input.Blurred, "#set-codex-path")

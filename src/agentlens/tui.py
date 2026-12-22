@@ -55,7 +55,7 @@ from agentlens import handoff_cards as handoff_cards_mod, workers as workers_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
-from agentlens import learned as learned_mod
+from agentlens import engines as engines_mod, learned as learned_mod
 from agentlens import link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -70,6 +70,7 @@ from agentlens.adapters.claude_transcripts import (
     worked_in_named,
 )
 from agentlens.analysis import Analysis
+from agentlens.other_panes import OtherPanes
 from agentlens.read import ReadSessions
 from agentlens.store import SessionStore
 from agentlens.driver import (
@@ -81,11 +82,11 @@ from agentlens.driver import (
     PERMISSION_MODES,
     STARTING,
     DrivenSession,
-    default_client_factory,
     folder_trust,
     is_home,
     name_apart,
 )
+from agentlens.engines.claude import default_client_factory
 from agentlens.keys import binding as bind
 from agentlens.tui_driven import (
     SPIN_SECONDS,
@@ -452,7 +453,7 @@ class SessionPane(Vertical, can_focus=True):
         kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": " · here"}
         suffix = (f" · {data.machine}" if data.machine else "") + (
             " · run by a program" if data.by_program else kinds.get(data.kind, ""))
-        runs_in = providers.get(data.provider)
+        runs_in = app.provider_of(data.provider)
         if len(app.config.providers) > 1 or data.provider != providers.CLAUDE:  # else it goes without saying
             suffix += f" · {runs_in.name}{' · read only' if runs_in.read_only else ''}"
         if data.model:  # after here or bg: the model it runs on, as the zoom names it
@@ -830,8 +831,12 @@ class ZoomScreen(QuietFocusScreen):
             yield Composer(self.session_id, id="zoom-composer")
         else:
             session = self.app.sessions.get(self.session_id)  # type: ignore[attr-defined]
-            if session is not None and (why := providers.get(session.provider).missing(providers.MESSAGE)):
+            if session is not None and (why := self.app.provider_of(session.provider).missing(  # type: ignore[attr-defined]
+                    providers.MESSAGE)):
                 yield Static(Text(f"Read only. {why}"), id="zoom-read-only")
+            elif session is not None and session.provider != providers.CLAUDE and not session.machine:
+                yield Static(Text(f"agentlens doesn't run this one. {keys_mod.name('bring-here')} continues it "
+                                  "here."), id="zoom-read-only")
         yield KeyFooter()
 
     def on_mount(self) -> None:
@@ -1366,8 +1371,9 @@ class HistoryScreen(QuietFocusScreen):
             return None
         return table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
 
-    def _selected_session(self) -> Session | None:
-        """The session you're on, if it can be continued: Claude Code can't resume one it deleted."""
+    def _selected_session(self, capability: str = providers.START) -> Session | None:
+        """The session you're on, if it can be continued (`capability`: here, or in its own program in this
+        terminal): Claude Code can't resume one it deleted."""
         key = self._cursor_key()
         if key in self.deleted:
             self.notify("Claude Code has deleted this session's transcript (by default it does 30 days after a "
@@ -1375,7 +1381,8 @@ class HistoryScreen(QuietFocusScreen):
                         "under Details.", title="Can't continue it")
             return None
         session = self.sessions.get(key) if key is not None else None
-        if session is not None and (why := providers.get(session.provider).missing(providers.START)):
+        if session is not None and (why := self.app.provider_of(session.provider).missing(  # type: ignore[attr-defined]
+                capability)):
             self.notify(why, title="Can't continue it here")
             return None
         return session
@@ -1395,10 +1402,11 @@ class HistoryScreen(QuietFocusScreen):
         session = self._selected_session()
         if session is not None:
             self.app.pop_screen()
-            self.app.open_driven(session.cwd, resume=session.id, title=session.title)  # type: ignore[attr-defined]
+            self.app.open_driven(session.cwd, resume=session.id, title=session.title,  # type: ignore[attr-defined]
+                                 provider=session.provider)
 
     def action_continue_in_claude(self) -> None:
-        session = self._selected_session()
+        session = self._selected_session(providers.TERMINAL)
         if session is not None:
             unnamed = "" if session.name else session.title
             self.app.handoff(session.id, session.cwd, unnamed)  # type: ignore[attr-defined]
@@ -2228,6 +2236,7 @@ class AgentlensApp(App):
         self._batch_toast: Notification | None = None
         self._batch_rung: set[str] = set()
         self.read = ReadSessions()  # sessions needing you that you've read: they don't count until they next do
+        self.other_panes = OtherPanes()  # other programs' sessions agentlens runs, to bring back: not in config.yaml
         self.pilot_log = autopilot_mod.load()  # what autopilot decided, oldest first: D lists its answers
         self.pilot_seen = autopilot_mod.load_seen()  # when you last had that list open
         self._needing: frozenset[str] = frozenset()  # sessions that need you, as the footer last saw them
@@ -2240,6 +2249,7 @@ class AgentlensApp(App):
         # Transcript tails of the sessions agentlens runs, by session id: their subagents and changed files.
         self._driven_tails: dict[str, Session | None] = {}
         self.client_factory = default_client_factory  # tests swap in a fake Claude Code
+        self.codex_client_factory: Callable[..., Any] | None = None  # and in a stand-in for Codex's app-server
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
         self._usage_timer = None  # every usage_minutes, asks /usage if it's due
         self._spend = budget_mod.Spend()
@@ -2247,6 +2257,7 @@ class AgentlensApp(App):
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
         self._restored = False
+        self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
         # Your plan's limits, from /usage and sessions' rate-limit events. Until the first check answers
         # (seconds, where starting `claude` is slow), the meter shows the last launch's, dimmed.
@@ -2440,14 +2451,17 @@ class AgentlensApp(App):
             focused = self._focused_session(strict=True) if (on_wall or in_zoom) else None
             if focused is None:
                 return False
+            if action == "bring_here" and self._continues_here(focused):
+                return True
             if action in ("bring_here", "attach"):
                 return focused.kind == "background" and not focused.machine
             return True  # close works on every pane: ends, stops, or hides one in a terminal or an editor
         if action in self.DRIVEN_ONLY:
             driven = self._focused_typeable(strict=True) if (on_wall or in_zoom) else None
-            if driven is None or (action == "detach" and isinstance(driven, RemoteDriven)):
+            if driven is None or (action == "detach" and (
+                    isinstance(driven, RemoteDriven) or self.provider_of(driven.provider).missing(providers.BACKGROUND))):
                 focused = self._focused_session(strict=True) if (on_wall or in_zoom) else None
-                if action == "compose" and focused is not None and providers.get(focused.provider).read_only:
+                if action == "compose" and focused is not None and self.provider_of(focused.provider).read_only:
                     return None  # dimmed in the footer: its pane says it's read only, and zoomed in, why
                 return False
             if action == "choose":
@@ -2526,7 +2540,7 @@ class AgentlensApp(App):
         self._warn_bad_colors()
         self._warn_key_clashes()
         self._batch_changed()  # when the next batch is, as the file says now
-        if {"providers", "codex_path"} & set(names):
+        if {"providers", "codex_path", "drive"} & set(names):
             self._providers_changed()
         self.action_refresh()
         if tell:
@@ -2590,7 +2604,7 @@ class AgentlensApp(App):
             self._schedule_usage()
             if self.usage_on():
                 self.refresh_usage()
-        elif name in ("providers", "codex_path"):
+        elif name in ("providers", "codex_path", "drive"):
             self._providers_changed()
             self.action_refresh()
         elif name == "keys":
@@ -2754,6 +2768,7 @@ class AgentlensApp(App):
             timings.mark(f"restored {counted(len(self.driven), 'session')} agentlens ran last time")
         elif self._waiting:
             self._restore_driven(monitored)
+        self._restore_others()
         self._adopt_names(monitored)
         # A session agentlens runs also shows up as an open session, a new one before you've written to it too;
         # keep only the driven pane. One it's closing does too, until its Claude Code has exited and a fresh
@@ -2766,7 +2781,8 @@ class AgentlensApp(App):
         sessions += [self._driven_live(d, now) for d in self.driven.values()]
         # Your other machines' (agentlens.remote), under keys of this wall's own.
         sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
-        sessions += [s for s in self._codex_sessions if s.session_id not in hidden]
+        # Codex's, but those agentlens runs, whose own panes are above.
+        sessions += [s for s in self._codex_sessions if s.session_id not in hidden and s.session_id not in driven_ids]
         # Stable order: by when the session started, so panes don't jump around.
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
@@ -2901,14 +2917,25 @@ class AgentlensApp(App):
 
     def _cant(self, session: LiveSession, capability: str) -> bool:
         """Whether agentlens can't do this with the session, as it only reads its provider's: you're told why."""
-        why = providers.get(session.provider).missing(capability)
+        why = self.provider_of(session.provider).missing(capability)
         if why:
             self.notify(why, title=session.label, timeout=6)
         return bool(why)
 
-    def _needs_claude_code(self) -> bool:
-        """What you asked for starts Claude Code, whose sessions you don't have on: you're told so."""
-        if self.config.shows(providers.CLAUDE):
+    def provider_of(self, provider: str) -> providers.Provider:
+        """What agentlens can do with a provider's sessions, as your settings have it: more, while it runs them."""
+        return providers.get(provider, runs=self.config.drives(provider))
+
+    def _continues_here(self, session: LiveSession) -> bool:
+        """It's another provider's, on the wall but not run here, and agentlens runs that provider's sessions: bring
+        here continues it in a pane you type into."""
+        return (session.provider != providers.CLAUDE and not session.machine and session.session_id not in self.driven
+                and self.config.drives(session.provider))
+
+    def _needs_claude_code(self, or_others: bool = False) -> bool:
+        """What you asked for starts Claude Code, whose sessions you don't have on: you're told so. `or_others`: or
+        another program whose sessions agentlens runs."""
+        if self.config.shows(providers.CLAUDE) or or_others and self._runs_others():
             return False
         self.notify("The sessions agentlens starts are Claude Code's, which are off. Turn them on in settings "
                     f"({keys_mod.name('settings')}), under Experimental.", title="Only Codex's sessions show",
@@ -2940,13 +2967,13 @@ class AgentlensApp(App):
         return None
 
     def _space_for(self, s: LiveSession) -> str:
-        # Its folders are on another machine, whose name for its repository it has, or don't name it (Codex's chats).
-        if s.machine or s.repo:
-            return self.config.space_for(s.session_id, s.cwd, s.title, repo=s.repo)
         driven = self.driven.get(s.session_id)
         if driven is not None:
             return self.driven_space.get(s.session_id) or self.config.space_for(
-                driven.session_id or s.session_id, s.cwd, s.title)
+                driven.session_id or s.session_id, s.cwd, s.title, repo=s.repo)
+        # Its folders are on another machine, whose name for its repository it has, or don't name it (Codex's chats).
+        if s.machine or s.repo:
+            return self.config.space_for(s.session_id, s.cwd, s.title, repo=s.repo)
         return self.config.space_for(s.session_id, s.cwd, s.title)
 
     # Sessions agentlens runs ---------------------------------------------------------------
@@ -2955,13 +2982,17 @@ class AgentlensApp(App):
                     model: str | None = None, resume: str | None = None, title: str = "", force: bool = False,
                     start: bool = True, apply: bool = True, focus: bool = True, own_autopilot: str | None = None,
                     prepare: Callable[[DrivenSession], None] | None = None, first_note: str = "",
-                    first_by: str = "", in_space: str | None = None) -> DrivenSession | None:
-        """`model`: the one it starts on, None for Claude Code's default.
+                    first_by: str = "", in_space: str | None = None,
+                    provider: str = providers.CLAUDE) -> DrivenSession | None:
+        """`model`: the one it starts on, None for its program's default.
         `own_autopilot`: the session's own level, set with p; None, it follows your setting.
-        `prepare`: what to do with the session before Claude Code starts. `first_note`, `first_by`:
+        `prepare`: what to do with the session before its program starts. `first_note`, `first_by`:
         the first message's note and sender, as send's. `in_space`: the space it goes in, instead of
-        the one you're in."""
-        if resume and not force and resume in {s.session_id for s in self._monitored}:
+        the one you're in. `provider`: the program it runs in (agentlens.providers), as your settings let it."""
+        if provider != providers.CLAUDE and not self.config.drives(provider):
+            self.notify(self.provider_of(provider).missing(providers.START), title="Can't run it here", timeout=6)
+            return None
+        if provider == providers.CLAUDE and resume and not force and resume in {s.session_id for s in self._monitored}:
             self.notify("That session is open somewhere else (a terminal or an editor). Close it there first, "
                         "so two clients don't write to it at once.", title="Already open", severity="warning")
             return None
@@ -2973,6 +3004,7 @@ class AgentlensApp(App):
             on_change=self._driven_changed, on_rate_limit=self._rate_limit_seen, cli_path=self.config.cli_path,
             client_factory=self.client_factory, decide=self.decide, on_pilot=self._autopilot_decided,
             autopilot=own_autopilot if own_autopilot in autopilot_mod.LEVELS else self.config.autopilot,
+            engine=None if provider == providers.CLAUDE else self._engine(provider),
         )
         driven.own_autopilot = own_autopilot in autopilot_mod.LEVELS
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
@@ -2985,13 +3017,21 @@ class AgentlensApp(App):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
         if prepare is not None:
             prepare(driven)
-        self._use_tools(driven)
+        if provider == providers.CLAUDE:
+            self._use_tools(driven)
         self._use_cards(driven)
         if not resume and (space := self._made_space() if in_space is None else in_space):
             # One you start goes in the space you're in. One that comes back (at launch, from History)
             # keeps its own: restored at launch, every session would go in the space you quit in.
             self.driven_space[driven.key] = space
-        if resume:
+        if resume and provider != providers.CLAUDE:
+            # Its conversation so far comes from its program, read meanwhile: the pane is there at once.
+            if not start:
+                driven.park([])
+                self._back_from_last_time(driven)
+            self._remember(driven)
+            self._read_past(driven)
+        elif resume:
             known, past = self._past(resume)
             if known is not None:
                 driven.title = known.title if known.title != "(untitled)" else driven.title
@@ -3038,6 +3078,41 @@ class AgentlensApp(App):
         driven.options_extra = paused_mod.options(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
             lambda key: self._start_for(driven, key), hand_over=hand_over, more=more)
+
+    def _engine(self, provider: str) -> Any:
+        """What runs a session of a program besides Claude Code (agentlens.engines)."""
+        if provider == providers.CODEX:
+            given = {"client_factory": self.codex_client_factory} if self.codex_client_factory else {}
+            return engines_mod.make(provider, program=self.config.codex_path, **given)
+        return engines_mod.make(provider)
+
+    def _read_past(self, driven: DrivenSession) -> None:
+        """Fill in a pane that continues another program's session with its conversation so far, as the wall
+        shows it, once it's read."""
+        if driven.provider == providers.CODEX and self.config.shows(providers.CODEX):
+            self._load_past(driven, self._codex())
+
+    @work(thread=True, group="codex-past", exclusive=False)
+    def _load_past(self, driven: DrivenSession, reader: Any) -> None:
+        try:
+            reading = reader.conversation(providers.native_id(driven.provider, driven.resume or ""))
+        except RuntimeError as e:  # adapters.codex.CodexError
+            self.call_from_thread(driven._note, f"agentlens couldn't read this session's conversation so far: {e}",
+                                  "error")
+            return
+        if self.is_running:
+            self.call_from_thread(self._past_read, driven, reading)
+
+    def _past_read(self, driven: DrivenSession, reading: Any) -> None:
+        if driven.key not in self.driven:
+            return  # closed meanwhile
+        driven.events[:0] = list(reading.feed)  # before what's happened in the pane since, if anything has
+        if driven.parked and reading.feed:
+            driven.since = reading.feed[-1].at
+        session = reading.session
+        if session.title and session.title != "(untitled)" and not driven.titled:
+            driven.title = name_apart(session.title, self._names_besides(driven.key))
+        driven.on_change(driven)
 
     def _names_besides(self, key: str) -> list[str]:
         """The titles and names your sessions but the one at `key` go by: those the wall shows them under,
@@ -3100,10 +3175,16 @@ class AgentlensApp(App):
             self._remember_entry(driven)
             driven.remembered = True
             self._save_config()
+        elif driven.remembered and driven.provider != providers.CLAUDE:
+            self.other_panes.retitle(driven.session_id or "", driven.title)
         elif driven.remembered and self.config.retitle_driven(driven.session_id or "", driven.title):
             self._save_config()  # saved under your first message, before Claude Code titled it
 
     def _remember_entry(self, driven: DrivenSession) -> None:
+        if driven.provider != providers.CLAUDE:  # kept apart, where an agentlens from before doesn't look
+            self.other_panes.remember(driven.session_id or "", driven.cwd, driven.title, driven.permission_mode,
+                                      own_autopilot(driven) or "", driven.model or "", driven.provider)
+            return
         self.config.remember_driven(driven.session_id or "", driven.cwd, driven.title, driven.permission_mode,
                                     own_autopilot(driven) or "", driven.model or "")
 
@@ -3133,8 +3214,29 @@ class AgentlensApp(App):
         if first or forgot:
             self._save_config()
 
+    def _restore_others(self) -> None:
+        """Bring back last time's sessions of the programs besides Claude Code, paused, once agentlens runs that
+        program's sessions: a saved one stays saved until it does. Each comes back once."""
+        here = {d.session_id for d in self.driven.values()}
+        for saved in list(self.other_panes.entries):
+            session_id, cwd, provider = saved["session_id"], saved["cwd"], saved["provider"]
+            if not self.config.drives(provider) or session_id in here or session_id in self._restored_others:
+                continue
+            self._restored_others.add(session_id)
+            if not Path(cwd).is_dir():
+                self.other_panes.forget(session_id)
+                continue
+            self.open_driven(cwd, resume=session_id, title=saved["title"], mode=saved["mode"] or None,
+                             model=saved["model"] or None, force=True, start=False, apply=False, focus=False,
+                             own_autopilot=saved["own_autopilot"] or None, provider=provider)
+
     def _driven_live(self, driven: DrivenSession, now: datetime) -> LiveSession:
         live = as_live(driven, now)
+        if driven.provider != providers.CLAUDE:
+            # What its program has saved of it, as the wall reads that program's: the files it changed.
+            read = next((s for s in self._codex_sessions if s.session_id == driven.listed_as), None)
+            live.changes = read.changes if read is not None else []
+            return live
         tail = self._driven_tails.get(driven.session_id or "")
         live.subagents, live.past_subagents = subagent_lists(tail, now)
         live.main_spans = tail.main.spans if tail else []
@@ -3385,8 +3487,9 @@ class AgentlensApp(App):
         title, which it takes as it starts), and that you haven't hidden."""
         hidden = {*self.config.hidden_sessions, *self._closing_sessions}
         listed = {s.session_id for s in self._monitored}
-        return [d for d in self.driven.values()
-                if d.key != key and d.parked and (d.known_as or d.title) and d.session_id not in hidden | listed]
+        return [d for d in self.driven.values()  # Claude Code's: what lists and messages them is Claude Code
+                if d.key != key and d.parked and (d.known_as or d.title) and d.session_id not in hidden | listed
+                and d.provider == providers.CLAUDE]
 
     def _paused_for_claude(self, key: str) -> list[paused_mod.Paused]:
         """The paused sessions the session at `key` can find with its tools for them."""
@@ -3411,10 +3514,11 @@ class AgentlensApp(App):
     def mentionable(self, key: str) -> list[Mention]:
         """The sessions a session's box can name with @: your others that Claude Code lists, which are
         the ones it can message, and the ones paused here, which a message naming them starts. As the
-        wall calls them and in its order. None for another machine's: these aren't its."""
-        if self.machine_of(key) is not None:
-            return []
+        wall calls them and in its order. None for another machine's: these aren't its. None for another
+        program's: messaging your sessions is Claude Code's."""
         driven = self.driven.get(key)
+        if self.machine_of(key) is not None or getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE:
+            return []
         own = driven.listed_as if driven is not None else None
         ran_here = {d.listed_as: d for d in self.driven.values() if d.listed_as}
         hidden = {*self.config.hidden_sessions, *self._closing_sessions}
@@ -3438,6 +3542,9 @@ class AgentlensApp(App):
     def command_catalog(self, key: str) -> commands_mod.Catalog:
         """The slash commands for a session's box: its own Claude Code's list once it has started."""
         driven = self.typeable(key)
+        if driven is not None and getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE \
+                and driven.catalog is None:
+            return commands_mod.Catalog().with_local()  # it says no slash commands of its own: not Claude Code's
         catalog = driven.catalog if driven is not None and driven.catalog is not None else self.catalog
         return catalog.with_local()
 
@@ -3485,7 +3592,12 @@ class AgentlensApp(App):
             self._end_elsewhere(session)
             return
         driven = self.driven.get(session.session_id)
-        if driven is not None:
+        if driven is not None and driven.provider != providers.CLAUDE:
+            body = ((f"{driven.engine.speaker} is in the middle of a turn; closing stops it. "
+                     if driven.state in BUSY else "")
+                    + f"The conversation stays in History and in {driven.engine.name}: "
+                      f"{keys_mod.name('bring-here')} in History continues it here.")
+        elif driven is not None:
             body = (("Claude is in the middle of a turn; closing stops it. " if driven.state in BUSY else "")
                     + f"The conversation stays in History: {continue_keys()}.")
         elif session.kind == "background":
@@ -3588,8 +3700,11 @@ class AgentlensApp(App):
             self._closing_sessions[listed] = None
         self.driven.pop(driven.key, None)
         self._painted.pop(driven.key, None)
-        self.config.forget_driven(driven.session_id)
-        self._save_config()
+        if driven.provider != providers.CLAUDE:
+            self.other_panes.forget(driven.session_id)
+        else:
+            self.config.forget_driven(driven.session_id)
+            self._save_config()
         if not by_coordinator:
             self.coordinator.left(driven.key, "was closed")
             self.coordinator.lead_closed(driven.key)
@@ -3616,7 +3731,8 @@ class AgentlensApp(App):
     def action_detach(self) -> None:
         """Hand the session to Claude Code's background service so it keeps working without agentlens."""
         driven = self._focused_driven()
-        if driven is None:
+        session = self._focused_session()
+        if driven is None or session is not None and self._cant(session, providers.BACKGROUND):
             return
         if not driven.session_id:
             self.notify("This session hasn't started yet.", timeout=3)
@@ -3669,8 +3785,16 @@ class AgentlensApp(App):
         return ok
 
     def action_bring_here(self) -> None:
-        """Take a background session back into agentlens so you can type into it here."""
+        """Take a background session back into agentlens so you can type into it here. Another program's that
+        agentlens runs the sessions of, it continues here."""
         session = self._focused_session()
+        if session is not None and self._continues_here(session):
+            driven = self.open_driven(session.cwd, resume=session.session_id, title=session.title,
+                                      provider=session.provider)
+            if driven is not None and isinstance(self.screen, ZoomScreen) and self.screen.session_id == session.session_id:
+                self.pop_screen()
+                self.call_after_refresh(self._zoom_into, driven.key)
+            return
         if session is None or session.kind != "background":
             return
         if self.elsewhere(session, "bring it into the agentlens there."):
@@ -3717,8 +3841,12 @@ class AgentlensApp(App):
     def action_new_session(self) -> None:
         if (name := self._viewed_machine()):
             self._new_remote_dialog(name)
-        elif not self._needs_claude_code():
+        elif not self._needs_claude_code(or_others=True):
             self._new_dialog(goal=False)
+
+    def _runs_others(self) -> list[str]:
+        """The programs besides Claude Code whose sessions agentlens runs, as your settings have it."""
+        return [p for p in providers.DRIVABLE if self.config.drives(p)]
 
     def _viewed_machine(self) -> str:
         """The other machine whose space you're in, by name; empty in any other space, This PC's too."""
@@ -3776,11 +3904,13 @@ class AgentlensApp(App):
                 self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made))
             else:
                 self._keep_space_of(self.open_driven(result["cwd"], prompt=result["prompt"], images=result["images"],
-                                                     mode=result["mode"], model=result["model"]))
+                                                     mode=result["mode"], model=result["model"],
+                                                     provider=result.get("provider") or providers.CLAUDE))
 
-        both = self.config.coordinator and self.config.new_offers_goal
+        both = self.config.coordinator and self.config.new_offers_goal and self.config.shows(providers.CLAUDE)
+        runs = [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *self._runs_others()]
         self.push_screen(NewSessionScreen(self._new_session_folder(), self.config.default_mode, space, goal=goal,
-                                          both=both, models=self.catalog.models), chosen)
+                                          both=both, models=self.catalog.models, runs=runs), chosen)
 
     def _keep_space_of(self, driven: DrivenSession | None) -> None:
         """Keep the space a session you started is in, so it stays in the list, and n there still
@@ -4191,7 +4321,7 @@ class AgentlensApp(App):
         session = self._focused_session()
         if session is None:
             return
-        if self.elsewhere(session, "open it in Claude Code there.") or self._cant(session, providers.START):
+        if self.elsewhere(session, "open it in Claude Code there.") or self._cant(session, providers.TERMINAL):
             return
         driven = self.driven.get(session.session_id)
         if driven is not None:
@@ -4737,7 +4867,7 @@ class AgentlensApp(App):
         needs = len(needing)
         working = sum(1 for s in sessions if s.state == WORKING)
         background = sum(1 for s in sessions if s.state == BACKGROUND)
-        read_only = sum(1 for s in sessions if s.provider != providers.CLAUDE)
+        read_only = sum(1 for s in sessions if s.provider != providers.CLAUDE and s.session_id not in self.driven)
         if needing != self._needing:
             self._needing = needing
             self.refresh_bindings()  # show or hide j in the footer

@@ -73,6 +73,9 @@ HEADER = """\
 # providers: whose sessions show: claude (Claude Code), codex, or both. agentlens only reads Codex's, through
 #   Codex's own app-server; one that isn't listed is never looked for. Experimental. This PC's alone: it isn't
 #   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
+# drive: whose sessions agentlens runs besides Claude Code's, so you can type into them, answer them, start them
+#   with n and continue them here: [codex], with Codex among `providers`. Experimental. This PC's alone: it isn't in
+#   an export. The ones it runs are kept in other-panes.json beside this file, not in driven_sessions.
 # machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
 #   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
 #   link there, if `agentlens link` isn't on its PATH:
@@ -313,13 +316,20 @@ class Config:
     driven_sessions: list[dict] = field(default_factory=list)
     hidden_sessions: list[str] = field(default_factory=list)  # panes you closed that a terminal or an editor has
     machines: list[Machine] = field(default_factory=list)  # your other machines, whose sessions show here too
-    # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code.
+    # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code unless `drive` has it.
     providers: list[str] = field(default_factory=lambda: [providers.CLAUDE])
     codex_path: str | None = None  # the codex to run; empty finds it (adapters.codex.find_codex)
+    # Experimental: whose sessions agentlens runs besides Claude Code's (providers.DRIVABLE), of those that show.
+    drive: list[str] = field(default_factory=list)
     path: Path | None = None
 
     def shows(self, provider: str) -> bool:
         return provider in self.providers
+
+    def drives(self, provider: str) -> bool:
+        """Whether agentlens runs the provider's sessions: Claude Code's, while they show, and the others you've had
+        it run, while they show."""
+        return self.shows(provider) and (provider == providers.CLAUDE or provider in self.drive)
 
     def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
         """`repo`: the space's name where its folder doesn't give one here: the repository's name another machine
@@ -336,7 +346,8 @@ class Config:
     def remember_driven(self, session_id: str, cwd: str, title: str, mode: str, own_autopilot: str = "",
                         model: str = "") -> None:
         """`own_autopilot`: its own level, set with p; empty, it follows your setting. `model`: the one you
-        started it on; empty, Claude Code's default."""
+        started it on; empty, Claude Code's default. Claude Code's alone: other programs' are kept apart
+        (agentlens.other_panes)."""
         entry = {"session_id": session_id, "cwd": cwd, "title": title, "mode": mode, "own_autopilot": own_autopilot,
                  "model": model}
         for i, saved in enumerate(self.driven_sessions):
@@ -456,6 +467,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         machines=_machines(data.get("machines")),
         providers=providers.picked(data.get("providers")),
         codex_path=str(data["codex_path"]) if data.get("codex_path") else None,
+        drive=providers.drives(data.get("drive")),
         path=path,
     )
 
