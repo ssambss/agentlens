@@ -6,30 +6,102 @@ cancel it. agentlens keeps what was asked for, who does it, what they asked and 
 Either side can come back to the task later, or after a restart, without the other's conversation, and sending
 the same brief twice never has it done twice.
 
-**agentlens takes a task and keeps it, and doesn't start a session for one by itself yet.** It stays `queued`.
-There's no screen for tasks either: agentlens tells you when one is handed over or cancelled. To see all of it
-work, [try it with a simulated worker](#try-it-with-a-simulated-worker).
+A task's session starts as the task comes in, in the folder its brief names, with [the program you've
+picked](#who-does-it). What's yours to decide [waits for you](#what-waits-for-you), and so does its result:
+agentlens merges nothing, and changes nothing in Linear.
+
+**So far only Claude Code can do a task, and it has been tried only with stand-ins for it, never in a session with
+a model.** To see the program's side of it without one,
+[try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
 
 In the settings (`,`), under Experimental: **Tasks: From other programs**, and the projects it's for. A project is
-a folder, and what's in it counts too. With none listed, every task is turned down.
+a folder, and what's in it counts too. With none listed, every task is turned down. Listing one is your go-ahead
+for a session to start there on each task that comes in, with the project's own Claude Code settings and hooks, as
+any session there has.
 
-In `~/.agentlens/config.yaml` those are:
+In `~/.agentlens/config.yaml` those are, with [who does them](#who-does-it), which you can leave out:
 
 ```yaml
 handoffs: true
 handoff_projects:
 - D:/work/demo
+handoff_worker: claude
+handoff_workers:
+  D:/work/demo: claude
 ```
 
-They're this computer's alone. Export leaves both out, an import can't turn it on, and neither do the coordinator
-or autopilot being on. Nothing in a project can: agentlens reads only your own settings, whatever a project's
-`.codex/config.toml` sets up.
+They're this computer's alone. Export leaves them all out, an import can't set them, and neither do the coordinator
+or autopilot being on turn it on. Nothing in a project can: agentlens reads only your own settings, whatever a
+project's `.codex/config.toml` sets up.
 
 Off, agentlens takes no tasks, the tools below aren't there, and nothing about them is listened for or looked at.
 (agentlens already listens on 127.0.0.1 for [your other machines](../README.md#your-other-machines), whether this
 is on or not. Tasks come in through that, so nothing else listens.)
+
+**Turned off later, nothing more starts**: no new task, none that waited for room, no other try. What's there
+stays. The sessions are open still, and yours; the record is as it was. A push that waits on you waits still, and
+in a session that's running a push goes on stopping for you. Once that session is started again, by a restart of
+agentlens say, it's one like any other, and your own permission rules say. Turned back on, nothing starts by itself:
+each task that hasn't is a card in Decisions.
+
+## Who does it
+
+One program can do it all. With nothing more set, Claude Code does every task, whoever hands it over, Claude Code
+too. Otherwise the first of these that says one:
+
+1. **The task**: your pick for it, made on its card in Decisions (`b`), or else the `runtime` its brief asks for.
+2. **The project**: your pick for the one its folder is in, under **In a project**. The nearest, if one is in another.
+3. **Your default**: **Done by**, in the settings.
+
+Both settings are under Experimental, once tasks are on. Taking a pick back, or setting a project to **As above**,
+leaves it to the next one. A task that has a session keeps the program of that, so a later change is for the next
+task, and another try goes to the same program.
+
+**A task never goes to another program by itself.** Before it starts, agentlens looks at the folder (it's there, in
+a project you've listed still, in a git repository), at the role, and at the program: agentlens knows it, can run it,
+and it's installed. If something's in the way, the task is `blocked` and says what. Its card in Decisions is where
+you try again, have another program that can do it, or cancel.
+
+Codex can't do a task, for now: agentlens only reads Codex's sessions. A task that asks for it is blocked, saying so.
+
+To see who would do a task, and what's in the way, before handing it over: `agentlens task submit --check`, or
+`submit_task` with `check`. Nothing is taken or started. The settings say it too, for what you've picked.
+
+## What waits for you
+
+- **A push, a merge, a pull request**, and other ways to send work out (a release, publishing a package), each time,
+  even where your permission rules allow them, in every permission mode. You allow or deny each in the session's
+  pane, or in Decisions with decision cards on. There's no "always allow" for those. Handing the task on to another
+  stops too, and so does a change to a Linear issue.
+- **Any other permission** your permission mode and rules have it ask for, as in any session.
+- **What its session says only you can decide**: more than the brief asks for, a change to it, or what can't easily
+  be undone. That's a card in Decisions. A reply from the program that handed the task over is turned down
+  (`for_user`).
+- **Its result**: accept it in Decisions, or type what's still to do, and it goes on in the same session. Only you
+  can: no tool or command accepts one. Accepting closes the session, unless you've written in it, and does nothing
+  else.
+- **One that can't start, failed or stopped**, to try again, have carry on, or cancel.
+
+Any other question is for the program that handed the task over, which hears of it when it asks how the task stands.
+You can answer it first, in Decisions or in the session's pane. A program's answer reaches the session marked as from
+that program, and yours as yours, so the first is never taken for your approval. Autopilot answers none of them.
+
+**What stops is known by how it's written.** A command in a script, a git alias or a Makefile isn't seen as a push.
+The session is told not to do those either, but that's for the model to follow: a token that can't push is the
+only sure way.
+
+## What its session does
+
+It gets the brief as its first message, once, and three tools of its own beside Claude Code's: `ask_about_task`,
+`report_task` and `give_up_task`. What it asks and reports is kept in the task's record, so whoever handed the task
+over can read it without the conversation. A report has a summary, the size and shape of the change (`git diff
+--stat`), the files changed, each check it ran and how that came out, the pull request if there is one, and what's
+left open. **That's the session's own account**: agentlens doesn't run the checks again or compare the files.
+
+Its pane is on the wall like any other, marked `handed over`. Type in it whenever you like: that answers what it had
+asked. A turn that ends with neither a question nor a report waits for you.
 
 ## From Codex
 
@@ -53,9 +125,9 @@ A conversation has the tools it started with, so start a new one after turning t
 
 | Tool | What it does |
 |---|---|
-| submit_task | Hands over a [brief](#a-brief), and says how the task stands. It doesn't wait for it |
-| task_status | Its state, its questions with their numbers, and whether its result is in |
-| task_result | The summary, the files changed, the checks, the pull request, open questions |
+| submit_task | Hands over a [brief](#a-brief), which starts it, and says how it stands. It doesn't wait for it |
+| task_status | Its state, who it waits on, who does it, its questions with their numbers, and whether its result is in |
+| task_result | The summary, the change, the files changed, the checks, the pull request, open questions |
 | reply_to_task | Answers a question, by its number |
 | cancel_task | It's not wanted any more: the work stops |
 
@@ -85,6 +157,7 @@ Claude Code can have the same tools, under another name than the ones agentlens 
 The same five, with no Codex needed:
 
 ```
+agentlens task submit --check brief.json
 agentlens task submit brief.json
 agentlens task status split-parser
 agentlens task reply split-parser 1 "Yes, keep it."
@@ -92,8 +165,8 @@ agentlens task result split-parser
 agentlens task cancel split-parser --why "Not needed any more"
 ```
 
-`submit -` reads the brief from stdin. `--json` gives all of the answer, and the exit code is 1 if it couldn't be
-done. `--caller NAME` says which program asks. In Codex, use the tools: the commands Codex runs are in its sandbox,
+`submit -` reads the brief from stdin. With `--check` it only says who would do it. `--json` gives all of the answer,
+and the exit code is 1 if it couldn't be done. `--caller NAME` says which program asks. In Codex, use the tools: the commands Codex runs are in its sandbox,
 which by default has no network.
 
 **A reply names the question it answers**, by its number. So an answer sent again, after an error say, can't land
@@ -101,9 +174,9 @@ on the next question: the same one is fine, and another is turned down.
 
 **Who asks, what they are to the task, and who does it are three things**, and none is read from another. `caller`
 is the program that handed it over, as its setup says (`--caller`). `role` is what it is to the task, and is in the
-brief. Who does it is agentlens's to settle, as the brief's `runtime` asks if it names a program. So a program can
-ask for its own kind as the worker, or for another. For now only Claude Code can do a task, so Codex can't yet.
-`caller` is a label, not a login: any program that runs as you can give any name, and nothing is decided by it.
+brief. Who does it is [settled by agentlens](#who-does-it), as the brief's `runtime` asks if it names a program. So a
+program can ask for its own kind as the worker, or for another. `caller` is a label, not a login: any program that
+runs as you can give any name, and nothing is decided by it.
 
 ## A brief
 
@@ -130,33 +203,39 @@ ask for its own kind as the worker, or for another. For now only Claude Code can
 | `objective` | What's wanted |
 | `criteria` | How it's judged done, one each |
 | `constraints` | What's out of scope and what was decided, one each. None is an empty list |
-| `role` | What whoever hands it over is to the task, such as `coordinator`. Not which program it is |
-| `runtime` | The program that should do it. Leave it out if it doesn't matter. Only `claude` (Claude Code) can, for now |
+| `role` | What whoever hands it over is to the task, such as `coordinator`. Not which program it is, and not `worker`: that's whoever does it |
+| `runtime` | The program that should do it. Leave it out if it doesn't matter, and your settings say. Only `claude` (Claude Code) can, for now |
 
-All but `runtime` are needed. The tool for Codex fills in `version`. A brief that lacks one, has a field that isn't listed or is of another version is
-turned down, with everything that's wrong with it. A text can be 4,000 characters: it's context for the task,
-not a conversation.
+All but `runtime` are needed. The tool for Codex fills in `version`. A brief that lacks one, has a field that isn't
+listed or is of another version is turned down, with everything that's wrong with it. A text can be 4,000 characters:
+it's context for the task, not a conversation.
 
 ## How a task stands
 
 | State | What it means | On the coordinator's board |
 |---|---|---|
-| `queued` | Taken, and not started. Over a limit, it says which | planned |
+| `queued` | Taken, and not started. Over a limit, it says which, and starts once there's room | planned |
 | `running` | Its session has it | running |
-| `blocked` | It asked something, or it can't start: it says what or why | running, or planned before it has a session |
-| `awaiting_review` | Its result is in: a summary, the files changed, the checks, the pull request, open questions | running |
-| `done` | The result was accepted | done |
+| `blocked` | It asked something, it waits on you for something else, such as a push, or it can't start: it says what or why | running, or planned before it has a session |
+| `awaiting_review` | Its result is in, for you to accept or send back | running |
+| `done` | You accepted the result | done |
 | `cancelled` | It's not wanted any more. A result that still comes is kept beside, and changes nothing | done |
 | `failed` | Its session can't go on | done |
 
-- **Nothing starts by itself**: not when a brief comes in, when agentlens starts, or when the setting goes back on.
+- **Who it waits on** is said apart from the state: you, or whoever handed it over. What it waits on you for is said
+  in words ("to allow a push"), without the command.
+- **A task starts as it comes in, and only then.** agentlens starting, or the setting going back on, starts nothing.
   Handing one over starts no lead, either: the goal a task is in has none.
-- **The program that does it** is settled when it first starts, and kept apart from what the brief asked for. A
-  retry has the same one. If it can't do it, the task is blocked, and no other takes its place.
+- **The program that does it** is settled as it first starts, and kept apart from what the brief asked for.
 - **Its session's id is kept before it starts**, and Claude Code starts under that id. So whatever stops in
-  between, a retry goes on with that session. A new one is only started for a task that failed.
-- **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window.
-- **Turned off**, the sessions that have one stay open and are yours, and the record stays as it is.
+  between, it goes on in that session. A new one is only started for a task that failed.
+- **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window. One that
+  isn't accepted yet counts, as its session is open. A task over a limit starts once there's room, while agentlens
+  stays open. After a restart it's yours to start.
+- **After a restart** its session is back in its pane, paused, as all of yours are. You have it carry on in Decisions,
+  or by typing to it.
+- **With several agentlenses open**, programs reach the one opened last. A task whose session is in another goes on
+  there, and an answer given here reaches it there.
 
 ## Where it's kept
 
@@ -165,7 +244,8 @@ A task handed over is a task on the coordinator's board, in a goal of its own wi
 made with the first brief. That file is written first and the board follows it, so there's one answer to how a
 task stands. Several agentlenses on one computer take turns with it.
 
-A project taken off the list in the settings keeps its tasks, and they can't be asked after until it's back.
+A project taken off the list in the settings keeps its tasks, and they can't be asked after until it's back, nor
+started. One with a session goes on.
 
 `goals.json` has no new fields. An agentlens from before this opens it, shows the sessions as any of a goal's
 whose lead is gone, and leaves `handoffs.json` alone. A `handoffs.json` from a newer agentlens, or one that
@@ -185,8 +265,9 @@ Each says what to do about it, and with `--json` which kind it is:
 | `bad_brief` | The brief lacks something, has something it shouldn't, or its folder isn't there |
 | `not_a_project` | Its folder isn't in a project you've listed |
 | `unknown_task` | Nothing was handed over under that id. It names those that were |
-| `unsupported` | The program it asks for can't do tasks here, or agentlens doesn't know what's asked |
+| `unsupported` | agentlens doesn't know what's asked |
 | `no_result` | There's no result yet |
+| `for_user` | The question is for the user, in agentlens, and no program can answer it |
 | `refused` | It doesn't go with how the task stands: another brief under an id that's taken, a reply to a question that has another one, or a task that's over |
 
 Asking the same again is always safe: the same brief is the same task, and the same reply or cancel changes nothing.
@@ -200,8 +281,8 @@ python tests/simulated_worker.py
 ```
 
 It opens a stand-in for agentlens in a folder of its own, and prints the commands to type in another terminal and
-the lines to give Codex. Its worker starts each task, asks one question, and reports once that's answered. Trying it
-from Codex uses your Codex plan, as any conversation does.
+the lines to give Codex. Its worker asks one question, and reports once that's answered. Trying it from Codex uses
+your Codex plan, as any conversation does.
 
-The code is `src/agentlens/handoffs.py` (the brief and the record), `tasks.py` (asking, and agentlens's answers) and
-`tasks_mcp.py` (the tools).
+The code is `src/agentlens/handoffs.py` (the brief and the record), `workers.py` (who does it, and what stops for you),
+`handoff_cards.py` (the cards in Decisions), `tasks.py` (asking, and agentlens's answers) and `tasks_mcp.py` (the tools).

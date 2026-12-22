@@ -5,8 +5,9 @@ cancel. `agentlens task` asks them from a terminal or a script, and agentlens.ta
 tools. Both ask the agentlens that's open here, through the connection it has for links (agentlens.link, on
 127.0.0.1 with its token), so nothing more listens. Their role there is tasks only: they're never sent the wall.
 
-`answer` is the app's end. It's the app's own settings that say whether it takes tasks, and for which folders: not
-the program that asks, nor anything in a project. `ask` is the other end: a connection for each question, closed
+`answer` is the app's end. It's the app's own settings that say whether it takes tasks, for which folders and who does
+them: not the program that asks, nor anything in a project. A new task starts as it's taken, with the program that
+agentlens.workers settles on, or waits, saying for what. `ask` is the other end: a connection for each question, closed
 with its answer, so nothing waits or looks again in between, and no session starts to watch a task.
 
 Who asks (`caller`) says only who. What they are to the task is their brief's `role`, and who does it is settled by
@@ -20,9 +21,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from agentlens import config as config_mod, link
-from agentlens.handoffs import (BLOCKED, CANCELLED, QUEUED, REVIEW, Brief, BriefError, Handoff, HandoffError, Handoffs,
-                                UnknownTask)
+from agentlens import config as config_mod, link, providers, workers
+from agentlens.handoffs import (BLOCKED, CALLER as WHO_ASKED, CANCELLED, QUEUED, REVIEW, RUNNING, USER, Brief,
+                                BriefError, Handoff, HandoffError, Handoffs, UnknownTask, UsersToAnswer)
 
 OPS = ("submit", "status", "result", "reply", "cancel")
 ANSWER_SECONDS = 15.0  # longer than agentlens waits for its turn with the file (handoffs.LOCK_SECONDS)
@@ -37,6 +38,7 @@ NOT_A_PROJECT = "not_a_project"
 UNKNOWN = "unknown_task"
 UNSUPPORTED = "unsupported"
 NO_RESULT = "no_result"
+FOR_USER = "for_user"
 REFUSED = "refused"
 
 TURN_ON = ("agentlens doesn't take tasks from other programs: that's off. It's the user's to turn on, in agentlens's "
@@ -45,7 +47,10 @@ NOT_OPEN = ("agentlens isn't open on this computer, or isn't answering. It has t
             "started it, try again. Asking the same again is safe.")
 OLDER = ("The agentlens that's open is an older version, which takes no tasks. Once the user has quit it and started "
          "it again, try again.")
-WAITS = "Nothing has started on it: agentlens keeps the task, and doesn't start a session for one by itself yet."
+NOT_STARTED = "Nothing has started on it: the user can start it in agentlens, under Decisions."
+HAS_ROOM = "It starts by itself once there's room."
+NOT_OPEN_HERE = ("Its session isn't open in the agentlens that answers. If it isn't in another one either, the user can "
+                 "have it carry on, in agentlens, under Decisions.")
 
 
 class TaskError(Exception):
@@ -69,6 +74,8 @@ def answer(message: dict, handoffs: Handoffs | None, projects: list[str]) -> dic
         code, why = UNKNOWN, str(e)
     except BriefError as e:
         code, why = BAD_BRIEF, str(e)
+    except UsersToAnswer as e:
+        code, why = FOR_USER, str(e)
     except HandoffError as e:
         code, why = REFUSED, str(e)
     except Exception as e:  # noqa: BLE001 - kept in the crash log: one request mustn't end agentlens, or go unanswered
@@ -96,29 +103,39 @@ def _done(message: dict, handoffs: Handoffs | None, projects: list[str]) -> dict
         number = message.get("number")
         if not isinstance(number, int) or isinstance(number, bool):
             raise TaskError(REFUSED, "Say which question the reply answers, by its number: the task's status has it.")
-        return {"task": view(handoffs.reply(task_id, number, message.get("text")))}
+        return {"task": view(handoffs.reply(task_id, number, message.get("text")), handoffs)}
     if op == "cancel":
-        return {"task": view(handoffs.cancel(task_id, str(message.get("why") or ""))), "was": handoff.state}
+        return {"task": view(handoffs.cancel(task_id, str(message.get("why") or "")), handoffs), "was": handoff.state}
     if op == "result":
-        return _result(handoff)
-    return {"task": view(handoff)}
+        return _result(handoff, handoffs)
+    return {"task": view(handoff, handoffs)}
 
 
 def _submit(message: dict, handoffs: Handoffs, projects: list[str]) -> dict:
+    """Takes a brief, and has the task started. With `check`, only says who would do it and what's in the way: nothing
+    is taken or kept."""
     brief = Brief.parse(message.get("brief"))
     folder = whole(brief.repository)
     if folder is None:
         raise TaskError(BAD_BRIEF, f"repository is the whole path of a folder on this computer, and {brief.repository} "
                                    "isn't one.")
     _in_projects(brief, projects)
-    if all(h.brief.task_id != brief.task_id for h in handoffs.all()):  # one that's there is as it is
-        if not folder.is_dir():
-            raise TaskError(BAD_BRIEF, f"There's no folder {brief.repository} on this computer.")
-        if why := handoffs.cannot(brief.runtime or handoffs.default()):
-            others = brief.runtime and not handoffs.cannot(handoffs.default())
-            raise TaskError(UNSUPPORTED, why + (" Leave runtime out to have agentlens pick." if others else ""))
+    known = next((h for h in handoffs.all() if h.brief.task_id == brief.task_id), None)
+    if known is None and not folder.is_dir():  # one that's there is as it is
+        raise TaskError(BAD_BRIEF, f"There's no folder {brief.repository} on this computer.")
+    if message.get("check"):
+        return {"check": {"task_id": brief.task_id, "repository": brief.repository,
+                          "selection": _selection(handoffs, brief, known), "handed_over": known is not None}}
     handoff, new = handoffs.submit(message["brief"], caller=_caller(message))
-    return {"task": view(handoff), "new": new}
+    if new:
+        handoff = handoffs.dispatch(brief.task_id)
+    return {"task": view(handoff, handoffs), "new": new}
+
+
+def _selection(handoffs: Handoffs, brief: Brief, handoff: Handoff | None) -> dict:
+    """The program that does a task, or would if it started now, what that came from, and what's in its way."""
+    choice = handoffs.choice(brief, handoff)
+    return {"program": choice.runtime, "from": choice.by, "in_the_way": choice.in_the_way}
 
 
 def _caller(message: dict) -> str:
@@ -153,35 +170,62 @@ def _listed(brief: Brief, projects: list[str]) -> bool:
     return folder is not None and any(folder.is_relative_to(p) for p in map(whole, projects) if p is not None)
 
 
+def wrong_checkout(brief: Brief, projects: list[str]) -> str:
+    """What's wrong with the folder a task is to be done in, as it starts: things can have changed since it was handed
+    over. Empty if nothing is."""
+    if not _listed(brief, projects):
+        return (f"{brief.repository} isn't in a project agentlens takes tasks for any more. Add it back in agentlens's "
+                "settings, under Experimental, or cancel the task.")
+    folder = whole(brief.repository)
+    if folder is not None and not any((f / ".git").exists() for f in (folder, *folder.parents)):
+        return (f"{brief.repository} isn't in a git repository, so it isn't the checkout the task is for. Put that "
+                "there, or cancel the task and hand it over again with its folder.")
+    return ""
+
+
+def preferred(folder: Path, programs: dict[str, str]) -> str:
+    """The program you picked for the project a folder is in, by your settings: for the nearest, if one is in another."""
+    here = whole(str(folder))
+    found = [(len(project.parts), program) for path, program in programs.items()
+             if (project := whole(path)) is not None and here is not None and here.is_relative_to(project)]
+    return max(found, default=(0, ""), key=lambda each: each[0])[1]
+
+
 def _in_projects(brief: Brief, projects: list[str]) -> None:
     if not _listed(brief, projects):
         raise TaskError(NOT_A_PROJECT, f"{brief.repository} isn't in a project agentlens takes tasks for. The user can "
                                        "add it in agentlens's settings (,), under Experimental.")
 
 
-def _result(handoff: Handoff) -> dict:
+def _result(handoff: Handoff, handoffs: Handoffs) -> dict:
     result = handoff.result or handoff.late
     if result is None:
         question = handoff.open_question
-        then = (f"Reply to question {question.number} first: {question.text}" if question is not None and
-                handoff.state == BLOCKED else handoff.why)
+        then = ((f"The user has to answer question {question.number} first, in agentlens: {question.text}"
+                 if question.for_user else f"Reply to question {question.number} first: {question.text}")
+                if question is not None and handoff.state == BLOCKED else handoff.why)
         raise TaskError(NO_RESULT, f"{handoff.brief.task_id} is {handoff.state}, and has no result. {then}".rstrip())
-    return {"task": view(handoff), "result": {
-        "summary": result.summary, "changed_files": result.changed_files,
+    return {"task": view(handoff, handoffs), "result": {
+        "summary": result.summary, "diff": result.diff, "changed_files": result.changed_files,
         "checks": [{"name": c.name, "outcome": c.outcome} for c in result.checks],
         "pull_request": result.pull_request, "open_questions": result.open_questions, "at": result.at,
         "after_cancelled": handoff.result is None}}
 
 
-def view(handoff: Handoff) -> dict:
-    """A task as it stands, for whoever asks. Not its session's id: a program has no use for that here."""
-    brief = handoff.brief
+def view(handoff: Handoff, handoffs: Handoffs) -> dict:
+    """A task as it stands, for whoever asks. Not its session's id: a program has no use for that here. One whose
+    session waits on you for something its record doesn't have, as a permission, is blocked for whoever asks."""
+    brief, on_you = handoff.brief, handoffs.on_you(handoff)
     return {
-        "task_id": brief.task_id, "linear": brief.linear, "repository": brief.repository, "state": handoff.state,
-        "why": handoff.why,
+        "task_id": brief.task_id, "linear": brief.linear, "repository": brief.repository,
+        "state": BLOCKED if on_you else handoff.state,
+        "why": on_you or (NOT_OPEN_HERE if handoffs.not_open(handoff) else handoff.why),
+        "waiting_on": handoffs.waiting_on(handoff),  # who has to do something for it to go on: the user, or the caller
         "caller": handoff.caller, "role": brief.role,  # who handed it over, and what they are to it
         "asked_for": brief.runtime, "worker": handoff.runtime,  # the program the brief named, and the one that does it
-        "questions": [{"number": q.number, "text": q.text, "reply": q.reply, "asked": q.asked, "replied": q.replied}
+        "selection": _selection(handoffs, brief, handoff),
+        "questions": [{"number": q.number, "text": q.text, "reply": q.reply, "asked": q.asked, "replied": q.replied,
+                       "for_user": q.for_user, "options": q.options, "replied_by": q.replied_by}
                       for q in handoff.questions],
         "has_result": handoff.result is not None or handoff.late is not None,
         "submitted": handoff.submitted, "changed": handoff.changed,
@@ -193,7 +237,10 @@ def told(message: dict, said: dict) -> tuple[str, str] | None:
     cancelled, as asking and answering show nowhere or in the session itself."""
     task, op, by = said.get("task"), message.get("op"), _caller(message) or "A program"
     if op == "submit" and task is not None and said["new"]:
-        return "A task was handed over", f"{by} handed over {task['task_id']}, for {task['linear']}. {WAITS}"
+        program = providers.get(task["selection"]["program"]).name
+        then = (f"{program} is on it, {workers.YOURS[task['selection']['from']]}." if task["state"] == RUNNING else
+                f"{task['why']} {HAS_ROOM}" if task["state"] == QUEUED else f"It can't start: {task['why']}")
+        return "A task was handed over", f"{by} handed over {task['task_id']}, for {task['linear']}. {then}"
     if op == "cancel" and task is not None and said["was"] != CANCELLED:
         return "A task was cancelled", f"{by} cancelled {task['task_id']}, which was {said['was']}."
     return None
@@ -238,6 +285,8 @@ def ask(op: str, caller: str, path: Path | None = None, timeout: float = ANSWER_
 
 def describe(said: dict) -> str:
     """An answer from `ask`, to read."""
+    if "check" in said:
+        return _described_check(said["check"])
     task = said["task"]
     if "result" in said:
         return _described_result(task, said["result"])
@@ -246,29 +295,60 @@ def describe(said: dict) -> str:
         lines.insert(0, f"agentlens has taken {task['task_id']}." if said["new"] else
                      f"{task['task_id']} was handed over before. This is that task: nothing was added or started.")
     waiting = [q for q in task["questions"] if not q["replied"]]
+    waiting_on = task.get("waiting_on")  # an agentlens from before this, open still, doesn't say it
     if task["state"] == QUEUED:
-        lines.append(task["why"] or WAITS)
+        lines.append(f"{task['why']} {HAS_ROOM}" if not waiting_on else NOT_STARTED)
     elif task["why"] and not (task["state"] == BLOCKED and waiting):
         lines.append(f"Why: {task['why']}")
+        if task["state"] == BLOCKED:
+            lines.append("It waits for the user, who can see to it in agentlens.")
     for question in waiting:
-        lines.append(f"Question {question['number']}, waiting for a reply: {question['text']}")
-    if task["state"] == BLOCKED and waiting:
+        whom = "for the user to answer in agentlens" if question.get("for_user") else "waiting for a reply"
+        lines.append(f"Question {question['number']}, {whom}: {question['text']}")
+        if question.get("options"):
+            lines.append(f"It offers: {'; '.join(question['options'])}.")
+    if waiting_on == WHO_ASKED:
         lines.append("It goes on once each is replied to, by its number.")
+    elif task["state"] == BLOCKED and waiting:
+        lines.append("Only they can answer that one: tell them it waits.")
     for question in task["questions"]:
         if question["replied"]:
             lines.append(f"Question {question['number']}, replied to: {question['text']}")
-            lines.append(f"Reply: {question['reply']}")
+            lines.append(f"{'The user said' if question.get('replied_by') == USER else 'Reply'}: {question['reply']}")
     if task["has_result"]:
-        lines.append("Its result is in, for you to review." if task["state"] == REVIEW else "It has a result.")
+        lines.append("Its result is in. The user accepts it in agentlens, or sends it back." if task["state"] == REVIEW
+                     else "It has a result.")
     by = f"Handed over by {task['caller'] or 'a program that gave no name'}, as {task['role']}"
-    worker = task["worker"] or "not settled" + (f" ({task['asked_for']} asked for)" if task["asked_for"] else "")
-    lines.append(f"{by}, for {task['linear']} in {task['repository']}. Done by: {worker}.")
+    # An agentlens from before this, open still, says only which program, once there is one.
+    selection = task.get("selection") or {"program": task["worker"] or "not settled", "from": ""}
+    lines.append(f"{by}, for {task['linear']} in {task['repository']}. "
+                 f"{'Done by' if task['worker'] else 'To be done by'}: {_chosen(selection)}.")
+    return "\n".join(lines)
+
+
+def _chosen(selection: dict) -> str:
+    """'claude (the user's default)'."""
+    by = workers.FROM.get(selection["from"])
+    return selection["program"] + (f" ({by})" if by else "")
+
+
+def _described_check(check: dict) -> str:
+    selection = check["selection"]
+    lines = [f"Nothing was handed over. {check['task_id']} would be done by: {_chosen(selection)}."]
+    if check["handed_over"]:
+        lines = [f"{check['task_id']} has been handed over already: ask for its status. Done by: {_chosen(selection)}."]
+    if selection["in_the_way"]:
+        lines.append(f"In the way: {selection['in_the_way']}")
+    elif not check["handed_over"]:
+        lines.append("Nothing is in the way.")
     return "\n".join(lines)
 
 
 def _described_result(task: dict, result: dict) -> str:
     came = ", and this came after that" if result["after_cancelled"] else ""
     lines = [f"{task['task_id']} is {task['state']}{came}. Its result:", result["summary"]]
+    if result.get("diff"):
+        lines.append(f"The change:\n{result['diff']}")
     for name, items in (("Files changed", result["changed_files"]),
                         ("Checks", [f"{c['name']}: {c['outcome']}" for c in result["checks"]]),
                         ("Open questions", result["open_questions"])):
@@ -299,7 +379,7 @@ def run(args: Any) -> int:
     caller = args.caller or CALLER
     try:
         if args.op == "submit":
-            said = ask("submit", caller, brief=read_brief(args.brief))
+            said = ask("submit", caller, brief=read_brief(args.brief), **({"check": True} if args.check else {}))
         elif args.op == "reply":
             said = ask("reply", caller, task_id=args.task_id, number=args.number, text=args.text)
         elif args.op == "cancel":

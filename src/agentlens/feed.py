@@ -32,7 +32,7 @@ from rich.style import Style
 from rich.syntax import Syntax
 from rich.text import Text
 
-from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOFF, HANDOVER
+from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOFF, HANDOVER, YOUR_ANSWER
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, PROGRAM, SENT_BACK, Event
 
 PANE_BLOCKS = 14  # conversation blocks kept in a pane; it scrolls to the newest
@@ -206,6 +206,7 @@ SENDERS = {AUTOPILOT: ("Autopilot", "for you, from Sonnet"), COORDINATOR: ("Coor
            DEBATE: ("Debate", "what the session it debates said, passed on by agentlens"),
            HANDOVER: ("Handed over", "the plan you made in another session, from its Claude"),
            HANDOFF: ("Handed over", "from the session or program that handed this task over"),
+           YOUR_ANSWER: ("You", "from the list of decisions"),
            PROGRAM: ("A program", "the one that runs this session, through the Agent SDK: not you")}
 
 # What an answer card says you did, by its tag; otherwise, you answered.

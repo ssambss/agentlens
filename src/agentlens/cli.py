@@ -153,6 +153,8 @@ def _task_parser(sub, listed: bool) -> None:
 
     p = add("submit", "Hand over a task, as a brief: the same one again gives back the task that's there", named=False)
     p.add_argument("brief", help="the file with the brief, in JSON (- reads it from stdin)")
+    p.add_argument("--check", action="store_true",
+                   help="only say which program would do it and what's in the way: nothing is handed over")
     p.add_argument("--json", action="store_true", help="all of the answer, for a script")
     add("status", "How a task stands: its state, its questions, and whether its result is in")
     add("result", "What came of a task")

@@ -109,7 +109,12 @@ def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
     if p.kind == "permission":
         head = Text.assemble(("Claude wants to use ", "bold"), (p.tool_name, f"bold {palette.you}"))
         body = Text(p.summary or "", style=palette.tool)
-        keys.append("1 allow · 2 allow and don't ask again · 3 deny · or type a reason and Enter to deny")
+        if p.always_yours:
+            body.append(f"\nA task handed over asks for {p.always_yours} each time, whatever your rules allow.",
+                        style="dim")
+            keys.append("1 allow · 3 deny · or type a reason and Enter to deny")
+        else:
+            keys.append("1 allow · 2 allow and don't ask again · 3 deny · or type a reason and Enter to deny")
         parts: list[RenderableType] = [head, body, keys]
     elif p.kind == "question":
         q = p.current_question or {}

@@ -24,7 +24,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
-from agentlens import coordinator as coordinator_mod, tasks as tasks_mod
+from agentlens import coordinator as coordinator_mod, tasks as tasks_mod, workers as workers_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.tui_colors import ColorsScreen
 from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
@@ -36,6 +36,7 @@ AUTO_EDITOR = ""  # the editor option for $VISUAL, $EDITOR or the first one inst
 OWN_EDITOR = "own"  # the editor option for a command of your own
 JUDGE = ""  # the style option that leaves it to agentlens, from your sessions
 AT_TIMES = "times"  # the alerts option for batches at times of day you type
+AS_ANY, AS_ANY_LABEL = "", "As above"  # a project's tasks go to the program any task does
 USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), ("Every 5 minutes", 5.0),
                  ("Every 10 minutes", 10.0), ("Every 15 minutes", 15.0), ("Every 30 minutes", 30.0)]
 CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": "show_times",
@@ -56,6 +57,11 @@ TRANSFER_NOTE = ("Export saves your look, keys, History and usage meter settings
 
 def row(label: str, *widgets: Widget, id: str | None = None) -> Horizontal:
     return Horizontal(Label(label), *widgets, classes="settings-row", id=id)
+
+
+def _projects(listed: list[str]) -> list[tuple[str, str]]:
+    """The projects whose tasks are taken, to pick one from: a Select can't be without a choice."""
+    return [(project, project) for project in listed] or [("None yet", "")]
 
 
 def tilde(path: Path) -> str:
@@ -80,6 +86,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._transfer_path = tilde(settings_file.default_path())
         self._transfer_note = TRANSFER_NOTE
         self._replacing: Path | None = None  # a file that isn't an export, to replace if you press Export again
+        self._listed: list[str] = []  # the projects there are to pick from for who does their tasks
 
     @property
     def _app(self) -> Any:
@@ -269,6 +276,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                            Button("Add a folder…", compact=True, id="set-handoff-add"), id="set-handoff-own")
             projects.display = cfg.handoffs
             yield projects
+            # Who does them: for any, then another for one project, which you pick beside it.
+            worker = row("Done by", Select(self._programs(cfg.handoff_worker), value=cfg.handoff_worker,
+                                           allow_blank=False, compact=True, id="set-handoff-worker"),
+                         id="set-handoff-by")
+            worker.display = cfg.handoffs
+            yield worker
+            self._listed = listed = list(cfg.handoff_projects)
+            mine = self._worker_of(listed[0]) if listed else AS_ANY
+            own = row("In a project",
+                      Select(_projects(listed), allow_blank=False, compact=True, id="set-handoff-project"),
+                      Select([(AS_ANY_LABEL, AS_ANY), *self._programs(mine)], value=mine, allow_blank=False,
+                             compact=True, id="set-handoff-project-worker"), id="set-handoff-by-project")
+            own.display = cfg.handoffs and bool(listed)
+            yield own
             yield Static(id="set-handoff-note", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
@@ -454,19 +475,70 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
         self.app.push_screen(FolderPickerScreen(self._app.config.last_folder or str(Path.home())), picked)
 
+    def _programs(self, now: str) -> list[tuple[str, str]]:
+        """The programs to pick from for tasks, and whether each can do one: the one that's set too, if agentlens
+        doesn't know it."""
+        picks = list(dict.fromkeys([*providers.PROVIDERS, *([now] if now else [])]))
+        return [(providers.get(p).name + (" (can't do tasks here)" if self._cannot(p) else ""), p) for p in picks]
+
+    def _cannot(self, program: str) -> str:
+        return workers_mod.cannot(program, self._app.task_drivers)
+
+    def _worker_of(self, project: str) -> str:
+        """The program picked for the tasks of a project, as it's listed; empty for the one any task goes to."""
+        return self._app.config.handoff_workers.get(project, AS_ANY)
+
+    @on(Select.Changed, "#set-handoff-worker")
+    def _handoff_worker(self, event: Select.Changed) -> None:
+        if event.value != self._app.config.handoff_worker:
+            self._set("handoff_worker", event.value)
+            self._show_handoffs()
+
+    @on(Select.Changed, "#set-handoff-project")
+    def _handoff_project(self, event: Select.Changed) -> None:
+        self._show_worker()
+
+    def _show_worker(self) -> None:
+        """The program of the project picked beside it."""
+        mine = self._worker_of(str(self.query_one("#set-handoff-project", Select).value))
+        select = self.query_one("#set-handoff-project-worker", Select)
+        with select.prevent(Select.Changed):  # showing it changes nothing
+            select.set_options([(AS_ANY_LABEL, AS_ANY), *self._programs(mine)])
+            select.value = mine
+
+    @on(Select.Changed, "#set-handoff-project-worker")
+    def _handoff_project_worker(self, event: Select.Changed) -> None:
+        project = self.query_one("#set-handoff-project", Select).value
+        if project not in self._app.config.handoff_projects or event.value == self._worker_of(str(project)):
+            return
+        picked = {p: program for p, program in self._app.config.handoff_workers.items() if p != project}
+        self._set("handoff_workers", {**picked, **({str(project): str(event.value)} if event.value else {})})
+        self._show_handoffs()
+
     def _show_handoffs(self) -> None:
         cfg = self._app.config
-        self.query_one("#set-handoff-own").display = cfg.handoffs
+        for row_id in ("#set-handoff-own", "#set-handoff-by"):
+            self.query_one(row_id).display = cfg.handoffs
+        self.query_one("#set-handoff-by-project").display = cfg.handoffs and bool(cfg.handoff_projects)
+        if self._listed != cfg.handoff_projects:
+            self._listed = list(cfg.handoff_projects)
+            self.query_one("#set-handoff-project", Select).set_options(_projects(self._listed))
+            self._show_worker()
         note = ("Another program on this PC, such as Codex, can hand agentlens a task as a brief, ask how it stands, "
                 "read its result, answer its questions and cancel it, with agentlens task or as tools of its own "
-                "(docs/handoffs.md). Only for the projects you list: each folder, and what's in it. agentlens keeps "
-                "the task, and doesn't start a session for one by itself yet. Export leaves this out, and nothing in a "
-                "project can turn it on.")
+                "(docs/handoffs.md). Only for the projects you list: each folder, and what's in it. A session starts on "
+                "a task as it comes in. A push, a merge, a pull request and anything beyond the brief wait for you, "
+                f"and you accept the result in Decisions ({keys_mod.name('decisions')}). One whose program can't do it "
+                "waits too, and never goes to another. Export leaves this out, and nothing in a project can turn it on.")
         lost = [p for p in cfg.handoff_projects if (folder := tasks_mod.whole(p)) is None or not folder.is_dir()]
+        used = dict.fromkeys([cfg.handoff_worker, *(cfg.handoff_workers.get(p) or cfg.handoff_worker
+                                                    for p in cfg.handoff_projects)])
         if cfg.handoffs and not cfg.handoff_projects:
             note = "No projects yet, so every task is turned down: add one. " + note
         elif cfg.handoffs and lost:
             note = f"There's no folder {', '.join(lost)} on this PC. " + note
+        elif cfg.handoffs and (why := " ".join(filter(None, map(self._cannot, used)))):
+            note = f"{why} Its tasks wait for you. " + note
         self.query_one("#set-handoff-note", Static).update(Text(note))
 
     @on(Select.Changed, "#set-batch")

@@ -6,8 +6,8 @@ Code, no model, no window, and nothing of yours. The tests use it, and by hand:
 It prints where it keeps them and what to type in another terminal, and runs until Ctrl+C.
 
 The record, the connection and its answers are agentlens's own (agentlens.handoffs, agentlens.link, agentlens.tasks).
-What stands in is the rest: `Worker` starts each task, asks one question, and once that's answered, reports. A real
-agentlens doesn't start a session for a task by itself yet."""
+What stands in is the session: `Worker` asks one question, and once that's answered, reports. A task starts as it's
+handed over, as in agentlens."""
 
 from __future__ import annotations
 
@@ -20,16 +20,17 @@ from pathlib import Path
 
 from agentlens import config as config_mod, link, tasks
 from agentlens.coordinator import Coordinator
-from agentlens.handoffs import BLOCKED, QUEUED, RUNNING, Handoffs
+from agentlens.handoffs import RUNNING, Handoffs
 
 QUESTION = "Keep the old name as an alias?"
 
 
 class Worker:
-    """Does the tasks, a step each time it's called: starts one, asks, and reports once it has its answer. `cannot`
-    says why a program can't do one, as agentlens's own does."""
+    """Does the tasks, a step each time it's called: asks, and reports once it has its answer. `can`: the programs that
+    can do one, the first of them the user's default."""
 
-    def __init__(self, folder: Path, can: tuple[str, ...] = ("claude",)) -> None:
+    def __init__(self, folder: Path, projects: list[str], can: tuple[str, ...] = ("claude",)) -> None:
+        self.projects = projects
         self.panes: dict[str, str] = {}  # the open sessions: key -> id
         self.heard: list[tuple[str, str]] = []  # what each was sent
         self.stopped: list[str] = []
@@ -42,32 +43,30 @@ class Worker:
             board, launch=self._launch, send=self._send, stop=self.stopped.append,
             cannot=lambda runtime: "" if runtime in can else f"agentlens can't have {runtime} do a task, only "
                                                              f"{', '.join(can)}.",
-            default=lambda: can[0], file=folder / "handoffs.json")
+            default=lambda: can[0], file=folder / "handoffs.json",
+            checkout=lambda brief: tasks.wrong_checkout(brief, self.projects))
 
-    def _launch(self, goal, task, session_id: str, more: str) -> str:
+    def _launch(self, goal, task, session_id: str, more: str, runtime: str, by: str) -> str:
         key = f"pane-{len(self.panes) + 1}"
         self.panes[key] = session_id
         self.board.link(key, goal, task)
         return key
 
-    def _send(self, key: str, text: str) -> bool:
+    def _send(self, key: str, text: str, by: str) -> bool:
         self.heard.append((self.panes[key], text))
         return True
 
     def step(self) -> None:
         for handoff in self.handoffs.all():
             task_id = handoff.brief.task_id
-            if handoff.state == QUEUED:
-                self.handoffs.dispatch(task_id)
-            elif handoff.state == RUNNING and not handoff.questions:
+            if handoff.state == RUNNING and not handoff.questions:
                 self.handoffs.ask(task_id, handoff.session_id, QUESTION)
             elif handoff.state == RUNNING:
                 self.handoffs.finish(task_id, handoff.session_id, {
                     "summary": f"The parser is split. On the old name you said: {handoff.questions[0].reply}",
-                    "changed_files": ["src/parser.py"], "checks": [{"name": "pytest", "outcome": "41 passed"}],
+                    "diff": "src/parser.py | 41 +++++", "changed_files": ["src/parser.py"],
+                    "checks": [{"name": "pytest", "outcome": "41 passed"}],
                     "pull_request": "https://github.com/example/demo/pull/7", "open_questions": []})
-            else:
-                assert handoff.state == BLOCKED or handoff.session_id, handoff
 
 
 class StandIn:
@@ -76,7 +75,7 @@ class StandIn:
 
     def __init__(self, home: Path, projects: list[str], works: float = 0.0, can: tuple[str, ...] = ("claude",)) -> None:
         self.projects, self.works = projects, works
-        self.worker = Worker(home, can)
+        self.worker = Worker(home, projects, can)
         self.asked: list[dict] = []  # each request, as it came
         self.on = True
         self.wall_asked = 0
@@ -133,7 +132,7 @@ BRIEF = """{{
 def main() -> int:
     home = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix="agentlens-try-"))
     project = home / "demo"
-    project.mkdir(parents=True, exist_ok=True)
+    (project / ".git").mkdir(parents=True, exist_ok=True)  # all that's looked for: tasks are done in a repository
     (home / "brief.json").write_text(BRIEF.format(project=project.as_posix()), encoding="utf-8")
     config_mod.save(config_mod.Config(path=home / "config.yaml", handoffs=True, handoff_projects=[str(project)]))
     run = f'"{Path(sys.executable).as_posix()}" -m agentlens.cli'
@@ -148,6 +147,7 @@ In another terminal:
 
   {setting}
   {path}
+  {call}{run} task submit --check "{(home / 'brief.json').as_posix()}"
   {call}{run} task submit "{(home / 'brief.json').as_posix()}"
   {call}{run} task status split-parser
   {call}{run} task reply split-parser 1 "Yes, keep it."
