@@ -75,6 +75,7 @@ from agentlens.driver import (
     FAILED,
     PAUSED,
     PERMISSION,
+    PERMISSION_MODES,
     STARTING,
     DrivenSession,
     default_client_factory,
@@ -142,6 +143,7 @@ GOAL_VIEW = "goal:"
 # A machine's entry in the spaces list, under Machines, once the settings list another of yours: this one's
 # sessions (it alone), or another's (then its name), from whichever space they're in.
 MACHINE_VIEW = "machine:"
+OPENING_SECONDS = 60  # how long a session you asked another machine to start may take to come on, to be focused
 NEEDS_YOU = {QUESTION, APPROVAL, PERMISSION, WAITING}
 AT_WORK = {WORKING, BACKGROUND}  # what F shows: busy without you, on its own turn or its subagents'
 STATE_CLASS = {
@@ -2227,6 +2229,8 @@ class AgentlensApp(App):
         # Your other machines (the settings' machines), whose sessions show here too, by name. How each
         # connects; tests swap in their own.
         self.machines: dict[str, remote_mod.RemoteMachine] = {}
+        # A session you asked another machine to start, by its name: the sessions its agentlens ran then, and when.
+        self._opening: dict[str, tuple[set[str], float]] = {}
         self.remote_connect = remote_mod.ssh_connect
         self._told_unreachable: set[str] = set()  # machines you've been told can't be reached, until they can
         # Codex's sessions, if you picked them: read only, on their own, so neither they nor a Codex that doesn't
@@ -3651,8 +3655,48 @@ class AgentlensApp(App):
             self.push_screen(ZoomScreen(key))
 
     def action_new_session(self) -> None:
-        if not self._needs_claude_code():
+        if (name := self._viewed_machine()):
+            self._new_remote_dialog(name)
+        elif not self._needs_claude_code():
             self._new_dialog(goal=False)
+
+    def _viewed_machine(self) -> str:
+        """The other machine whose space you're in, by name; empty in any other space, This PC's too."""
+        return self.current_space.removeprefix(MACHINE_VIEW) if self.current_space.startswith(MACHINE_VIEW) else ""
+
+    def _new_remote_dialog(self, name: str) -> None:
+        """The dialog n opens in another machine's space: its agentlens starts the session, in a folder there."""
+        machine = self.machines.get(name)
+        why = machine.cannot_start() if machine is not None else f"{name} isn't among your machines any more."
+        if machine is None or why:
+            self.notify(why, title=f"Can't start a session on {name}", severity="warning", timeout=8)
+            return
+
+        def chosen(result: dict | None) -> None:
+            if not result:
+                return
+            self.config.default_mode = result["mode"]
+            self._save_config()
+            had = set(machine.driven)
+            if not machine.open_session(result["cwd"], result["prompt"], result["images"], result["mode"],
+                                        result["model"]):
+                self.notify(f"agentlens lost {name} before it could ask. Try again once it's back.",
+                            title=f"Can't start a session on {name}", severity="warning", timeout=8)
+                return
+            self._opening[name] = (had, time.monotonic())
+            self.notify(f"It comes onto the wall here once it starts there, in {result['cwd']}.",
+                        title=f"Starting a session on {name}", timeout=5)
+
+        self.push_screen(NewSessionScreen(self._remote_session_folder(machine), self.config.default_mode,
+                                          models=self.catalog.models, machine=name), chosen)
+
+    def _remote_session_folder(self, machine: remote_mod.RemoteMachine) -> str:
+        """Where a session started on another machine works unless you change it: the folder of its session
+        you're on, else of one of its sessions."""
+        focused = self._focused_session()
+        if focused is not None and focused.session_id in machine.sessions and focused.cwd:
+            return focused.cwd
+        return next((s.cwd for s in machine.sessions.values() if s.cwd), "")
 
     def _new_dialog(self, goal: bool) -> None:
         """The dialog n and G open, for a session or a goal. While the coordinator is on, it offers
@@ -3692,7 +3736,10 @@ class AgentlensApp(App):
             self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Experimental.",
                         title="The coordinator is off")
             return
-        if not self._needs_claude_code():
+        if (name := self._viewed_machine()):
+            self.notify("A goal's lead runs on this PC: pick This PC or a space, then start it.",
+                        title=f"Not on {name}", timeout=6)
+        elif not self._needs_claude_code():
             self._new_dialog(goal=True)
 
     def start_goal(self, cwd: str, text: str, mode: str, space: str, *, title: str = "", note: str = "",
@@ -3890,7 +3937,7 @@ class AgentlensApp(App):
         """Where a new session works unless you change it: the folder of the session you're on, if
         it's in the space you're in, else the space's own folder or one of its sessions', open or
         closed."""
-        # Not another machine's: its folders are there, and the session starts on this one.
+        # Not another machine's: its folders are there (n in its own space starts one there, _new_remote_dialog).
         here = [s for sid, s in self.sessions.items() if self._in_view(sid) and not s.machine]
         focused = self._focused_session()
         if focused is not None and focused.session_id not in {s.session_id for s in here}:
@@ -4826,6 +4873,7 @@ class AgentlensApp(App):
         now = datetime.now(timezone.utc)
         if panes:
             self._apply(self._monitored, now)
+            self._focus_opened(machine)
             return
         hidden = set(self.config.hidden_sessions)
         shown = {p.session_id: p for p in self.query(SessionPane)}
@@ -4844,8 +4892,25 @@ class AgentlensApp(App):
         self._update_sidebar()
         self._summary()
 
+    def _focus_opened(self, machine: remote_mod.RemoteMachine) -> None:
+        """The session you asked another machine to start, once it's on the wall: the pane you're in, as one
+        started here is."""
+        opening = self._opening.get(machine.name)
+        if opening is None:
+            return
+        had, asked = opening
+        if time.monotonic() - asked > OPENING_SECONDS:
+            del self._opening[machine.name]  # one that comes on now is that machine's own doing
+            return
+        new = [key for key in machine.driven if key not in had]
+        if new:
+            del self._opening[machine.name]
+            self.call_after_refresh(self._focus_key, new[0])
+
     def _remote_status(self, machine: remote_mod.RemoteMachine) -> None:
         """A machine connected, or couldn't be reached: said once, and again once it's back."""
+        if machine.status != remote_mod.CONNECTED:
+            self._opening.pop(machine.name, None)  # back, all its sessions would be new
         if not self.is_running:
             return
         if machine.status == remote_mod.CONNECTED:
@@ -4870,6 +4935,7 @@ class AgentlensApp(App):
             self._paint_usage()
 
     def _remote_notice(self, machine: remote_mod.RemoteMachine, text: str) -> None:
+        self._opening.pop(machine.name, None)  # what it says while one starts there is why it didn't
         if self.is_running and text:
             self.notify(text, title=machine.name, timeout=6)
 
@@ -4896,13 +4962,15 @@ class AgentlensApp(App):
         return link_mod.encode_usage(self.usage, self._usage_at, self.usage_from)
 
     def _link_command(self, message: dict) -> list[dict]:
-        """What another machine sent through a link: your message or answer for a session this one runs, or
-        its usage reading."""
+        """What another machine sent through a link: your message or answer for a session this one runs, a
+        session to start here, or its usage reading."""
         kind = message.get("type")
         if kind == "usage":
             if self.usage_on():
                 self._adopt_usage(message, str(message.get("from") or "another machine"))
             return []
+        if kind == "open":
+            return self._open_for_link(message)
         driven = self.driven.get(str(message.get("key") or ""))
         if driven is None:
             return [{"type": "notice", "text": "That session isn't open there any more."}] if kind in (
@@ -4929,6 +4997,28 @@ class AgentlensApp(App):
             title, text = told
             self.notify(text, title=title, timeout=8, markup=False)  # it's that program's text, not ours
         return said
+
+    def _open_for_link(self, message: dict) -> list[dict]:
+        """A session another machine asked to start here, from this machine's space on its wall: in the space of
+        its folder, without moving you from the pane you're in. What stops it is said back."""
+        here = link_mod.machine_name()
+        if not self.config.shows(providers.CLAUDE):
+            return [{"type": "notice", "text": f"Claude Code's sessions are off in agentlens on {here}."}]
+        typed = str(message.get("cwd") or "").strip()
+        try:  # ~someone with no such user raises here on Linux; a relative path would be agentlens's own folder's
+            folder = Path(typed).expanduser() if typed else None
+            found = folder is not None and folder.is_absolute() and folder.is_dir()
+        except (OSError, RuntimeError, ValueError):
+            folder, found = None, False
+        if folder is None or not found:
+            return [{"type": "notice", "text": f"No such folder on {here}: {typed or '(none given)'}. "
+                                               "Give its full path."}]
+        mode = str(message.get("mode") or "")
+        images = [image for image in map(remote_mod.decode_image, message.get("images") or []) if image]
+        self.open_driven(str(folder), prompt=str(message.get("prompt") or ""), images=images or None,
+                         mode=mode if mode in PERMISSION_MODES else None, model=str(message.get("model") or "") or None,
+                         focus=False, in_space="")
+        return []
 
     # Background jobs -------------------------------------------------------------------------
 

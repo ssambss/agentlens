@@ -201,6 +201,7 @@ class RemoteMachine:
     status: str = CONNECTING
     error: str = ""
     driving: bool = False  # agentlens runs there, so its sessions there can be typed into
+    protocol: int = 0  # the link's, as its hello said
     sessions: dict[str, LiveSession] = field(default_factory=dict)  # by this wall's key
     driven: dict[str, RemoteDriven] = field(default_factory=dict)
     budget: dict | None = None  # what its sessions cost this month, as it last said
@@ -235,6 +236,23 @@ class RemoteMachine:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+    def cannot_start(self) -> str:
+        """Why a session can't start there now, in a line; empty if it can."""
+        if self.status != CONNECTED:
+            return f"agentlens can't reach {self.name} right now."
+        if not self.driving:
+            # Its link read the sessions itself when it connected, and goes on doing so if agentlens starts there since.
+            return (f"agentlens wasn't running on {self.name} when this PC connected, so nothing there can start a "
+                    f"session. Start it there; this PC can start them once it next connects to {self.name}.")
+        if self.protocol < link_mod.STARTS_SESSIONS:
+            return f"{self.name}'s agentlens is too old to start sessions from here: update it there."
+        return ""
+
+    def open_session(self, cwd: str, prompt: str, images: list[PastedImage], mode: str, model: str | None) -> bool:
+        """Ask its agentlens to start a session in `cwd`, a folder there: False if that machine isn't connected."""
+        return self.send({"type": "open", "cwd": cwd, "prompt": prompt, "images": [encode_image(i) for i in images],
+                          "mode": mode, "model": model})
 
     def send(self, message: dict) -> bool:
         writer = self._writer
@@ -295,6 +313,8 @@ class RemoteMachine:
         kind = message.get("type")
         if kind == "hello":
             self.driving = bool(message.get("driving"))
+            protocol = message.get("protocol")
+            self.protocol = protocol if isinstance(protocol, int) else 1
             self.status, self.error, self.failures = CONNECTED, "", 0
             self.connected_at = datetime.now(timezone.utc)
             self.on_status(self)

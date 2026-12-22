@@ -641,21 +641,26 @@ class Composer(Vertical):
 class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
     """Start a session agentlens runs itself: folder, first message, permission mode, model. Or a goal
     for the coordinator, whose lead starts with the goal as its first message; with `both`, you pick
-    which at the top (Ctrl+G switches), starting on `goal`. `models`: the ones Claude Code offers."""
+    which at the top (Ctrl+G switches), starting on `goal`. `models`: the ones Claude Code offers.
+    `machine`: another of yours, whose agentlens starts the session in a folder there: a session only,
+    and its folder isn't looked for here."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel"),
                 Binding("ctrl+g", "switch_kind", "Session or goal", show=False, priority=True)]
 
     def __init__(self, folder: str, mode: str, space: Callable[[str, str, bool], str] | None = None,
-                 goal: bool = False, both: bool = False, models: list[Choice] | None = None) -> None:
+                 goal: bool = False, both: bool = False, models: list[Choice] | None = None,
+                 machine: str = "") -> None:
         super().__init__()
         self.folder, self.mode = folder, mode if mode in PERMISSION_MODES else "default"
         self.models = model_options(models or [])
+        self.machine = machine
         # The space a session (or a goal's lead, the bool) started in this folder, with this first message, goes in.
-        self.space = space
+        self.space = None if machine else space
         self.images: list = []  # pasted into the first message's box, to go with it
-        self.goal = goal  # a goal for the coordinator: its first message is the goal, and the mode its sessions'
-        self.both = both  # it starts either, and says which at the top
+        # A goal for the coordinator: its first message is the goal, and the mode its sessions'. Its lead runs here.
+        self.goal = goal and not machine
+        self.both = both and not machine  # it starts either, and says which at the top
 
     def compose(self) -> ComposeResult:
         with Vertical(id="new-dialog"):
@@ -665,8 +670,10 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
                 yield Select([("A session", "session"), ("A goal, for the coordinator", "goal")],
                              value="goal" if self.goal else "session", allow_blank=False, id="new-kind")
             with Horizontal(id="new-folder-row"):
-                yield TextInput(self.folder, placeholder="Folder to work in", id="new-folder")
-                yield Button("Browse…", id="new-browse")
+                yield TextInput(self.folder, placeholder=f"Folder on {self.machine}" if self.machine
+                                else "Folder to work in", id="new-folder")
+                if not self.machine:  # its folders are there
+                    yield Button("Browse…", id="new-browse")
             # The folder isn't always the space's: in a space you made, it goes in that space wherever it works.
             yield Static(self._space_line(self.folder, ""), id="new-space")
             yield Select([(label, mode) for mode, label in MODE_LABELS.items()], value=self.mode,
@@ -681,12 +688,17 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             yield Static(id="new-error")
 
     def _title(self) -> Text:
+        if self.machine:
+            return Text(f"New session on {self.machine}", style="bold")
         return Text("New goal" if self.goal else "New session", style="bold")
 
     def _about(self) -> Text:
         if self.goal:
             about = ("A lead Claude plans it in this folder, starts a session for each part and keeps them going. "
                      "It reads the repository but changes nothing itself. Experimental.")
+        elif self.machine:
+            about = (f"agentlens on {self.machine} runs your own Claude Code there, in this folder of that machine's, "
+                     "typeable right here.")
         else:
             about = "Runs your own Claude Code in this folder, typeable right here."
         if self.both:
@@ -694,6 +706,8 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         return Text(about, style="dim")
 
     def _note(self, folder: str) -> Text:
+        if self.machine:
+            return Text("")  # what this machine's Claude Code trusts says nothing of that one's
         return Text("The mode is for the sessions it starts.", style="dim") if self.goal else folder_note(folder)
 
     def _placeholder(self) -> str:
@@ -770,6 +784,18 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
     @on(MessageBox.Submitted)
     def _start(self) -> None:
         folder = self._folder()
+        if self.machine:
+            if not folder:
+                self.query_one("#new-error", Static).update(Text(f"Say which folder on {self.machine}.", style="red"))
+                self.query_one("#new-folder", TextInput).focus()
+                return
+            model = str(self.query_one("#new-model", Select).value)
+            self.dismiss({  # its path as typed: that machine's, which this one's Path would rewrite
+                "cwd": folder, "prompt": self.query_one("#new-prompt", MessageBox).value, "images": list(self.images),
+                "mode": self.query_one("#new-mode", Select).value,
+                "model": None if model == DEFAULT_MODEL else model, "goal": False,
+            })
+            return
         if not folder or not Path(folder).is_dir():
             self.query_one("#new-error", Static).update(Text(f"No such folder: {folder}", style="red"))
             self.query_one("#new-folder", TextInput).focus()
