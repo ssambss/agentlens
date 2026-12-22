@@ -55,7 +55,7 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import learned as learned_mod
-from agentlens import link as link_mod, providers, remote as remote_mod
+from agentlens import link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
 from agentlens.adapters.claude_transcripts import (
@@ -2255,8 +2255,8 @@ class AgentlensApp(App):
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
             models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
             goals_not_sessions=self.goal_mode)
-        # Experimental: tasks handed over as briefs, on that board too. None with the setting off: then nothing reads
-        # their file, makes it, or takes one.
+        # Experimental: tasks handed over as briefs, on that board too, by other programs on this computer
+        # (_link_tasks). None with the setting off: then nothing reads their file, makes it, or takes one.
         self.handoffs: handoffs_mod.Handoffs | None = None
         # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
@@ -4943,7 +4943,7 @@ class AgentlensApp(App):
         """This machine's end of a link, for your other machines' agentlens to show its sessions and type into
         those it runs (agentlens.link)."""
         server = link_mod.LinkServer(link_mod.Host(wall=self._link_wall, usage=self._link_usage,
-                                                   command=self._link_command))
+                                                   command=self._link_command, tasks=self._link_tasks))
         try:
             await server.start()
         except OSError as e:  # no other machine can see this one's sessions, but this one works as ever
@@ -4988,6 +4988,15 @@ class AgentlensApp(App):
             return []
         self._mark_dirty(driven.key)
         return []
+
+    def _link_tasks(self, message: dict) -> dict:
+        """A program on this machine hands a task over, or asks after one (agentlens.tasks): what to tell it. With the
+        setting off, only that."""
+        said = tasks_mod.answer(message, self.handoffs, self.config.handoff_projects)
+        if (told := tasks_mod.told(message, said)) is not None:
+            title, text = told
+            self.notify(text, title=title, timeout=8, markup=False)  # it's that program's text, not ours
+        return said
 
     def _open_for_link(self, message: dict) -> list[dict]:
         """A session another machine asked to start here, from this machine's space on its wall: in the space of

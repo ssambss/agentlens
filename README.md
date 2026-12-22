@@ -186,10 +186,10 @@ Everything else is on the settings screen (`,`), saved as you pick:
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts), and
-  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions, and
-  [Codex's sessions](#codexs-sessions-read-only) beside Claude Code's,
-  off until you turn them on.
+  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts),
+  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
+  [Codex's sessions](#codexs-sessions-read-only) beside Claude Code's, and
+  [tasks from other programs](docs/handoffs.md), such as Codex, off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -1021,6 +1021,9 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 agentlens sends nothing of them anywhere. The `codex` it runs for that is OpenAI's own program, and may
 contact OpenAI by itself. Off unless you turn it on.
 
+[Tasks from other programs](docs/handoffs.md) stay on your machine, and no model is asked anything for them.
+What such a program reads of a task goes where its own conversation does. Off unless you turn it on.
+
 And to [your other machines](#your-other-machines), if you list any, through `ssh`, and
 from them if they list this one: what each one's wall shows (its sessions, their
 conversations as far back as its panes have them, the files they changed, their
@@ -1035,7 +1038,8 @@ For scripting: `agentlens sessions`, `session <id>`, and `watch --once` for a pl
 `export [FILE]` and `import FILE` take your settings to another PC ([another PC](#spaces-and-settings)).
 `sessions` takes `--since 7d` and `--project NAME`. `link` is what another machine's
 agentlens runs over ssh ([your other machines](#your-other-machines)): lines in and out, not
-for you to type.
+for you to type. `task` hands the agentlens that's open a task for another session to do, and asks
+after it ([tasks from other programs](docs/handoffs.md), experimental: off until you turn it on).
 
 ## How it's built
 
@@ -1056,6 +1060,8 @@ driver.py   sessions agentlens runs itself
 autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to you (experimental)
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
+tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
+tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
 link.py     this machine's sessions for another machine's agentlens: the app's end on 127.0.0.1, and `agentlens link`
 remote.py   your other machines' sessions on this wall, through ssh, and what you type into them going there
