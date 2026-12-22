@@ -16,7 +16,7 @@ from test_providers import BOTH, make_app, noted, now, pane
 from test_tui import make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
-from agentlens import config as config_mod, engines, providers, settings_file
+from agentlens import config as config_mod, engines, keys as keys_mod, providers, settings_file
 from agentlens.autopilot import NOTE, Decision
 from agentlens.adapters import codex as codex_mod
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
@@ -24,8 +24,9 @@ from agentlens.clipboard import PastedImage
 from agentlens.engines import codex as engine_mod
 from agentlens.engines.codex import CONTINUED, NOT_FOUND, RUNNING_ELSEWHERE, AppServerClient, CodexEngine
 from agentlens.model import AUTOPILOT
+from agentlens.other_panes import OtherPanes
 from agentlens.tui import DrivenPane, ZoomScreen
-from agentlens.tui_driven import Composer, NewSessionScreen, request_card
+from agentlens.tui_driven import ChoiceScreen, Composer, NewSessionScreen, request_card
 
 STAND_IN = str(Path(__file__).parent / "codex_stand_in.py")
 
@@ -395,10 +396,11 @@ def test_n_starts_a_codex_session_in_a_pane_you_type_into(projects, tmp_path):
         app.composer_submit(driven.key, "thanks")
         await until(pilot, lambda: replied(driven, "Any time."), steps=300)
         assert app.sessions[driven.key].provider == providers.CODEX
-        # Saved, to come back next time, as Codex's.
-        await until(pilot, lambda: bool(app.config.driven_sessions))
-        assert app.config.driven_sessions[0]["provider"] == providers.CODEX
-        assert app.config.driven_sessions[0]["session_id"] == "codex-thr-new"
+        # Saved, to come back next time, as Codex's: apart from Claude Code's.
+        await until(pilot, lambda: bool(OtherPanes().entries))
+        (kept,) = OtherPanes().entries
+        assert (kept["session_id"], kept["provider"], kept["cwd"]) == ("codex-thr-new", providers.CODEX, str(folder))
+        assert app.config.driven_sessions == []
         assert all(c.local for c in app.command_catalog(driven.key).commands)  # nothing of Claude Code's
         assert app.mentionable(driven.key) == []  # naming your other sessions to it is Claude Code's
         hint = plain(pane(app, driven.key).query_one(".composer-hint", Static).content)
@@ -470,9 +472,8 @@ def test_last_times_codex_panes_come_back_paused_and_start_when_you_type(project
     server = FakeServer()
     conversation(server, "thr-kept", now() - timedelta(hours=5), reply="Kept it.", cwd=str(tmp_path))
     stand_in = StandIn(tmp_path, last_turn={"id": "turn-1", "status": "completed", "completedAt": 100})
-    saved = [{"session_id": "codex-thr-kept", "cwd": str(tmp_path), "title": "Keep it", "mode": "default",
-              "own_autopilot": "", "model": "", "provider": providers.CODEX}]
-    app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[], driven_sessions=saved)
+    OtherPanes().remember("codex-thr-kept", str(tmp_path), "Keep it", "default", "", "", providers.CODEX)
+    app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[])
 
     async def steps(app, pilot):
         await until(pilot, lambda: len(app.driven) == 1)
@@ -482,20 +483,29 @@ def test_last_times_codex_panes_come_back_paused_and_start_when_you_type(project
         assert stand_in.runs == 0  # nothing started until you type
         app.composer_submit(driven.key, "and now?")
         await until(pilot, lambda: replied(driven, "You said: and now?"), steps=300)
+        # Closing it forgets it.
+        app._focus_key(driven.key)
+        await pilot.pause(0.1)
+        app.action_end_session()
+        await until(pilot, lambda: isinstance(app.screen, ChoiceScreen))
+        assert "stays in History and in Codex" in app.screen.body
+        await pilot.press(keys_mod.current("close").split(",")[0])
+        await until(pilot, lambda: not app.driven)
+        assert OtherPanes().entries == []
         await closed(app)
 
     run_app(app, steps)
 
 
 def test_with_codex_read_only_its_saved_panes_wait_and_n_starts_claude_codes(projects, tmp_path):
-    saved = [{"session_id": "codex-thr-kept", "cwd": str(tmp_path), "title": "Keep it", "mode": "default",
-              "own_autopilot": "", "model": "", "provider": providers.CODEX}]
-    app = make_app(projects, FakeServer(), entries=[], driven_sessions=saved)
+    OtherPanes().remember("codex-thr-kept", str(tmp_path), "Keep it", "default", "", "", providers.CODEX)
+    saved = OtherPanes().entries
+    app = make_app(projects, FakeServer(), entries=[])
     app._new_session_folder = lambda: str(tmp_path)
 
     async def steps(app, pilot):
         await pilot.pause(0.3)
-        assert not app.driven and app.config.driven_sessions == saved  # kept for when they run here again
+        assert not app.driven and OtherPanes().entries == saved  # kept for when they run here again
         app.action_new_session()
         await until(pilot, lambda: isinstance(app.screen, NewSessionScreen) and app.screen.query("#new-prompt"))
         assert not app.screen.query("#new-runs")
@@ -542,13 +552,31 @@ def test_running_codex_here_is_this_pcs_alone(tmp_path):
     assert config_mod.parse({"coordinator": True, "decision_cards": True}).drive == []
 
 
-def test_a_claude_code_pane_is_saved_as_it_always_was(tmp_path):
-    config = config_mod.Config(path=tmp_path / "config.yaml")
+def test_codexs_panes_are_kept_apart_from_claude_codes_where_an_older_agentlens_doesnt_look(isolated_home):
+    """An agentlens from before reads every pane in config.yaml as Claude Code's, and saving its settings keeps only
+    what it knows: Codex's are in a file of their own, which it neither reads nor writes."""
+    config = config_mod.Config(path=isolated_home / "config.yaml")
     config.remember_driven("sess-1", "D:/work/demo", "Demo", "default")
-    config.remember_driven("codex-thr-1", "D:/work/demo", "Demo too", "default", provider=providers.CODEX)
     config_mod.save(config)
-    back = config_mod.load(config.path).driven_sessions
-    assert "provider" not in back[0] and back[1]["provider"] == providers.CODEX
+    others = OtherPanes()
+    others.remember("codex-thr-1", "D:/work/demo", "Demo too", "default", "", "", providers.CODEX)
+    others.remember("codex-thr-2", "D:/work/other", "Other", "default", "balanced", "", providers.CODEX)
+    others.retitle("codex-thr-1", "Demo, renamed")
+    assert config_mod.load(config.path).driven_sessions == [
+        {"session_id": "sess-1", "cwd": "D:/work/demo", "title": "Demo", "mode": "default", "own_autopilot": "",
+         "model": ""}]  # as it always was
+    assert "codex-thr" not in config.path.read_text(encoding="utf-8")
+    config_mod.save(config_mod.load(config.path))  # the settings saved again, by whichever agentlens
+    back = OtherPanes()
+    assert [(d["session_id"], d["title"], d["own_autopilot"]) for d in back.entries] == [
+        ("codex-thr-1", "Demo, renamed", ""), ("codex-thr-2", "Other", "balanced")]
+    back.forget("codex-thr-1")
+    assert [d["session_id"] for d in OtherPanes().entries] == ["codex-thr-2"]
+    (isolated_home / "other-panes.json").write_text('[{"session_id": "sess-9", "cwd": "D:/x", "provider": "claude"},'
+                                                    ' "not a pane", {"cwd": "D:/x", "provider": "codex"}]')
+    assert OtherPanes().entries == []  # nothing in it that isn't another program's pane
+    (isolated_home / "other-panes.json").write_text("{broken")
+    assert OtherPanes().entries == []
 
 
 def _palette():

@@ -70,7 +70,7 @@ HEADER = """\
 #   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
 # drive: whose sessions agentlens runs besides Claude Code's, so you can type into them, answer them, start them
 #   with n and continue them here: [codex], with Codex among `providers`. Experimental. This PC's alone: it isn't in
-#   an export.
+#   an export. The ones it runs are kept in other-panes.json beside this file, not in driven_sessions.
 # machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
 #   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
 #   link there, if `agentlens link` isn't on its PATH:
@@ -322,19 +322,6 @@ class Config:
         it run, while they show."""
         return self.shows(provider) and (provider == providers.CLAUDE or provider in self.drive)
 
-    def remember_driven(self, session_id: str, cwd: str, title: str, mode: str, own_autopilot: str = "",
-                        model: str = "", provider: str = "claude") -> None:
-        """`own_autopilot`: its own level, set with p; empty, it follows your setting. `model`: the one you
-        started it on; empty, its program's default. `provider`: the program it runs in, kept for any but Claude
-        Code (agentlens.providers), so a file from before reads as it did."""
-        entry = {"session_id": session_id, "cwd": cwd, "title": title, "mode": mode, "own_autopilot": own_autopilot,
-                 "model": model, **({"provider": provider} if provider != providers.CLAUDE else {})}
-        for i, saved in enumerate(self.driven_sessions):
-            if saved.get("session_id") == session_id:
-                self.driven_sessions[i] = entry  # in place: panes come back in this order
-                return
-        self.driven_sessions.append(entry)
-
     def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
         """`repo`: the space's name where its folder doesn't give one here: the repository's name another machine
         found (its folders aren't here), or the one Codex's chats share."""
@@ -346,6 +333,19 @@ class Config:
             if space.matches(session_id, cwd, title):
                 return space.name
         return repo or repo_name(cwd)
+
+    def remember_driven(self, session_id: str, cwd: str, title: str, mode: str, own_autopilot: str = "",
+                        model: str = "") -> None:
+        """`own_autopilot`: its own level, set with p; empty, it follows your setting. `model`: the one you
+        started it on; empty, Claude Code's default. Claude Code's alone: other programs' are kept apart
+        (agentlens.other_panes)."""
+        entry = {"session_id": session_id, "cwd": cwd, "title": title, "mode": mode, "own_autopilot": own_autopilot,
+                 "model": model}
+        for i, saved in enumerate(self.driven_sessions):
+            if saved.get("session_id") == session_id:
+                self.driven_sessions[i] = entry  # in place: panes come back in this order
+                return
+        self.driven_sessions.append(entry)
 
     def retitle_driven(self, session_id: str, title: str) -> bool:
         """Give a saved session its new title. False if it isn't saved, or already has that title."""
@@ -445,8 +445,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         spaces=spaces,
         driven_sessions=[
             # Not "autopilot": saved before the setting was for every session, that was the setting's.
-            {**{k: str(d.get(k) or "") for k in ("session_id", "cwd", "title", "mode", "own_autopilot", "model")},
-             **({"provider": str(d["provider"])} if d.get("provider") else {})}
+            {k: str(d.get(k) or "") for k in ("session_id", "cwd", "title", "mode", "own_autopilot", "model")}
             for d in data.get("driven_sessions") or []
             if isinstance(d, dict) and d.get("session_id") and d.get("cwd")
         ],

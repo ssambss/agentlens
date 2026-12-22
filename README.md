@@ -1016,7 +1016,9 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 
 Each pane runs its own `codex app-server`, in the session's folder, and it stops when the pane
 closes or agentlens quits. If it stops by itself, the pane pauses, and your next message starts it
-again on the same conversation.
+again on the same conversation. The panes to bring back next time are kept in `other-panes.json`,
+beside the settings and apart from Claude Code's, so an agentlens from before this neither brings
+them back as Claude Code's nor loses them.
 
 The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. Codex's
 sessions stay off [your other machines](#your-other-machines)' walls, and `agentlens sessions`, the report
@@ -1087,6 +1089,7 @@ metrics.py  flat metrics per session, subagent and day; flags scripted runs
 preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME), each written whole
 live.py     open sessions + transcript tails, as live state
 read.py     the sessions needing you that you've already read (~/.agentlens/read.json)
+other_panes.py  other programs' sessions agentlens runs, to bring back (~/.agentlens/other-panes.json)
 feed.py     how activity reads: conversation blocks, markdown, folded tool calls, questions and answers
 subagent_map.py  the zoom view's map: subagents in waves, nested under who launched them
 tui.py      the app

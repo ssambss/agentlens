@@ -68,6 +68,7 @@ from agentlens.adapters.claude_transcripts import (
     worked_in_named,
 )
 from agentlens.analysis import Analysis
+from agentlens.other_panes import OtherPanes
 from agentlens.read import ReadSessions
 from agentlens.store import SessionStore
 from agentlens.driver import (
@@ -2201,6 +2202,7 @@ class AgentlensApp(App):
         self._batch_toast: Notification | None = None
         self._batch_rung: set[str] = set()
         self.read = ReadSessions()  # sessions needing you that you've read: they don't count until they next do
+        self.other_panes = OtherPanes()  # other programs' sessions agentlens runs, to bring back: not in config.yaml
         self.pilot_log = autopilot_mod.load()  # what autopilot decided, oldest first: D lists its answers
         self.pilot_seen = autopilot_mod.load_seen()  # when you last had that list open
         self._needing: frozenset[str] = frozenset()  # sessions that need you, as the footer last saw them
@@ -3115,12 +3117,18 @@ class AgentlensApp(App):
             self._remember_entry(driven)
             driven.remembered = True
             self._save_config()
+        elif driven.remembered and driven.provider != providers.CLAUDE:
+            self.other_panes.retitle(driven.session_id or "", driven.title)
         elif driven.remembered and self.config.retitle_driven(driven.session_id or "", driven.title):
             self._save_config()  # saved under your first message, before Claude Code titled it
 
     def _remember_entry(self, driven: DrivenSession) -> None:
+        if driven.provider != providers.CLAUDE:  # kept apart, where an agentlens from before doesn't look
+            self.other_panes.remember(driven.session_id or "", driven.cwd, driven.title, driven.permission_mode,
+                                      own_autopilot(driven) or "", driven.model or "", driven.provider)
+            return
         self.config.remember_driven(driven.session_id or "", driven.cwd, driven.title, driven.permission_mode,
-                                    own_autopilot(driven) or "", driven.model or "", driven.provider)
+                                    own_autopilot(driven) or "", driven.model or "")
 
     def _restore_driven(self, monitored: list[LiveSession]) -> None:
         """Bring back last time's agentlens sessions, paused. One that's open elsewhere stays saved and
@@ -3132,8 +3140,6 @@ class AgentlensApp(App):
         waiting, forgot = set(), False
         for saved in list(self.config.driven_sessions):
             session_id, cwd = saved["session_id"], saved["cwd"]
-            if saved.get("provider", providers.CLAUDE) != providers.CLAUDE:
-                continue  # another program's: _restore_others
             if session_id in here or not (first or session_id in self._waiting):
                 continue  # here already (brought back from History, say), or not one still to restore
             if not Path(cwd).is_dir():
@@ -3154,22 +3160,17 @@ class AgentlensApp(App):
         """Bring back last time's sessions of the programs besides Claude Code, paused, once agentlens runs that
         program's sessions: a saved one stays saved until it does. Each comes back once."""
         here = {d.session_id for d in self.driven.values()}
-        forgot = False
-        for saved in list(self.config.driven_sessions):
-            session_id, cwd, provider = saved["session_id"], saved["cwd"], saved.get("provider", providers.CLAUDE)
-            if provider == providers.CLAUDE or not self.config.drives(provider) or session_id in here \
-                    or session_id in self._restored_others:
+        for saved in list(self.other_panes.entries):
+            session_id, cwd, provider = saved["session_id"], saved["cwd"], saved["provider"]
+            if not self.config.drives(provider) or session_id in here or session_id in self._restored_others:
                 continue
             self._restored_others.add(session_id)
             if not Path(cwd).is_dir():
-                self.config.forget_driven(session_id)
-                forgot = True
+                self.other_panes.forget(session_id)
                 continue
-            self.open_driven(cwd, resume=session_id, title=saved.get("title", ""), mode=saved.get("mode") or None,
-                             model=saved.get("model") or None, force=True, start=False, apply=False, focus=False,
-                             own_autopilot=saved.get("own_autopilot") or None, provider=provider)
-        if forgot:
-            self._save_config()
+            self.open_driven(cwd, resume=session_id, title=saved["title"], mode=saved["mode"] or None,
+                             model=saved["model"] or None, force=True, start=False, apply=False, focus=False,
+                             own_autopilot=saved["own_autopilot"] or None, provider=provider)
 
     def _driven_live(self, driven: DrivenSession, now: datetime) -> LiveSession:
         live = as_live(driven, now)
@@ -3531,7 +3532,12 @@ class AgentlensApp(App):
             self._end_elsewhere(session)
             return
         driven = self.driven.get(session.session_id)
-        if driven is not None:
+        if driven is not None and driven.provider != providers.CLAUDE:
+            body = ((f"{driven.engine.speaker} is in the middle of a turn; closing stops it. "
+                     if driven.state in BUSY else "")
+                    + f"The conversation stays in History and in {driven.engine.name}: "
+                      f"{keys_mod.name('bring-here')} in History continues it here.")
+        elif driven is not None:
             body = (("Claude is in the middle of a turn; closing stops it. " if driven.state in BUSY else "")
                     + f"The conversation stays in History: {continue_keys()}.")
         elif session.kind == "background":
@@ -3634,8 +3640,11 @@ class AgentlensApp(App):
             self._closing_sessions[listed] = None
         self.driven.pop(driven.key, None)
         self._painted.pop(driven.key, None)
-        self.config.forget_driven(driven.session_id)
-        self._save_config()
+        if driven.provider != providers.CLAUDE:
+            self.other_panes.forget(driven.session_id)
+        else:
+            self.config.forget_driven(driven.session_id)
+            self._save_config()
         if not by_coordinator:
             self.coordinator.left(driven.key, "was closed")
             self.coordinator.lead_closed(driven.key)
