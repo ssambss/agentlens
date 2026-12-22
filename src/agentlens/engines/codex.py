@@ -212,6 +212,11 @@ class AppServerClient:
             pass
 
 
+def _how_long(ms: Any) -> str:
+    seconds = max(0, int(ms or 0) // 1000) if isinstance(ms, (int, float)) else 0
+    return f"{seconds // 60}m" if seconds >= 120 else f"{seconds}s"
+
+
 def _image(image: PastedImage) -> dict:
     return {"type": "image", "url": f"data:{image.media_type};base64,{base64.b64encode(image.data).decode('ascii')}"}
 
@@ -264,7 +269,11 @@ class CodexEngine(Engine):
             s.running_model = model
         if s.resume and not self._told_continued:
             self._told_continued = True
-            s._note(CONTINUED)
+            at = len(s.events)  # before the message that continued it, if one did
+            while at and s.events[at - 1].kind == "you":
+                at -= 1
+            s.events.insert(at, Event(datetime.now(timezone.utc), "notice", CONTINUED[:240], CONTINUED))
+            s.on_change(s)
 
     @staticmethod
     async def _running_elsewhere(client: Any, thread_id: str) -> bool:
@@ -327,6 +336,8 @@ class CodexEngine(Engine):
         elif method == "turn/completed":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             said.client.turn_id = ""
+            if s.partial.strip():  # a reply cut off, as when you stop it: what it had written stays
+                s.events.append(Event(now, "claude", _line(s.partial), s.partial))
             errors = None
             if turn.get("status") == "failed":
                 error = turn.get("error") if isinstance(turn.get("error"), dict) else {}
@@ -368,6 +379,8 @@ class CodexEngine(Engine):
                 s.events.append(Event(now, "tool", f"{name}: {where}"))
                 s.detail = f"running {name}: {where}"
             s.on_change(s)
+        elif kind == "sleep":  # its clock.sleep tool: waiting, as for a build, or for your answer to what it asked
+            s.doing(f"waiting {_how_long(item.get('durationMs'))}")
         elif (tool := _tool(item, s.cwd)) is not None:
             name, what = tool
             if item.get("type") == "commandExecution":  # a commit or a push it makes goes in the attention log
@@ -385,6 +398,8 @@ class CodexEngine(Engine):
             if body.strip():
                 s.events.append(Event(now, "claude", _line(body), body))
             s.on_change(s)
+        elif kind == "sleep":
+            s.doing("thinking")
         elif kind == "plan" and str(item.get("text") or "").strip():
             body = str(item["text"])
             s.events.append(Event(now, "plan", _line(body), body))
@@ -440,7 +455,9 @@ class CodexEngine(Engine):
         from agentlens.driver import running
 
         if method == "item/commandExecution/requestApproval":
-            command = _line(str(p.get("command") or ""), 400)
+            # What it would run, without the shell Codex starts for it, where Codex says it apart (as the wall).
+            actions = [a for a in p.get("commandActions") or [] if isinstance(a, dict) and a.get("command")]
+            command = _line(str(actions[0]["command"] if len(actions) == 1 else p.get("command") or ""), 400)
             summary = " · ".join(filter(None, (command, _line(str(p.get("reason") or ""), 200)))) or "a command"
             answer = await s.asks("permission", "Shell", dict(p), summary, then=running("Shell", command))
             offered = p.get("availableDecisions") if isinstance(p.get("availableDecisions"), list) else None

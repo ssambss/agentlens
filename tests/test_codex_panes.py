@@ -231,6 +231,36 @@ def test_you_stop_its_turn(tmp_path):
     asyncio.run(go())
 
 
+def test_what_it_had_written_when_you_stop_it_stays(tmp_path):
+    stand_in = StandIn(tmp_path, turns={"count": [{"stream": "1\n2\n3"}, {"hang": True}]})
+
+    async def go():
+        d = session(stand_in, str(tmp_path))
+        await d.start("count")
+        await settle(lambda: d.partial == "1\n2\n3")
+        await d.interrupt()
+        await settle(lambda: d.state == WAITING)
+        assert (d.events[-1].kind, d.events[-1].detail) == ("claude", "1\n2\n3") and d.partial == ""
+        await d.close()
+    asyncio.run(go())
+
+
+def test_while_codex_waits_the_pane_says_how_long(tmp_path):
+    """Codex 0.179 has no question tool here: it asks in its reply, and can wait with its clock.sleep for the answer."""
+    stand_in = StandIn(tmp_path, turns={"red or blue?": [{"say": "Do you prefer red or blue?"}, {"sleep": 300000},
+                                                         {"hang": True}]})
+
+    async def go():
+        d = session(stand_in, str(tmp_path))
+        await d.start("red or blue?")
+        await settle(lambda: d.detail == "waiting 5m")
+        assert d.state == WORKING
+        await d.interrupt()
+        await settle(lambda: d.state == WAITING)
+        await d.close()
+    asyncio.run(go())
+
+
 def test_what_you_type_while_it_works_goes_into_the_turn(tmp_path):
     stand_in = StandIn(tmp_path, turns={"go": [{"say": "Going."}, {"hang": True}]})
 
@@ -322,6 +352,7 @@ def test_one_you_continue_is_resumed_and_the_pane_says_once_what_the_codex_app_s
         (resumed,) = stand_in.asked("thread/resume")
         assert resumed["threadId"] == "thr-old" and resumed["excludeTurns"] is True
         assert d.session_id == "codex-thr-old" and (d.events[0].kind, d.events[0].detail) == ("notice", CONTINUED)
+        assert [e.kind for e in d.events] == ["notice", "you", "claude"]  # said before the message that continued it
         assert sum(e.text.startswith("Continued here") for e in d.events) == 1
         await d.close()
     asyncio.run(go())
@@ -483,6 +514,8 @@ def test_last_times_codex_panes_come_back_paused_and_start_when_you_type(project
         assert stand_in.runs == 0  # nothing started until you type
         app.composer_submit(driven.key, "and now?")
         await until(pilot, lambda: replied(driven, "You said: and now?"), steps=300)
+        assert [(e.kind, e.text[:14]) for e in driven.events[-3:]] == [
+            ("notice", "Continued here"), ("you", "and now?"), ("claude", "You said: and ")]
         # Closing it forgets it.
         app._focus_key(driven.key)
         await pilot.pause(0.1)
@@ -533,6 +566,8 @@ def test_the_settings_have_agentlens_run_codexs_sessions(projects, tmp_path):
         app.screen.query_one("#set-providers", Select).value = (providers.CLAUDE,)
         await until(pilot, lambda: not app.screen.query_one("#set-codex-drive-row").display)
         assert not app.config.drives(providers.CODEX)  # not while Codex's don't show
+        await app.workers.wait_for_complete()  # the wall's refresh each change started, done before the app ends
+        await pilot.pause(0.2)
 
     run_app(app, steps, size=(160, 60))
 

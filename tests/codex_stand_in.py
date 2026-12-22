@@ -6,6 +6,8 @@ Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says wha
   last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
   turns: {message text: [steps]}, each step one of
     {"say": text}                 a reply, streamed in two parts
+    {"stream": text}              a reply it's still writing: streamed, never finished
+    {"sleep": milliseconds}       its clock.sleep: waiting, as for your answer to what it asked
     {"run": command}              a command it runs
     {"ask": command}              a command it asks to run first, waiting for agentlens's answer
     {"edit": path}                a file it asks to change first, waiting for the answer
@@ -80,6 +82,11 @@ def play() -> None:
                           "outputTokens": 20 + turns, "reasoningOutputTokens": 0},
                 "last": {"totalTokens": 30, "inputTokens": 20, "cachedInputTokens": 0, "cacheWriteInputTokens": 0,
                          "outputTokens": 10, "reasoningOutputTokens": 0}, "modelContextWindow": 200000})
+        elif "sleep" in step:
+            item_started({"type": "sleep", "id": f"sleep-{turns}", "durationMs": step["sleep"]})
+        elif "stream" in step:
+            item_started({"type": "agentMessage", "id": f"msg-{turns}", "text": "", "phase": None})
+            tell("item/agentMessage/delta", turnId=turn_id, itemId=f"msg-{turns}", delta=step["stream"])
         elif "run" in step:
             item_started(command(step["run"], "inProgress"))
             item_completed(command(step["run"]))
@@ -87,10 +94,12 @@ def play() -> None:
             asked += 1
             item_started(command(step["ask"], "inProgress"))
             waiting = (f"req-{asked}", step)
+            # As Codex on Windows asks: the shell it starts, and apart from it, what that runs.
             say({"id": waiting[0], "method": "item/commandExecution/requestApproval",
                  "params": {"threadId": thread_id, "turnId": turn_id, "itemId": f"cmd-{asked}", "startedAtMs": 1,
-                            "environmentId": None, "command": step["ask"], "cwd": "D:\\work\\demo",
-                            "reason": "it runs the tests", "kind": "command"}})
+                            "environmentId": None, "command": f"powershell.exe -Command '{step['ask']}'",
+                            "commandActions": [{"type": "unknown", "command": step["ask"]}],
+                            "cwd": "D:\\work\\demo", "reason": "it runs the tests", "kind": "command"}})
         elif "edit" in step:
             asked += 1
             change = {"type": "fileChange", "id": f"edit-{asked}", "status": "inProgress",
