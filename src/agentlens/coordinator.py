@@ -505,6 +505,8 @@ class Coordinator:
                     f"coordinator · {len(self.running(goal))} running · {done}/{len(goal.tasks)} done")
         if goal.id in self.handed:
             return f"handed over · {self.handed[goal.id]}{' · done' if task.status == DONE else ''}"
+        if not self.has_lead(goal):
+            return ""  # one handed over, with that turned off: a session of yours, no coordinator's task
         others = [t for t in self.sides(goal, task) if t is not task]
         debating = f" · debating {_tasks(others)}" if others else ""
         return f"task {task.id} of {len(goal.tasks)}{' done' if task.status == DONE else ''}{debating} · coordinator"

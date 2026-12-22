@@ -12,6 +12,7 @@ import pytest
 from claude_agent_sdk import ResultMessage, SystemMessage
 from conftest import common, human, write_jsonl
 from conftest import text as replied
+from rich.text import Text
 from test_driver import FakeClaude, text, until
 
 from agentlens import config as config_mod
@@ -19,6 +20,7 @@ from agentlens import coordinator as coordinator_mod
 from agentlens import feed
 from agentlens import handoffs as handoffs_mod
 from agentlens import settings_file
+from agentlens import tui as tui_mod
 from agentlens.coordinator import HANDOFF, HANDOFF_NOTE, Coordinator
 from agentlens.driver import PAUSED, WAITING, WORKING
 from agentlens.live import LiveSession
@@ -699,6 +701,49 @@ def test_turned_off_its_sessions_are_yours_and_back_on_nothing_starts(projects, 
         assert app.handoffs.get("queued").state == QUEUED and not started
 
     drive(app, again)
+
+
+def border(app, key):
+    """A pane's bottom border, as it reads."""
+    return Text.from_markup(app.query_one(f"#s-{key}", tui_mod.SessionPane).border_subtitle).plain
+
+
+def test_turned_off_its_session_shows_as_yours_not_a_coordinators_and_after_a_restart_too(projects, tmp_path):
+    """Off, agentlens no longer reads which goals are handed over. Its goal has no lead all the same: so no task of a
+    coordinator's on its border, no coordinator in the spaces list, and on the wall with goals, not sessions on."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)], coordinator=True,
+                            goals_not_sessions=True)
+    kept = {}
+
+    async def first(pilot):
+        app.handoffs.submit(brief(repo))
+        kept["session"] = app.handoffs.dispatch("split-parser").session_id
+        (worker,) = app.driven.values()
+        await until(pilot, lambda: worker.state == WAITING)
+        app.action_refresh()
+        await pilot.pause(0.1)
+        assert border(app, worker.key).endswith(" · handed over · split-parser")
+        app.change_setting("handoffs", False)
+        app.action_refresh()
+        await pilot.pause(0.1)
+        assert app.coordinator.label(worker.key) == "" and "coordinator" not in border(app, worker.key)
+        assert app.goal_views() == [] and app.on_wall(worker.key, tui_mod.ALL)
+        await until(pilot, lambda: config_mod.load().driven_sessions)
+
+    drive(app, first)
+    write_jsonl(projects / "repo" / f"{kept['session']}.jsonl",
+                common([human(0, "Split it"), replied(1)], kept["session"], cwd=str(repo)))
+    app, started = app_with(projects)
+
+    async def after(pilot):
+        (worker,) = app.driven.values()
+        assert worker.state == PAUSED and not app.config.handoffs and not started
+        assert app.coordinator.label(worker.key) == "" and "coordinator" not in border(app, worker.key)
+        assert app.goal_views() == [] and app.on_wall(worker.key, tui_mod.ALL)
+
+    drive(app, after)
 
 
 def test_a_file_it_cant_read_says_so_and_the_wall_opens(projects, isolated_home):
