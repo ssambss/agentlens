@@ -313,7 +313,8 @@ class Config:
         return provider in self.providers
 
     def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
-        """`repo`: the repository's name, when another machine has found it (its folders aren't here)."""
+        """`repo`: the space's name where its folder doesn't give one here: the repository's name another machine
+        found (its folders aren't here), or the one Codex's chats share."""
         # A session you moved stays where you put it, whatever another space's folders or words say.
         picked = next((space.name for space in self.spaces if space.picked(session_id)), None)
         if picked:

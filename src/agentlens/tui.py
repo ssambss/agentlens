@@ -2894,7 +2894,8 @@ class AgentlensApp(App):
         return None
 
     def _space_for(self, s: LiveSession) -> str:
-        if s.machine:  # its folders are on that machine: its repository's name is as that one found it
+        # Its folders are on another machine, whose name for its repository it has, or don't name it (Codex's chats).
+        if s.machine or s.repo:
             return self.config.space_for(s.session_id, s.cwd, s.title, repo=s.repo)
         driven = self.driven.get(s.session_id)
         if driven is not None:

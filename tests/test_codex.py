@@ -282,3 +282,29 @@ def test_two_providers_sessions_with_the_same_id_stay_two():
     assert providers.key(providers.CODEX, "same") == "codex-same"
     for provider in (providers.CLAUDE, providers.CODEX):
         assert providers.native_id(provider, providers.key(provider, "same")) == "same"
+
+
+CHAT = "C:\\Users\\someone\\Documents\\Codex\\2026-10-20\\fix-the-bu"
+
+
+@pytest.mark.parametrize("cwd, chat", [
+    (CHAT, True),
+    (CHAT + "\\", True),
+    ("/Users/someone/Documents/Codex/2026-10-20/fix-the-bu", True),
+    (CWD, False),  # a folder of yours
+    ("D:\\work\\Codex\\demo", False),  # a project that happens to be called Codex
+    ("D:\\backups\\2026-10-20\\demo", False),  # a day's folder, not Codex's
+    ("C:\\Users\\someone\\Documents\\Codex\\2026-10-20", False),  # the day itself
+    ("", False),
+])
+def test_a_chat_outside_a_project_is_told_by_the_folder_codex_made_for_it(cwd, chat):
+    assert codex_mod.chat_folder(cwd) == chat
+
+
+def test_chats_outside_a_project_share_one_place_and_a_folder_of_yours_keeps_its_name():
+    found = reading(thread("t-1", NOW, cwd=CHAT), [turn("a", NOW, NOW)], [])
+    assert (found.session.project, found.place, found.session.cwd) == (codex_mod.CHATS, "Codex chats", CHAT)
+    assert live.from_reading(found, now=NOW, watching=NOW).repo == "Codex chats"
+    mine = reading(thread("t-2", NOW), [turn("a", NOW, NOW)], [])
+    assert (mine.session.project, mine.place) == ("demo", "")
+    assert live.from_reading(mine, now=NOW, watching=NOW).repo == ""
