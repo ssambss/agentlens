@@ -87,6 +87,10 @@ class FakeServer:
             raise self.error
         if method == "thread/list":
             rows = sorted((t[0] for t in self.threads.values()), key=lambda t: t.get("updatedAt") or 0, reverse=True)
+        elif method == "thread/read":
+            if params["threadId"] not in self.threads or params["threadId"] in self.refuses:
+                raise Refused("Codex couldn't do it: no such thread")
+            return {"thread": self.threads[params["threadId"]][0]}
         else:
             if params["threadId"] in self.refuses:
                 raise Refused("Codex couldn't do it: no such thread")

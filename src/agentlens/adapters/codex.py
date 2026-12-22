@@ -283,6 +283,13 @@ class Codex:
             except Refused:
                 continue  # this one can't be read; the others can
 
+    def conversation(self, thread_id: str) -> Reading:
+        """One session as the wall shows it, by Codex's id: what a pane that continues it shows to begin with."""
+        thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
+        if not isinstance(thread, dict) or not thread.get("id"):
+            raise Refused("Codex didn't give that session.")
+        return self._reading(thread)
+
     def _call(self, method: str, params: dict) -> dict:
         with self._starting:
             if self._closed:
