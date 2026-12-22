@@ -86,7 +86,7 @@ from agentlens.driver import (
     is_home,
     name_apart,
 )
-from agentlens.engines.claude import default_client_factory
+from agentlens.engines.claude import default_client_factory, read_catalog
 from agentlens.keys import binding as bind
 from agentlens.tui_driven import (
     SPIN_SECONDS,
@@ -2315,7 +2315,9 @@ class AgentlensApp(App):
         self.card_sources.append(self._task_cards)  # tasks handed over: each that waits on you
         self._kept_yours: set[str] = set()  # a goal's sessions it kept open, as you'd written to them: told once
         self.meter_colors = ("#0178D4", "#FEA62B", "#B93C5B")  # normal, nearly full, full; set from the theme
-        self.catalog = commands_mod.load_cached()  # slash commands for boxes whose session hasn't started
+        # Slash commands for boxes whose session hasn't started, and the models the new-session dialog offers.
+        self.catalog = commands_mod.load_cached()
+        self._asked_claude = ""  # the version of Claude Code last asked for its list: see _check_claude_code
         self._summary_text: Text | None = None
         self._where_text: Text | None = None
         self._empty_text = ""  # what the wall says while it shows no panes
@@ -2385,6 +2387,7 @@ class AgentlensApp(App):
         self.set_interval(SETTINGS_CHECK_SECONDS, self._watch_settings)  # what you change in the file, taken
         self.set_timer(10, self._forget_old_sessions)  # once the wall is busy with more urgent things
         self._show_version()
+        self._check_claude_code()
         attention_mod.record(attention_mod.OPEN)  # and every few minutes: how long agentlens is open, for M
         self.set_interval(attention_mod.BEAT_SECONDS, lambda: attention_mod.record(attention_mod.OPEN))
         self._schedule_batch()
@@ -3297,9 +3300,8 @@ class AgentlensApp(App):
             self._remember(driven)
             self.coordinator.got_id(key, driven.session_id or "")
             self.coordinator.got_title(key, live.title)
-            if driven.catalog is not None and driven.catalog is not self.catalog:
-                self.catalog = driven.catalog  # the freshest list, for boxes whose session hasn't started
-                commands_mod.save_cached(driven.catalog)
+            if driven.catalog is not None:
+                self._take_catalog(driven.catalog)
             if key in self.driven_space and driven.session_id:
                 # Remember a hand-picked space once Claude Code has given the session its id.
                 space = self.driven_space.pop(key)
@@ -3538,6 +3540,31 @@ class AgentlensApp(App):
             found.append((d.started, name, Mention(name, d.title or name, where, "paused · your message starts it",
                                                    d.key)))
         return [m for *_, m in sorted(found, key=lambda f: f[:2])]
+
+    def _take_catalog(self, catalog: commands_mod.Catalog) -> None:
+        """A list of models and slash commands from a Claude Code: the app's, for the new-session dialog and boxes
+        whose session hasn't started, if that Claude Code started after the one the app's list came from. One that
+        started before Claude Code was updated still offers only the models from before it."""
+        if catalog.read_at <= self.catalog.read_at:
+            return
+        self.catalog = catalog
+        commands_mod.save_cached(catalog)
+        for screen in self.screen_stack:
+            if isinstance(screen, NewSessionScreen):
+                screen.offer_models(catalog.models)
+
+    @work(group="claude-version")
+    async def _check_claude_code(self) -> None:
+        """If the Claude Code agentlens starts sessions on isn't the one the app's list came from (it has updated
+        itself, you've updated it or picked another in the settings), read the list from it: until a session
+        starts on it, nothing else would tell agentlens about a model it offers now. Once a version a launch."""
+        claude = self._claude()
+        version = await asyncio.to_thread(commands_mod.installed_version, claude)
+        if not version or version in (self.catalog.version, self._asked_claude):
+            return
+        self._asked_claude = version
+        if (catalog := await read_catalog(claude, self.client_factory)) is not None:
+            self._take_catalog(catalog)
 
     def command_catalog(self, key: str) -> commands_mod.Catalog:
         """The slash commands for a session's box: its own Claude Code's list once it has started."""
@@ -3877,6 +3904,7 @@ class AgentlensApp(App):
 
         self.push_screen(NewSessionScreen(self._remote_session_folder(machine), self.config.default_mode,
                                           models=self.catalog.models, machine=name), chosen)
+        self._check_claude_code()
 
     def _remote_session_folder(self, machine: remote_mod.RemoteMachine) -> str:
         """Where a session started on another machine works unless you change it: the folder of its session
@@ -3911,6 +3939,7 @@ class AgentlensApp(App):
         runs = [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *self._runs_others()]
         self.push_screen(NewSessionScreen(self._new_session_folder(), self.config.default_mode, space, goal=goal,
                                           both=both, models=self.catalog.models, runs=runs), chosen)
+        self._check_claude_code()  # offered while the dialog is open, if it has a new model
 
     def _keep_space_of(self, driven: DrivenSession | None) -> None:
         """Keep the space a session you started is in, so it stays in the list, and n there still

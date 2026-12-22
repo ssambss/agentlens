@@ -238,6 +238,15 @@ def no_usage_probe(monkeypatch) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
+def installed_claude(monkeypatch) -> list[str]:
+    """The app asks the real `claude --version` which Claude Code is installed; tests never do. Tests can
+    append the version the fake one says. None, it can't tell, and the app reads no list from it."""
+    said: list[str] = []
+    monkeypatch.setattr("agentlens.commands.installed_version", lambda claude, timeout=10: said[-1] if said else "")
+    return said
+
+
+@pytest.fixture(autouse=True)
 def no_history_preload(monkeypatch) -> None:
     """The app reads history once the wall is filled in; tests read it only when they open a
     screen that needs it, unless they're about the preload."""

@@ -554,6 +554,141 @@ def test_the_dialog_offers_claude_codes_model_names_before_any_session_has_liste
                                                                  ("Sonnet 5.5", "sonnet")]
 
 
+def claude_code_lists(server_info, version, opus):
+    """What a made-up Claude Code `version` says it offers, its opus alias being `opus` (Opus 5.6)."""
+    models = [{"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5 · Org default"},
+              {"value": "opus", "displayName": opus, "description": "For complex work"},
+              {"value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest"}]
+    return {**server_info, "models": models, "claude_code_version": version}
+
+
+def model_labels(app):
+    from textual.widgets import Select
+
+    from agentlens.tui_driven import NewSessionScreen
+
+    assert isinstance(app.screen, NewSessionScreen)
+    return [str(label) for label, _ in app.screen.query_one("#new-model", Select)._options]
+
+
+def test_the_dialog_offers_the_models_of_the_claude_code_started_last(projects, tmp_path, isolated_home,
+                                                                       server_info):
+    """A session that started before Claude Code updated itself still lists the models from before; while it
+    works on, the dialog keeps offering the ones the newer Claude Code of a session started since offers."""
+    from agentlens import commands as commands_mod
+    from agentlens.tui_driven import NewSessionScreen
+
+    lists = [claude_code_lists(server_info, "2.1.348", "Opus 5.5"),
+             claude_code_lists(server_info, "2.1.355", "Opus 5.6")]
+    app, folder, fakes = app_with_session(projects, tmp_path, {"go on": [text("Going on."), done()]})
+    factory = app.client_factory
+
+    def started_on_the_next(options):
+        fake = factory(options)
+        fake.info = lists.pop(0)
+        return fake
+
+    app.client_factory = started_on_the_next
+    app._new_session_folder = lambda: str(folder)
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            before = await started(app, pilot, folder)
+            await started(app, pilot, folder)
+            await before.send("go on")  # the older one works on, after the newer one has started
+            await until(pilot, lambda: any(e.text == "Going on." for e in before.events))
+            await pilot.pause(0.2)
+            assert app.catalog.version == "2.1.355"
+            await pilot.press("n")
+            await until(pilot, lambda: isinstance(app.screen, NewSessionScreen))
+            assert "Opus 5.6 · For complex work" in model_labels(app)
+            assert commands_mod.load_cached().version == "2.1.355"  # and the next launch offers them too
+            await pilot.press("escape")
+
+    asyncio.run(go())
+
+
+def test_an_updated_claude_code_is_asked_for_its_models_before_a_session_starts_on_it(
+        projects, tmp_path, isolated_home, server_info, installed_claude):
+    """Launched after Claude Code was updated, agentlens has the models from before: it asks the new one for
+    its list, without a message, so no turn. Once it has it, it doesn't ask again."""
+    from agentlens import commands as commands_mod
+    from agentlens.tui_driven import NewSessionScreen
+
+    commands_mod.save_cached(commands_mod.Catalog.from_server_info(claude_code_lists(server_info, "2.1.348",
+                                                                                     "Opus 5.5")))
+    installed_claude.append("2.1.355")
+    app, folder, fakes = app_with_session(projects, tmp_path, info=claude_code_lists(server_info, "2.1.355",
+                                                                                     "Opus 5.6"))
+    app._new_session_folder = lambda: str(folder)
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: app.catalog.version == "2.1.355")
+            [asked] = fakes
+            assert asked.closed and asked.sent == [] and not app.driven
+            options = asked.options
+            assert options.strict_mcp_config and "disableAllHooks" in options.settings
+            assert options.setting_sources == ["user", "project", "local"] and options.session_id is None
+            await pilot.press("n")
+            await until(pilot, lambda: isinstance(app.screen, NewSessionScreen))
+            assert model_labels(app)[:2] == ["Default (recommended) · Opus 5.5 · Org default",
+                                             "Opus 5.6 · For complex work"]
+            await pilot.pause(0.2)
+            assert len(fakes) == 1  # the list is from the Claude Code installed: nothing to ask
+            await pilot.press("escape")
+        assert commands_mod.load_cached().version == "2.1.355"
+
+    asyncio.run(go())
+
+
+def test_claude_code_updated_while_agentlens_runs_offers_its_models_in_the_open_dialog(
+        projects, tmp_path, isolated_home, server_info, installed_claude):
+    """Claude Code updates itself while agentlens runs: n asks it for its list, and the dialog offers the new
+    models once it says, the model you've picked meanwhile still picked."""
+    from textual.widgets import Select
+
+    from agentlens import commands as commands_mod
+    from agentlens.tui_driven import NewSessionScreen
+
+    commands_mod.save_cached(commands_mod.Catalog.from_server_info(claude_code_lists(server_info, "2.1.348",
+                                                                                     "Opus 5.5")))
+    installed_claude.append("2.1.348")
+    app, folder, fakes = app_with_session(projects, tmp_path, info=claude_code_lists(server_info, "2.1.355",
+                                                                                     "Opus 5.6"))
+    app._new_session_folder = lambda: str(folder)
+    factory, gate = app.client_factory, asyncio.Event()
+
+    def slow_to_say(options):
+        fake = factory(options)
+        connect = fake.connect
+
+        async def when_let():
+            await gate.wait()
+            await connect()
+
+        fake.connect = when_let
+        return fake
+
+    app.client_factory = slow_to_say
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            await pilot.pause(0.2)
+            assert not fakes  # the list is from the Claude Code installed
+            installed_claude.append("2.1.355")
+            await pilot.press("n")
+            await until(pilot, lambda: isinstance(app.screen, NewSessionScreen) and fakes)
+            assert "Opus 5.5 · For complex work" in model_labels(app)
+            app.screen.query_one("#new-model", Select).value = "haiku"
+            gate.set()
+            await until(pilot, lambda: "Opus 5.6 · For complex work" in model_labels(app))
+            assert app.screen.query_one("#new-model", Select).value == "haiku"
+            await pilot.press("escape")
+
+    asyncio.run(go())
+
+
 def test_new_session_folder_picked_with_the_mouse(projects, tmp_path):
     from pathlib import Path
 

@@ -15,9 +15,12 @@ can_use_tool, and go to the session as what it asks you (DrivenSession.asks); th
 from __future__ import annotations
 
 import base64
+import json
+import time
 import types
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agentlens import providers, usage
@@ -53,6 +56,34 @@ def default_client_factory(options):
     from claude_agent_sdk import ClaudeSDKClient
 
     return ClaudeSDKClient(options=options)
+
+
+async def read_catalog(cli_path: str | None, client_factory: Callable[[Any], Any] = default_client_factory
+                       ) -> Catalog | None:
+    """The models and slash commands a Claude Code offers, from one started only to say: sent no message,
+    it runs no turn and leaves no conversation behind. Your settings and plugins load as in a session, but
+    not your hooks or MCP servers. None if it doesn't start or say."""
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    options = ClaudeAgentOptions(
+        cwd=str(Path.home()), cli_path=cli_path, system_prompt={"type": "preset", "preset": "claude_code"},
+        tools={"type": "preset", "preset": "claude_code"}, setting_sources=["user", "project", "local"],
+        settings=json.dumps({"disableAllHooks": True}), strict_mcp_config=True,
+        stderr=lambda line: None, env=dict(CLAUDE_ENV))  # piped: see ClaudeEngine.options
+    client = None
+    try:
+        client = client_factory(options)
+        await client.connect()
+        info = await client.get_server_info()
+    except Exception:  # noqa: BLE001 - the list agentlens has stands
+        info = None
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001 - it was only asked a question
+                pass
+    return Catalog.from_server_info(info, time.monotonic()) if isinstance(info, dict) else None
 
 
 async def _with_images(text: str, images: list[PastedImage]):
@@ -179,7 +210,7 @@ class ClaudeEngine(Engine):
             info = await client.get_server_info() if hasattr(client, "get_server_info") else None
         except Exception:  # noqa: BLE001 - the command menu just keeps the list it had
             info = None
-        return Catalog.from_server_info(info) if info else None
+        return Catalog.from_server_info(info, time.monotonic()) if info else None
 
     def messages(self, client: Any) -> AsyncIterator[Any]:
         return client.receive_messages()
