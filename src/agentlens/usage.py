@@ -33,11 +33,14 @@ FULL_AT = 0.9
 # The probe's display name in `claude agents`, so the app can leave it off the grid.
 SESSION_NAME = "agentlens usage"
 
+# `Current session: 6% used · 29m of 5h · resets Dec 22, 11:40am (Europe/Helsinki)`: the parts between
+# "used" and "resets" (how far into the window you are, by 2.1.348) come and go, so they're skipped.
 _WINDOW = re.compile(
     r"^\s*Current (?P<kind>session|week)(?:\s*\((?P<scope>[^)]*)\))?\s*:\s*(?P<pct>\d+(?:\.\d+)?)%\s*used"
-    r"(?:\s*[·•-]\s*resets\s+(?P<resets>.+?))?\s*$",
+    r"(?P<rest>(?:\s*[·•-].*)?)$",
     re.IGNORECASE,
 )
+_RESETS = re.compile(r"[·•-]\s*resets\s+(?P<resets>[^·•]+?)\s*(?=[·•]|$)", re.IGNORECASE)
 _RESET_FORMATS = ("%b %d, %I:%M%p", "%b %d, %I%p", "%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p")
 
 
@@ -176,7 +179,8 @@ def parse_usage_text(text: str, now: datetime) -> tuple[list[Window], list[str]]
             notes.append(line.rstrip())
             continue
         scope = (match["scope"] or "").strip()
-        resets = (match["resets"] or "").strip()
+        when = _RESETS.search(match["rest"])
+        resets = when["resets"].strip() if when else ""
         used = min(1.0, float(match["pct"]) / 100)
         label = "Session" if match["kind"].lower() == "session" else (f"Week ({scope})" if scope else "Week")
         windows.append(Window(_key(match["kind"], scope), used, parse_reset(resets, now) if resets else None,
