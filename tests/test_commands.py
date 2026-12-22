@@ -58,3 +58,15 @@ def test_the_list_is_kept_for_next_time(server_info, isolated_home):
     again = commands.load_cached()
     assert again == Catalog.from_server_info(server_info)
     assert (isolated_home / "claude-commands.json").exists()
+
+
+def test_the_list_says_which_claude_code_gave_it_and_when(server_info, isolated_home):
+    """A session that started before Claude Code was updated offers the models from before: the app's list is
+    the one read last, and the version is kept to tell whether the installed Claude Code is the one it's from."""
+    read = Catalog.from_server_info({**server_info, "claude_code_version": "2.1.355"}, read_at=12.5)
+    assert (read.version, read.read_at) == ("2.1.355", 12.5)
+    assert (read.with_local().version, read.with_local().read_at) == ("2.1.355", 12.5)
+    commands.save_cached(read)
+    kept = commands.load_cached()
+    assert (kept.version, kept.read_at) == ("2.1.355", 0.0)  # older than any list read since launch
+    assert Catalog.from_server_info(server_info).version == ""  # one kept before it said

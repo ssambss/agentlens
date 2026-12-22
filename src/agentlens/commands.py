@@ -3,7 +3,9 @@
 The list comes from the Claude Code a session runs (built-in commands, your skills, your
 plugins' commands), with their descriptions and argument hints, so the menu shows what that
 session really has. Until a session has started, the last list seen stands in; it's kept in
-~/.agentlens/claude-commands.json between launches.
+~/.agentlens/claude-commands.json between launches. The same list gives the models Claude Code
+offers, for the new-session dialog: the one from the Claude Code started last, since one that
+started before an update still offers the models from before it.
 
 A few commands mean something different here than in a terminal, so agentlens handles them:
 /usage opens the usage view, /exit closes the session. A few others are left out because
@@ -14,10 +16,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+import subprocess
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from agentlens.preferences import home
+from agentlens.terminal import claude_env
 
 
 @dataclass(frozen=True)
@@ -68,9 +72,12 @@ class Catalog:
     commands: list[Command] = field(default_factory=list)
     models: list[Choice] = field(default_factory=list)
     styles: list[Choice] = field(default_factory=list)
+    version: str = ""  # of the Claude Code that gave it: 2.1.355
+    # When agentlens read it from a Claude Code it had started (time.monotonic()); 0 for the one kept from last launch.
+    read_at: float = field(default=0.0, compare=False)
 
     @classmethod
-    def from_server_info(cls, info: dict | None) -> Catalog:
+    def from_server_info(cls, info: dict | None, read_at: float = 0.0) -> Catalog:
         """From ClaudeSDKClient.get_server_info(): Claude Code's own list for this session."""
         info = info if isinstance(info, dict) else {}
         commands: list[Command] = []
@@ -85,11 +92,11 @@ class Catalog:
         models = [Choice(str(m["value"]), str(m.get("displayName") or ""), str(m.get("description") or ""))
                   for m in info.get("models") or [] if isinstance(m, dict) and m.get("value")]
         styles = [Choice(str(s)) for s in info.get("available_output_styles") or [] if isinstance(s, str)]
-        return cls(commands, models, styles)
+        return cls(commands, models, styles, str(info.get("claude_code_version") or ""), read_at)
 
     def with_local(self) -> Catalog:
         local = {c.name for c in LOCAL}
-        return Catalog([*LOCAL, *(c for c in self.commands if c.name not in local)], self.models, self.styles)
+        return replace(self, commands=[*LOCAL, *(c for c in self.commands if c.name not in local)])
 
     def find(self, name: str) -> Command | None:
         name = name.lower()
@@ -137,6 +144,7 @@ class Catalog:
                           "aliases": list(c.aliases), "builtin": c.builtin} for c in self.commands],
             "models": [{"value": m.value, "displayName": m.label, "description": m.description} for m in self.models],
             "available_output_styles": [s.value for s in self.styles],
+            "claude_code_version": self.version,
         }
 
 
@@ -167,6 +175,20 @@ def _score(c: Command, query: str) -> int | None:
     if len(query) >= 3 and query in c.description.lower():
         return 5
     return None
+
+
+def installed_version(claude: str | None, timeout: float = 10) -> str:
+    """The version of the Claude Code agentlens starts sessions on (2.1.355), from `claude --version`, which
+    starts nothing; empty if it can't tell. Blocking: run it in a thread."""
+    if not claude:
+        return ""
+    try:
+        done = subprocess.run([claude, "--version"], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=claude_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    found = re.match(r"\s*(\d+(?:\.\d+)+)", done.stdout) if done.returncode == 0 else None
+    return found.group(1) if found else ""
 
 
 def cache_path() -> Path:

@@ -23,6 +23,7 @@ import base64
 import json
 import re
 import shutil
+import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
@@ -192,6 +193,34 @@ def default_client_factory(options):
     from claude_agent_sdk import ClaudeSDKClient
 
     return ClaudeSDKClient(options=options)
+
+
+async def read_catalog(cli_path: str | None, client_factory: Callable[[Any], Any] = default_client_factory
+                       ) -> Catalog | None:
+    """The models and slash commands a Claude Code offers, from one started only to say: sent no message,
+    it runs no turn and leaves no conversation behind. Your settings and plugins load as in a session, but
+    not your hooks or MCP servers. None if it doesn't start or say."""
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    options = ClaudeAgentOptions(
+        cwd=str(Path.home()), cli_path=cli_path, system_prompt={"type": "preset", "preset": "claude_code"},
+        tools={"type": "preset", "preset": "claude_code"}, setting_sources=["user", "project", "local"],
+        settings=json.dumps({"disableAllHooks": True}), strict_mcp_config=True,
+        stderr=lambda line: None, env=dict(CLAUDE_ENV))  # piped: see DrivenSession.options
+    client = None
+    try:
+        client = client_factory(options)
+        await client.connect()
+        info = await client.get_server_info()
+    except Exception:  # noqa: BLE001 - the list agentlens has stands
+        info = None
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001 - it was only asked a question
+                pass
+    return Catalog.from_server_info(info, time.monotonic()) if isinstance(info, dict) else None
 
 
 async def generate_title(client, about: str) -> str:
@@ -425,7 +454,7 @@ class DrivenSession:
         except Exception:  # noqa: BLE001 - the command menu just keeps the list it had
             info = None
         if info:
-            self.catalog = Catalog.from_server_info(info)
+            self.catalog = Catalog.from_server_info(info, time.monotonic())
         self.error = None
         self._reader = asyncio.ensure_future(self._read(self._client))
         self._set(WAITING, "ready")

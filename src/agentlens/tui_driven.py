@@ -687,6 +687,14 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             yield Static(id="new-images")
             yield Static(id="new-error")
 
+    def offer_models(self, models: list[Choice]) -> None:
+        """A newer list from Claude Code, come while the dialog is open: a model you've picked stays picked."""
+        self.models = model_options(models)
+        for select in self.query("#new-model").results(Select):
+            picked = select.value
+            select.set_options(self.models)
+            select.value = picked if any(value == picked for _, value in self.models) else DEFAULT_MODEL
+
     def _title(self) -> Text:
         if self.machine:
             return Text(f"New session on {self.machine}", style="bold")
