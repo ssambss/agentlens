@@ -142,6 +142,7 @@ def test_another_machines_sessions_show_on_the_wall_and_take_what_you_type(proje
             panes = {p.session_id: p for p in app.query(SessionPane)}
             assert set(panes) == {"r-mursu-term-1", "r-mursu-d-1"}
             assert isinstance(panes["r-mursu-d-1"], DrivenPane) and not isinstance(panes["r-mursu-term-1"], DrivenPane)
+            await until(pilot, lambda: all(p.border_title for p in panes.values()))  # titled once it has drawn
             assert "mursu" in str(panes["r-mursu-term-1"].border_title)
             assert " · here" not in str(panes["r-mursu-d-1"].border_title)  # it isn't run here
             assert app.space_of["r-mursu-term-1"] == "demo"  # by its repository, as that machine found it

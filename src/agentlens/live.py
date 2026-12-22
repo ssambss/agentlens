@@ -133,9 +133,10 @@ class LiveSession:
     # agentlens or another. by_program: another one, like a Claude's test script (see run_by_program).
     via_sdk: frozenset[datetime] = frozenset()
     by_program: bool = False
-    # A session on another of your machines (agentlens.remote): which one, and its repository's name as that
-    # machine found it. Empty for this machine's.
+    # A session on another of your machines (agentlens.remote): which one; empty for this machine's.
     machine: str = ""
+    # Its space, unless one of yours takes it, where this PC can't name it from its folder: its repository's name as
+    # another machine found it, or the one all of Codex's chats share (Reading.place).
     repo: str = ""
     provider: str = providers.CLAUDE  # the program it runs in (agentlens.providers)
 
@@ -318,7 +319,7 @@ def from_reading(reading: Reading, *, now: datetime, watching: datetime) -> Live
         project=session.project, title=session.title if session.title != "(untitled)" else "", kind="",
         state=IDLE, since=reading.turn_at, detail="", feed=reading.feed, started=session.start,
         main_spans=session.main.spans, cwd=session.cwd, worktree=session.worktree, changes=file_changes(session),
-        provider=session.provider)
+        provider=session.provider, repo=reading.place)
     set_context(live, session)
     fresh = reading.turn_at is not None and reading.turn_at >= watching
     if reading.turn == TURN_QUESTION:

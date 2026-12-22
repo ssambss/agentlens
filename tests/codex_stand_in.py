@@ -1,0 +1,188 @@
+"""Stands in for `codex app-server` running sessions, for agentlens's Codex panes: JSON lines in and out, as Codex
+0.179 speaks them, playing a scripted turn for each message. No model, no sign-in, nothing of ~/.codex.
+
+Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says what it has and does:
+  thread: the id thread/start gives (default thr-new)
+  last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
+  turns: {message text: [steps]}, each step one of
+    {"say": text}                 a reply, streamed in two parts
+    {"stream": text}              a reply it's still writing: streamed, never finished
+    {"sleep": milliseconds}       its clock.sleep: waiting, as for your answer to what it asked
+    {"run": command}              a command it runs
+    {"ask": command}              a command it asks to run first, waiting for agentlens's answer
+    {"edit": path}                a file it asks to change first, waiting for the answer
+    {"question": text, "options": [labels]}   a question for you, waiting for the answer
+    {"hang": true}                the turn goes on until it's interrupted
+    {"fail": message}             the turn fails
+    {"exit": true}                the program stops
+Everything it's sent goes to the log, a JSON line each.
+"""
+
+import json
+import sys
+
+script = json.loads(open(sys.argv[1], encoding="utf-8").read())
+log = open(sys.argv[2], "a", encoding="utf-8")
+thread_id = script.get("thread", "thr-new")
+turn_id = ""  # the turn under way
+steps: list[dict] = []
+waiting = None  # the id of the request it waits on an answer to, and the step it's for
+turns = 0
+asked = 0
+
+
+def say(message: dict) -> None:
+    print(json.dumps(message), flush=True)
+
+
+def tell(method: str, **params) -> None:
+    say({"method": method, "params": {"threadId": thread_id, **params}})
+
+
+def item_started(item: dict) -> None:
+    tell("item/started", turnId=turn_id, item=item, startedAtMs=1)
+
+
+def item_completed(item: dict) -> None:
+    tell("item/completed", turnId=turn_id, item=item, completedAtMs=2)
+
+
+def end(status: str = "completed", error: str = "") -> None:
+    global turn_id, steps
+    tell("turn/completed", turn={"id": turn_id, "status": status, "items": [], "itemsView": "notLoaded",
+                                 "error": {"message": error} if error else None,
+                                 "startedAt": 1, "completedAt": 2, "durationMs": 1000})
+    turn_id, steps = "", []
+
+
+def command(cmd: str, status: str = "completed") -> dict:
+    return {"type": "commandExecution", "id": f"cmd-{asked}", "command": cmd, "cwd": "D:\\work\\demo",
+            "status": status, "exitCode": 0 if status == "completed" else None, "aggregatedOutput": "",
+            "commandActions": [{"type": "unknown", "command": cmd}]}
+
+
+def play() -> None:
+    """Its steps, until one waits for an answer, or the turn ends."""
+    global waiting, asked, steps
+    while turn_id and waiting is None:
+        if not steps:
+            end()
+            return
+        step = steps.pop(0)
+        if "say" in step:
+            text = step["say"]
+            item = {"type": "agentMessage", "id": f"msg-{turns}", "text": "", "phase": None}
+            item_started(item)
+            half = len(text) // 2
+            for part in (text[:half], text[half:]):
+                tell("item/agentMessage/delta", turnId=turn_id, itemId=item["id"], delta=part)
+            item_completed({**item, "text": text})
+            tell("thread/tokenUsage/updated", turnId=turn_id, tokenUsage={
+                "total": {"totalTokens": 100, "inputTokens": 80, "cachedInputTokens": 0, "cacheWriteInputTokens": 0,
+                          "outputTokens": 20 + turns, "reasoningOutputTokens": 0},
+                "last": {"totalTokens": 30, "inputTokens": 20, "cachedInputTokens": 0, "cacheWriteInputTokens": 0,
+                         "outputTokens": 10, "reasoningOutputTokens": 0}, "modelContextWindow": 200000})
+        elif "sleep" in step:
+            item_started({"type": "sleep", "id": f"sleep-{turns}", "durationMs": step["sleep"]})
+        elif "stream" in step:
+            item_started({"type": "agentMessage", "id": f"msg-{turns}", "text": "", "phase": None})
+            tell("item/agentMessage/delta", turnId=turn_id, itemId=f"msg-{turns}", delta=step["stream"])
+        elif "run" in step:
+            item_started(command(step["run"], "inProgress"))
+            item_completed(command(step["run"]))
+        elif "ask" in step:
+            asked += 1
+            item_started(command(step["ask"], "inProgress"))
+            waiting = (f"req-{asked}", step)
+            # As Codex on Windows asks: the shell it starts, and apart from it, what that runs.
+            say({"id": waiting[0], "method": "item/commandExecution/requestApproval",
+                 "params": {"threadId": thread_id, "turnId": turn_id, "itemId": f"cmd-{asked}", "startedAtMs": 1,
+                            "environmentId": None, "command": f"powershell.exe -Command '{step['ask']}'",
+                            "commandActions": [{"type": "unknown", "command": step["ask"]}],
+                            "cwd": "D:\\work\\demo", "reason": "it runs the tests", "kind": "command"}})
+        elif "edit" in step:
+            asked += 1
+            change = {"type": "fileChange", "id": f"edit-{asked}", "status": "inProgress",
+                      "changes": [{"path": step["edit"], "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]}
+            item_started(change)
+            waiting = (f"req-{asked}", {**step, "item": change})
+            say({"id": waiting[0], "method": "item/fileChange/requestApproval",
+                 "params": {"threadId": thread_id, "turnId": turn_id, "itemId": change["id"], "startedAtMs": 1}})
+        elif "question" in step:
+            asked += 1
+            waiting = (f"req-{asked}", step)
+            say({"id": waiting[0], "method": "item/tool/requestUserInput",
+                 "params": {"threadId": thread_id, "turnId": turn_id, "itemId": f"q-{asked}", "isBlocking": True,
+                            "autoResolutionMs": None,
+                            "questions": [{"id": "which", "header": "Which", "question": step["question"],
+                                           "isOther": True, "isSecret": False,
+                                           "options": [{"label": o, "description": ""} for o in step["options"]]}]}})
+        elif "hang" in step:
+            steps.insert(0, step)
+            return
+        elif "fail" in step:
+            end("failed", step["fail"])
+        elif "exit" in step:
+            sys.exit(0)
+
+
+def answered(step: dict, result: dict) -> None:
+    global waiting
+    waiting = None
+    if "ask" in step:
+        ok = result.get("decision") in ("accept", "acceptForSession")
+        item_completed(command(step["ask"], "completed" if ok else "declined"))
+        if result.get("decision") == "cancel":
+            end("interrupted")
+    elif "edit" in step:
+        ok = result.get("decision") in ("accept", "acceptForSession")
+        item_completed({**step["item"], "status": "completed" if ok else "declined"})
+
+
+def thread(**more) -> dict:
+    return {"id": thread_id, "preview": "", "name": None, "cwd": "D:\\work\\demo", "status": {"type": "idle"},
+            "createdAt": 1, "updatedAt": 2, "turns": [], **more}
+
+
+for line in sys.stdin:
+    message = json.loads(line)
+    log.write(json.dumps(message) + "\n")
+    log.flush()
+    method, params, ident = message.get("method"), message.get("params") or {}, message.get("id")
+    if method is None:  # agentlens's answer to what it asked
+        if waiting is not None and ident == waiting[0]:
+            answered(waiting[1], message.get("result") or {})
+            play()
+        continue
+    if ident is None:
+        continue  # initialized
+    if method == "initialize":
+        say({"id": ident, "result": {"userAgent": "stand-in", "codexHome": "", "platformFamily": "windows",
+                                     "platformOs": "windows"}})
+    elif method == "thread/start":
+        say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in"}})
+    elif method == "thread/resume":
+        thread_id = params["threadId"]
+        say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in"}})
+    elif method == "thread/turns/list":
+        last = script.get("last_turn") or {}
+        say({"id": ident, "result": {"data": [last] if last else [], "nextCursor": None}})
+    elif method == "turn/start":
+        if turn_id:  # into the turn under way
+            say({"id": ident, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+            continue
+        text = next((part["text"] for part in params.get("input") or [] if part.get("type") == "text"), "")
+        turns += 1
+        turn_id = f"turn-{turns}"
+        say({"id": ident, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+        tell("turn/started", turn={"id": turn_id, "status": "inProgress", "items": []})
+        steps = list(script.get("turns", {}).get(text, [{"say": f"You said: {text}"}]))
+        play()
+    elif method == "turn/interrupt":
+        say({"id": ident, "result": {}})
+        if turn_id and params.get("turnId") == turn_id:
+            if waiting is not None:
+                waiting = None
+            end("interrupted")
+    else:
+        say({"id": ident, "error": {"code": -32601, "message": f"the stand-in doesn't do {method}"}})

@@ -5,7 +5,8 @@ runs many models, and a model's name doesn't say which program has the session. 
 
 Reading a provider's sessions and controlling them are apart. Each provider lists what it can, and says why
 for what it can't, so a key that does nothing for a session can tell you so. Claude Code is the one
-agentlens does everything with. Codex is read only (agentlens.adapters.codex).
+agentlens does everything with. Codex is read only (agentlens.adapters.codex), unless you have agentlens run its
+sessions too (`drive`, experimental): then it can do what Codex's `runs` lists (agentlens.engines.codex).
 
 Which ones show is your setting (`providers` in config.yaml): Claude Code alone, unless you pick otherwise.
 One that isn't picked is never looked for.
@@ -13,7 +14,7 @@ One that isn't picked is never looked for.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 CLAUDE = "claude"
 CODEX = "codex"
@@ -30,6 +31,7 @@ START = "start"
 MESSAGE = "message"
 APPROVE = "approve"
 BACKGROUND = "background"
+TERMINAL = "terminal"
 MACHINES = "machines"
 CAPABILITIES = {
     WALL: "Sessions on the wall",
@@ -43,10 +45,12 @@ CAPABILITIES = {
     MESSAGE: "Type into it, stop its turn",
     APPROVE: "Answer its questions, permission prompts and plans",
     BACKGROUND: "Hand it to the background and back",
+    TERMINAL: "Open it in its own program, in this terminal",
     MACHINES: "Sessions from your other machines",
 }
 
 _IN_CODEX = "agentlens only reads Codex's sessions. {what} in Codex."
+RUN_IT = " Or have agentlens run them, under Experimental in the settings."
 
 
 @dataclass(frozen=True)
@@ -56,10 +60,17 @@ class Provider:
     speaker: str  # who replies in its conversations: "Claude"
     can: frozenset[str] = frozenset()
     why_not: dict[str, str] = field(default_factory=dict, hash=False)  # for what it can't: why, and what to do
+    # What it can besides, while agentlens runs its sessions (`drive` in the settings): those it runs, that is.
+    runs: frozenset[str] = frozenset()
 
     @property
     def read_only(self) -> bool:
         return MESSAGE not in self.can
+
+    def running(self) -> Provider:
+        """As it is while agentlens runs its sessions."""
+        return replace(self, can=self.can | self.runs, why_not={c: why for c, why in self.why_not.items()
+                                                                 if c not in self.runs})
 
     def missing(self, capability: str) -> str:
         """Why it can't, in a sentence; empty if it can."""
@@ -76,25 +87,36 @@ PROVIDERS = {
         CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",
         SUBAGENTS: "agentlens doesn't read the threads a Codex session starts.",
         USAGE: "agentlens doesn't ask Codex for your plan's usage.",
-        START: _IN_CODEX.format(what="Start or continue one"),
-        MESSAGE: _IN_CODEX.format(what="Type to it or stop it"),
-        APPROVE: _IN_CODEX.format(what="Answer it"),
+        START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
+        MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
+        APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
         BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
+        TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
         MACHINES: "Only Claude Code's sessions come from your other machines.",
-    }),
+    }, frozenset({LIVE_STATE, START, MESSAGE, APPROVE})),
 }
+# Whose sessions agentlens can run besides Claude Code's, if you have it do so (`drive`).
+DRIVABLE = (CODEX,)
 
 # What the settings offer: Claude Code alone, as it has always been, first.
 CHOICES = {
     (CLAUDE,): "Claude Code",
-    (CLAUDE, CODEX): "Claude Code and Codex (read only)",
-    (CODEX,): "Codex only (read only)",
+    (CLAUDE, CODEX): "Claude Code and Codex",
+    (CODEX,): "Codex only",
 }
 
 
-def get(provider: str) -> Provider:
-    """One agentlens doesn't know (a newer version's, say) can be shown, and nothing else."""
-    return PROVIDERS.get(provider) or Provider(provider, provider.capitalize() or "Another program", "The agent")
+def get(provider: str, runs: bool = False) -> Provider:
+    """One agentlens doesn't know (a newer version's, say) can be shown, and nothing else. `runs`: as it is while
+    agentlens runs its sessions."""
+    found = PROVIDERS.get(provider) or Provider(provider, provider.capitalize() or "Another program", "The agent")
+    return found.running() if runs else found
+
+
+def drives(value: object) -> list[str]:
+    """The providers the settings file says agentlens runs the sessions of, besides Claude Code: those it can."""
+    listed = {str(v).strip().lower() for v in (value if isinstance(value, list) else [value])}
+    return [p for p in DRIVABLE if p in listed]
 
 
 def picked(value: object) -> list[str]:

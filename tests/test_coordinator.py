@@ -974,3 +974,78 @@ def test_the_choice_in_n_is_off_with_the_coordinator_in_the_settings(projects, t
             await until(pilot, lambda: app.config.coordinator and not box.disabled)
 
     asyncio.run(go())
+
+
+# With tasks handed over on as well (agentlens.handoffs) ---------------------------------------------------
+
+def handing_over(projects, tmp_path, scripts):
+    """The app, with the coordinator on and tasks handed over taken for its repository, as the settings save them."""
+    from agentlens import config as config_mod
+
+    folder = tmp_path / "repo"
+    (folder / ".git").mkdir(parents=True)
+    config_mod.save(config_mod.Config(path=config_mod.config_path(), usage_minutes=0, coordinator=True,
+                                      autopilot="autonomous", cli_path="claude", handoffs=True,
+                                      handoff_projects=[str(folder)]))
+    return app_with_session(projects, tmp_path, scripts)
+
+
+def test_with_tasks_handed_over_on_a_planning_session_still_hands_its_work_to_one_lead(projects, tmp_path):
+    from test_driver import started
+
+    scripts = Prefixes({"plan the parser split": [text("Plan: one module per format."), done()],
+                        "Split the parser": [text("I'll make tasks of it."), done()]})
+    app, folder, fakes = handing_over(projects, tmp_path, scripts)
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            assert app.handoffs is not None
+            planner = await started(app, pilot, folder, prompt="plan the parser split")
+            ok, _ = app._hand_over(planner, "Split the parser", "1. One module per format.")
+            assert ok
+            await until(pilot, lambda: len(fakes) == 2 and fakes[1].sent)
+            assert len(app.coordinator.lead_keys) == 1 and app.coordinator.handed == {}  # a goal and its lead
+            (goal,) = app.coordinator.goals.values()
+            assert app.coordinator.lead_keys[goal.id] in app.driven and not app.handoffs.all()
+            assert coordinator.SERVER in fakes[1].options.mcp_servers and fakes[1].options.tools == ["Read", "Grep", "Glob"]
+
+    asyncio.run(go())
+
+
+def test_a_lead_outside_agentlens_hands_over_a_task_and_no_lead_starts_for_it(projects, tmp_path):
+    """Codex, say, coordinates: its task is done in a session of its own, with no lead here, beside a goal of yours whose
+    lead hears nothing of it. Asking how it stands starts nothing either."""
+    from agentlens import tasks as tasks_mod
+
+    scripts = Prefixes({"Split the parser": [text("I'll plan it."), done()],
+                        "Split the CLI out": [text("Looking at the CLI."), done()]})  # the brief, to its session
+    app, folder, fakes = handing_over(projects, tmp_path, scripts)
+    brief = {"version": 1, "task_id": "split-cli", "linear": "ABC-12", "repository": str(folder),
+             "objective": "Split the CLI out of the parser.", "criteria": ["The tests pass"], "constraints": [],
+             "role": "coordinator"}
+
+    async def ask(op, **given):
+        return await asyncio.to_thread(tasks_mod.ask, op, "codex", **given)
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: app.link is not None)
+            lead = app.start_goal(str(folder), "Split the parser", "acceptEdits", "")
+            await until(pilot, lambda: lead.state == WAITING)
+            mine = app.coordinator.role(lead.key)[0]
+            said = (await ask("submit", brief=brief))["task"]
+            assert (said["worker"], said["caller"], said["role"]) == ("claude", "codex", "coordinator")
+            await until(pilot, lambda: len(fakes) == 2 and fakes[1].sent and app.driven[next(
+                k for k in app.driven if k != lead.key)].state == WAITING)
+            for _ in range(3):
+                await ask("status", task_id="split-cli")
+            handed = app.handoffs.get("split-cli").goal_id
+            assert set(app.coordinator.lead_keys) == {mine.id} and handed not in app.coordinator.lead_keys
+            assert app.coordinator.handed == {handed: "split-cli"} and len(fakes) == 2
+            assert fakes[0].sent == ["Split the parser"]  # your lead heard nothing of it
+            assert app.coordinator.label(lead.key) == "coordinator · 0 running · 0/0 done"
+            worker = next(k for k in app.driven if k != lead.key)
+            assert app.coordinator.label(worker) == "handed over · split-cli"
+            assert coordinator.DELEGATE_TOOL not in fakes[1].options.allowed_tools  # it can't start one either
+
+    asyncio.run(go())

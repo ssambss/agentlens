@@ -158,16 +158,16 @@ def test_what_claude_said_before_it_asked_is_its_last_paragraph():
 
 def test_what_a_session_is_told_goes_after_claude_codes_prompt_and_a_leads_instructions():
     d, _ = make({})
-    assert d.options().system_prompt == {"type": "preset", "preset": "claude_code"}  # nothing on top, as before
+    assert d.engine.options(d).system_prompt == {"type": "preset", "preset": "claude_code"}  # nothing on top, as before
     told = ["Cards.", "", "Another."]
     d.instructions = lambda: told  # read as Claude Code starts
-    assert d.options().system_prompt == {"type": "preset", "preset": "claude_code", "append": "Cards.\n\nAnother."}
+    assert d.engine.options(d).system_prompt == {"type": "preset", "preset": "claude_code", "append": "Cards.\n\nAnother."}
     d.options_extra = {"system_prompt": {"type": "preset", "preset": "claude_code", "append": "Lead."}}
-    assert d.options().system_prompt["append"] == "Lead.\n\nCards.\n\nAnother."
+    assert d.engine.options(d).system_prompt["append"] == "Lead.\n\nCards.\n\nAnother."
     told.remove("Cards.")  # each switches off alone
-    assert d.options().system_prompt["append"] == "Lead.\n\nAnother."
+    assert d.engine.options(d).system_prompt["append"] == "Lead.\n\nAnother."
     told.clear()
-    assert d.options().system_prompt == {"type": "preset", "preset": "claude_code", "append": "Lead."}
+    assert d.engine.options(d).system_prompt == {"type": "preset", "preset": "claude_code", "append": "Lead."}
 
 
 def test_autopilot_is_asked_for_a_card_only_when_it_may_leave_you_a_turn_without_one():
@@ -582,7 +582,7 @@ def test_the_setting_turns_cards_on_for_the_sessions_here(projects, tmp_path, is
             assert app.config.decision_cards and config_mod.load(app.config.path).decision_cards
             # From when its Claude Code next starts: it's told now, for then.
             assert driven.instructions() == [decisions.INSTRUCTION] and driven.decision_cards
-            assert decisions.INSTRUCTION in driven.options().system_prompt["append"]
+            assert decisions.INSTRUCTION in driven.engine.options(driven).system_prompt["append"]
             box.value = False
             await pilot.pause(0.1)
             assert driven.instructions() == [] and not driven.decision_cards

@@ -75,9 +75,10 @@ def test_every_provider_says_what_it_can_and_why_for_the_rest():
 
 def test_the_readme_has_the_same_table():
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    rows = re.findall(r"^\| ([^|]+) \| (Yes|No) \| (Yes|No) \|\s*$", readme, re.M)
-    claude, codex = providers.get(providers.CLAUDE), providers.get(providers.CODEX)
-    assert rows == [(label, "Yes" if c in claude.can else "No", "Yes" if c in codex.can else "No")
+    rows = re.findall(r"^\| ([^|]+) \| (Yes|No) \| (Yes|No) \| (Yes|No) \|\s*$", readme, re.M)
+    columns = [providers.get(providers.CLAUDE), providers.get(providers.CODEX),
+               providers.get(providers.CODEX, runs=True)]  # Codex's, with agentlens running them too
+    assert rows == [(label, *("Yes" if c in column.can else "No" for column in columns))
                     for c, label in providers.CAPABILITIES.items()]
 
 
@@ -203,6 +204,32 @@ def test_both_on_one_wall_each_saying_whose_it_is(projects):
     assert server.closed == 1  # and it doesn't stay behind
 
 
+def test_codexs_chats_outside_a_project_share_a_space_and_yours_come_first(projects):
+    """The Codex app gives each chat that isn't in a project a folder of its own, named after the first letters
+    typed: they go in one space, not one each. A session in a folder of yours keeps its name, and your spaces
+    take theirs first."""
+    days = "C:\\Users\\someone\\Documents\\Codex"
+    server = FakeServer()
+    conversation(server, "chat", now() - timedelta(hours=3), cwd=f"{days}\\2026-10-20\\fix-the-bu")
+    conversation(server, "kept", now() - timedelta(hours=2), cwd=f"{days}\\2026-10-21\\notes-fo")
+    conversation(server, "mine", now() - timedelta(hours=1))  # in D:\work\demo, a folder of yours
+    app = make_app(projects, server, entries=[],
+                   spaces=[config_mod.Space("Scratch", paths=[f"{days}\\2026-10-21"])])
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: len(app.query(SessionPane)) == 3)
+        assert app.space_of == {"codex-chat": "Codex chats", "codex-mine": "demo", "codex-kept": "Scratch"}
+        assert str(pane(app, "codex-chat").border_title).startswith("Codex chats · Codex · read only")
+        assert str(pane(app, "codex-mine").border_title).startswith("demo · Codex")
+        app.action_history()
+        await until(pilot, lambda: history_read(app))
+        table = app.screen.query_one("#history", DataTable)
+        assert sorted(str(table.get_row(key)[1]) for key in ("codex-chat", "codex-kept", "codex-mine")) == [
+            "Codex chats", "Codex chats", "demo"]
+
+    run_app(app, steps)
+
+
 def test_a_read_only_session_says_what_it_cant_and_why(projects):
     make_projects(projects)
     server = FakeServer()
@@ -221,7 +248,7 @@ def test_a_read_only_session_says_what_it_cant_and_why(projects):
         app.action_attach()
         app.action_autopilot()
         assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(c) for c in (
-            providers.START, providers.BACKGROUND, providers.MESSAGE)]
+            providers.TERMINAL, providers.BACKGROUND, providers.MESSAGE)]
         app.action_copy_reply()
         await pilot.press("enter")
         await until(pilot, lambda: isinstance(app.screen, ZoomScreen) and bool(app.screen.query("#zoom-read-only")))
@@ -461,7 +488,8 @@ def test_history_has_both_and_says_why_it_cant_continue_codexs(projects):
         table.move_cursor(row=table.get_row_index("codex-t-1"))
         app.screen.action_continue_here()
         app.screen.action_continue_in_claude()
-        assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(providers.START)] * 2
+        assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(c) for c in (
+            providers.START, providers.TERMINAL)]
         app.screen.action_open()
         await until(pilot, lambda: type(app.screen).__name__ == "SessionDetailScreen")
         await until(pilot, lambda: "Codex · t-1 · vscode · v0.178.0" in plain(app.screen.query_one("#body").content))

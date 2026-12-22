@@ -62,6 +62,12 @@ WINDOWS_PACKAGE = "OpenAI.Codex_"
 WINDOWS_PACKAGES = (r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel"
                     r"\Repository\Packages")
 FIRST_LINE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)", re.M)  # where a diff's first change is, in the new file
+# A chat that isn't in a project gets a folder of its own from the Codex app, under the day it began and named
+# after the first few letters you typed: Documents\Codex\2026-10-20\fix-the-bu. Those chats share one space, not
+# one each named after half a word. Codex doesn't document the folders; should they change, each chat goes by its
+# folder's name again, as a session in any other folder does.
+CHATS = "Codex chats"
+CHAT_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class CodexError(RuntimeError):
@@ -277,6 +283,13 @@ class Codex:
             except Refused:
                 continue  # this one can't be read; the others can
 
+    def conversation(self, thread_id: str) -> Reading:
+        """One session as the wall shows it, by Codex's id: what a pane that continues it shows to begin with."""
+        thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
+        if not isinstance(thread, dict) or not thread.get("id"):
+            raise Refused("Codex didn't give that session.")
+        return self._reading(thread)
+
     def _call(self, method: str, params: dict) -> dict:
         with self._starting:
             if self._closed:
@@ -355,10 +368,11 @@ def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None) 
     if entries is None:
         entries = [{"item": item, "turnId": t.get("id")} for t in turns for item in t.get("items") or []]
     cwd = str(thread.get("cwd") or "")
+    chat = chat_folder(cwd)
     main = AgentRun("main", "main", "", False, created, max(created, updated))
     session = Session(
-        id=providers.key(providers.CODEX, str(thread["id"])), project=Path(cwd.replace("\\", "/")).name or cwd,
-        title=_title(thread),
+        id=providers.key(providers.CODEX, str(thread["id"])),
+        project=CHATS if chat else Path(cwd.replace("\\", "/")).name or cwd, title=_title(thread),
         entrypoint=_source(thread.get("source")), version=str(thread.get("cliVersion") or ""), main=main, cwd=cwd,
         name=str(thread.get("name") or ""), provider=providers.CODEX)
     if model := str(thread.get("model") or ""):
@@ -374,7 +388,13 @@ def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None) 
         _take(item, at, session, feed)
     _spend(main, turns)
     turn, turn_at, error = _turn(thread.get("status"), turns, updated)
-    return Reading(session, feed[-EVENT_LIMIT:], turn, turn_at, error)
+    return Reading(session, feed[-EVENT_LIMIT:], turn, turn_at, error, place=CHATS if chat else "")
+
+
+def chat_folder(cwd: str) -> bool:
+    """Whether it's the folder the Codex app made for a chat that isn't in a project: Codex/<day>/<chat>."""
+    parts = [part for part in re.split(r"[\\/]+", cwd) if part]
+    return len(parts) >= 3 and parts[-3].lower() == "codex" and bool(CHAT_DAY.fullmatch(parts[-2]))
 
 
 def _take(item: dict, at: datetime, session: Session, feed: list[Event]) -> None:

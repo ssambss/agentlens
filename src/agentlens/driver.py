@@ -1,29 +1,22 @@
 """Sessions agentlens runs itself, so you can type into them in its panes.
 
-Each session runs your own installed, unmodified `claude` in headless mode (through the
-Agent SDK, which speaks Claude Code's stream-json protocol), with the Claude Code
-system prompt, tools and your user/project/local settings, so it behaves like the
-sessions you run elsewhere. agentlens never reads or passes credentials: `claude`
-uses whatever sign-in you completed through Anthropic's own flow.
-
-Policy note (see README): agentlens never signs anyone in or handles a login. Each person's
-own unmodified `claude` does, which Anthropic allows for Agent SDK use on Claude plans.
-Keep it that way: no sign-in flow, token handling or shared logins here.
+A DrivenSession is one pane's session, whichever program runs it: its engine (agentlens.engines) starts that
+program and speaks its protocol. Claude Code's runs your own installed, unmodified `claude` through the Agent SDK
+(agentlens.engines.claude); Codex's runs your own `codex app-server` (agentlens.engines.codex). Everything here is
+the same for both: the wall, the coordinator and autopilot only ever talk to this.
 
 The session's messages become the same Event feed the monitored panes show. Permission
-prompts, questions (AskUserQuestion) and plan approvals (ExitPlanMode) become a
-PendingRequest the UI answers; the turn waits until it does. With autopilot on, a turn that
-ends is read by it first, and it may answer for you (see agentlens.autopilot).
+prompts, questions and plan approvals become a PendingRequest the UI answers; the turn waits
+until it does. With autopilot on, a turn that ends is read by it first, and it may answer for
+you (see agentlens.autopilot).
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import re
 import shutil
-import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
@@ -34,28 +27,14 @@ from typing import Any
 
 from agentlens import attention as attention_mod, autopilot as autopilot_mod
 from agentlens import decisions as decisions_mod
-from agentlens import usage
-from agentlens.adapters.claude_transcripts import (
-    KEEP_PLANNING,
-    PLAN_TOOL,
-    QUESTION_TOOL,
-    answer_event,
-    ask_you_event,
-    image_marks,
-    model_set_to,
-    plan_answer_event,
-    plan_event,
-    question_event,
-    questions_of,
-    tool_summary,
-)
-from agentlens.background import FINISHED, BackgroundWork
+from agentlens import engines, providers, usage
+from agentlens.adapters.claude_transcripts import KEEP_PLANNING, image_marks
+from agentlens.background import BackgroundWork
 from agentlens.clipboard import PastedImage
-from agentlens.coordinator import ASK_YOU_TOOL
 from agentlens.commands import Catalog
 from agentlens.config import repo_name
+from agentlens.engines import Answer, Engine
 from agentlens.model import AUTOPILOT, Event
-from agentlens.terminal import CLAUDE_ENV
 
 # Live states for driven sessions, matching agentlens.live's names where they overlap.
 STARTING = "starting"
@@ -67,11 +46,7 @@ QUESTION = "question"
 APPROVAL = "approve plan"
 ENDED = "ended"
 FAILED = "failed"
-PAUSED = "paused"  # not running Claude Code (restored, or it stopped); connects when you next type
-
-# The longest single message read from Claude Code. The SDK's default is 1 MiB, but a tool
-# result that reads an image carries its base64 twice, so one screenshot can exceed it.
-MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+PAUSED = "paused"  # not running its program (restored, or it stopped); connects when you next type
 
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 
@@ -81,8 +56,11 @@ PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 # so five quiet minutes means no turn is coming; any longer only keeps you from a turn that's yours.
 QUIET_SECONDS = 5 * 60
 
-# What Claude Code last wrote to stderr, kept to explain a failure. Its terminal codes are
-# dropped: one it writes on exit is "show the cursor".
+# The line under a session that does a task handed over, which ended its turn with work of its own still going.
+ON_ITS_WORK = "waiting on work it started"
+
+# What its program (Claude Code) last wrote to stderr, kept to explain a failure. Its terminal codes are
+# dropped: one Claude Code writes on exit is "show the cursor".
 STDERR_LINES = 20
 TERMINAL_CODES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -96,6 +74,7 @@ class PendingRequest:
     suggestions: list = field(default_factory=list)
     future: asyncio.Future | None = None
     answers: dict[str, str] = field(default_factory=dict)  # question text -> chosen label(s)
+    always_yours: str = ""  # a permission your rules can't give: what it would do (DrivenSession.always_yours)
 
     @property
     def questions(self) -> list[dict]:
@@ -106,51 +85,9 @@ class PendingRequest:
         return next((q for q in self.questions if q.get("question") not in self.answers), None)
 
 
-async def _with_images(text: str, images: list[PastedImage]):
-    """Your message as Claude Code's stream-json takes one with images: the images first, then
-    the text, as its VS Code extension sends a pasted image."""
-    content: list[dict] = [{"type": "image", "source": {"type": "base64", "media_type": image.media_type,
-                                                         "data": base64.b64encode(image.data).decode("ascii")}}
-                           for image in images]
-    if text:
-        content.append({"type": "text", "text": text})
-    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
-
-
 def running(tool: str, summary: str) -> str:
     """What a session running a tool is doing, as its pane says: `running Bash: npm test`."""
     return f"running {tool}: {summary}" if summary else f"running {tool}"
-
-
-def _started_by_its_own_work(result) -> bool:
-    """Whether this turn began when a background task Claude had started, such as a test run, finished.
-    Claude Code says what began each turn: a scheduled prompt or another session's message has a
-    subkind, or another kind. A background subagent's report comes as a peer's message, but one
-    from the task it ran as (Claude Code 2.1.322: a hand-back), so it's the session's own too."""
-    origin = getattr(result, "origin", None)
-    if not isinstance(origin, dict):
-        return False
-    if origin.get("kind") == "peer":
-        return bool(origin.get("senderTaskId"))
-    return origin.get("kind") == "task-notification" and not origin.get("subkind")
-
-
-def _from_another_session(message) -> tuple[str, str] | None:
-    """A message another of your sessions sent this one, as Claude Code passes it on: who sent it and
-    what it said. A background subagent reporting back is the session's own, not another's."""
-    origin = getattr(message, "origin", None)
-    if not isinstance(origin, dict):
-        return None
-    peer = origin.get("kind") == "peer" and not origin.get("senderTaskId")
-    relayed = origin.get("kind") == "task-notification" and origin.get("subkind") == "peer-send-message"
-    if not (peer or relayed):
-        return None
-    body = origin.get("body")
-    if not isinstance(body, str):
-        content = getattr(message, "content", None)
-        body = content if isinstance(content, str) else "\n".join(
-            getattr(b, "text", "") for b in content or [] if getattr(b, "text", None))
-    return str(origin.get("name") or "another session"), body.strip()
 
 
 def find_claude() -> str | None:
@@ -189,48 +126,6 @@ def _norm(path: str) -> str:
     return path.replace("\\", "/").rstrip("/").lower()
 
 
-def default_client_factory(options):
-    from claude_agent_sdk import ClaudeSDKClient
-
-    return ClaudeSDKClient(options=options)
-
-
-async def read_catalog(cli_path: str | None, client_factory: Callable[[Any], Any] = default_client_factory
-                       ) -> Catalog | None:
-    """The models and slash commands a Claude Code offers, from one started only to say: sent no message,
-    it runs no turn and leaves no conversation behind. Your settings and plugins load as in a session, but
-    not your hooks or MCP servers. None if it doesn't start or say."""
-    from claude_agent_sdk import ClaudeAgentOptions
-
-    options = ClaudeAgentOptions(
-        cwd=str(Path.home()), cli_path=cli_path, system_prompt={"type": "preset", "preset": "claude_code"},
-        tools={"type": "preset", "preset": "claude_code"}, setting_sources=["user", "project", "local"],
-        settings=json.dumps({"disableAllHooks": True}), strict_mcp_config=True,
-        stderr=lambda line: None, env=dict(CLAUDE_ENV))  # piped: see DrivenSession.options
-    client = None
-    try:
-        client = client_factory(options)
-        await client.connect()
-        info = await client.get_server_info()
-    except Exception:  # noqa: BLE001 - the list agentlens has stands
-        info = None
-    finally:
-        if client is not None:
-            try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001 - it was only asked a question
-                pass
-    return Catalog.from_server_info(info, time.monotonic()) if isinstance(info, dict) else None
-
-
-async def generate_title(client, about: str) -> str:
-    """Claude Code's title for a session, saved to its transcript. Its control protocol has the
-    request (as the TypeScript SDK's generateSessionTitle); the Python SDK has no call for it."""
-    response = await client._query._send_control_request(
-        {"subtype": "generate_session_title", "description": about[:1000], "persist": True})
-    return str(response.get("title") or "").strip()
-
-
 def _plain_name(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
 
@@ -254,17 +149,6 @@ def _not_called(title: str) -> str:
             f'different title, by its own task: what this one does.')
 
 
-async def rename(client, name: str, session_id: str | None = None) -> None:
-    """Name the session in Claude Code, as /rename does: the name your other sessions list it under
-    and message it by. Unnamed, it's its folder's with two characters after it ("tubeless-d4"),
-    alike for every session there. As the TypeScript SDK's renameSession; the Python SDK has no
-    call for it. Given the session, Claude Code refuses it if it has moved on to another (/clear)."""
-    request = {"subtype": "rename_session", "title": name, "source": "host"}  # host: the app it runs in
-    if session_id:
-        request["session_id"] = session_id
-    await client._query._send_control_request(request)
-
-
 class DrivenSession:
     def __init__(
         self,
@@ -276,13 +160,18 @@ class DrivenSession:
         name: str | None = None,
         on_change: Callable[[DrivenSession], None] = lambda s: None,
         on_rate_limit: Callable[[list[usage.Window]], None] = lambda windows: None,
-        client_factory: Callable[[Any], Any] = default_client_factory,
+        client_factory: Callable[[Any], Any] | None = None,
         cli_path: str | None = None,
         autopilot: str = "off",
         decide: Callable[..., Awaitable[autopilot_mod.Decision]] | None = None,
         on_pilot: Callable[[autopilot_mod.Entry], None] = lambda entry: None,
+        engine: Engine | None = None,
     ) -> None:
-        self.key = "d-" + uuid.uuid4().hex[:10]  # stable id for the pane, before Claude Code assigns one
+        """`engine`: what runs it (agentlens.engines); none, Claude Code, through `client_factory`. `cli_path`: the
+        `claude` it runs then, and the one autopilot asks, for any session."""
+        self.key = "d-" + uuid.uuid4().hex[:10]  # stable id for the pane, before its program assigns one
+        self.engine = engine or engines.make(providers.CLAUDE, client_factory=client_factory)
+        self.provider = self.engine.provider
         self.cwd = cwd
         self.resume = resume
         self.session_id: str | None = resume
@@ -303,12 +192,11 @@ class DrivenSession:
         self.on_change = on_change
         self.on_rate_limit = on_rate_limit
         self.on_pilot = on_pilot  # what autopilot decided about a turn: answered it, or left it to you
-        self.client_factory = client_factory
         self.cli_path = cli_path if cli_path is not None else find_claude()
         self.events: list[Event] = []
         self.partial = ""  # reply text streaming in right now
         self.state = STARTING
-        self.detail = "starting Claude Code…"
+        self.detail = f"starting {self.engine.name}…"
         self.since = datetime.now(timezone.utc)
         self.started = self.since
         # The turn under way, for the line above the box: when it began (your message, or Claude
@@ -317,9 +205,8 @@ class DrivenSession:
         self.turn_tokens = 0
         self._streamed: dict[str | None, int] = {}  # characters of each reply still streaming, by subagent
         self.pending: PendingRequest | None = None
-        self._asked: dict[str, list[dict]] = {}  # questions Claude asked, by call, until they're answered
-        self._plans: dict[str, bool] = {}  # plan calls, by id, until answered: whether the plan is shown
         self.cost_usd = 0.0
+        self.result_id = ""  # the id Claude Code gave the last turn's end, so one told twice is one (handoffs)
         self.error: str | None = None
         self.parked = False  # restored from last time: connects to Claude Code when you next type
         self.remembered = False  # saved so agentlens restores it on the next launch
@@ -365,6 +252,9 @@ class DrivenSession:
         # it failed, and says whether the session waits quietly and the line under its title, or None for
         # what it would do without it. A turn you stopped is given too: stopped_by_you says so.
         self.options_extra: dict = {}
+        # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
+        # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
+        self.always_yours: Callable[[str, Any], str] | None = None
         # What it's told on top of Claude Code's system prompt (and the lead's instructions), each on its own: the
         # instructions of agentlens's settings that are on, such as decision cards. Read each time Claude Code
         # starts for it, so a setting changed meanwhile reaches it then.
@@ -406,35 +296,10 @@ class DrivenSession:
         ones still streaming (about four characters a token) until Claude Code gives theirs."""
         return self.turn_tokens + sum(self._streamed.values()) // 4
 
-    def options(self):
-        from claude_agent_sdk import ClaudeAgentOptions
-
-        options = {
-            "cwd": self.cwd,
-            "resume": self.resume,
-            "session_id": None if self.resume else self.new_id,  # Claude Code takes one or the other
-            "permission_mode": self.permission_mode,
-            "model": self.model,
-            "include_partial_messages": True,
-            "can_use_tool": self._can_use_tool,
-            # Behave like Claude Code: its system prompt and tools, and the same settings,
-            # CLAUDE.md, skills and permission rules your other sessions load.
-            "system_prompt": {"type": "preset", "preset": "claude_code"},
-            "tools": {"type": "preset", "preset": "claude_code"},
-            "setting_sources": ["user", "project", "local"],
-            "cli_path": self.cli_path,
-            "max_buffer_size": MAX_MESSAGE_BYTES,
-            # Piped, not shared with agentlens's terminal: written there, it lands on the screen,
-            # and the "show the cursor" Claude Code sends on exit leaves a stray cursor showing.
-            "stderr": self._on_stderr,
-            "env": dict(CLAUDE_ENV),
-            **self.options_extra,
-        }
-        if told := [text for text in self.instructions() if text]:
-            prompt = dict(options["system_prompt"])
-            prompt["append"] = "\n\n".join([*filter(None, [prompt.get("append")]), *told])
-            options["system_prompt"] = prompt
-        return ClaudeAgentOptions(**options)
+    @property
+    def in_turn(self) -> bool:
+        """A turn of the main conversation is under way, until it ends."""
+        return self._in_turn
 
     def _on_stderr(self, line: str) -> None:
         if line := TERMINAL_CODES.sub("", line).strip():
@@ -444,17 +309,14 @@ class DrivenSession:
                     note: str = "", by: str = "") -> None:
         """`note` and `by`: as send's, for the first message."""
         try:
-            self._client = self.client_factory(self.options())
-            await self._client.connect()
+            self._client = self.engine.make(self)
+            await self.engine.connect(self, self._client)
         except Exception as e:  # noqa: BLE001 - shown in the pane, never fatal to the app
-            await self._stopped(self._client, f"Couldn't start Claude Code: {e}")
+            await self._stopped(self._client, f"Couldn't start {self.engine.name}: {e}")
             return
-        try:
-            info = await self._client.get_server_info() if hasattr(self._client, "get_server_info") else None
-        except Exception:  # noqa: BLE001 - the command menu just keeps the list it had
-            info = None
-        if info:
-            self.catalog = Catalog.from_server_info(info, time.monotonic())
+        catalog = await self.engine.commands(self._client)
+        if catalog:
+            self.catalog = catalog
         self.error = None
         self._reader = asyncio.ensure_future(self._read(self._client))
         self._set(WAITING, "ready")
@@ -476,12 +338,12 @@ class DrivenSession:
         self.on_change(self)
 
     async def wake(self, why: str = "ready") -> None:
-        """Start Claude Code for a paused session without a message, under its name: another session
+        """Start its program for a paused session without a message, under its name: another session
         can message it then. Paused, Claude Code doesn't list it, so nothing could. `why`: what the
         pane says while it waits."""
         if self.parked:
             self.parked = False
-            self._set(STARTING, "starting Claude Code…")
+            self._set(STARTING, f"starting {self.engine.name}…")
             self._connecting = asyncio.ensure_future(self.start())
         if self._connecting is not None:
             await asyncio.shield(self._connecting)
@@ -499,7 +361,7 @@ class DrivenSession:
         `images`: the ones to go with it, instead of those pasted into its box (from another machine's)."""
         text = text.strip()
         if self._stopping is not None:
-            # Claude Code stopped and is still shutting down: once it has, the session is paused, and this starts
+            # Its program stopped and is still shutting down: once it has, the session is paused, and this starts
             # it again. Sent meanwhile, it went nowhere.
             await asyncio.shield(self._stopping)
         starting = self._connecting is not None and not self._connecting.done()
@@ -526,12 +388,12 @@ class DrivenSession:
         if not self.title and text and not text.startswith("/") and not by:
             self.title = text.splitlines()[0][:TITLE_CHARS]
         if self._client is None or starting:
-            # Show the message right away: starting Claude Code takes a few seconds.
+            # Show the message right away: starting its program takes a few seconds.
             if self.parked:
                 self.parked = False
                 self._connecting = asyncio.ensure_future(self.start())
             if not busy:
-                self._set(WORKING, "starting Claude Code…")
+                self._set(WORKING, f"starting {self.engine.name}…")
             else:
                 self.on_change(self)
             await asyncio.shield(self._connecting)
@@ -550,9 +412,9 @@ class DrivenSession:
         client = self._client
         said = f"{text}\n\n{note}" if note and not text.startswith("/") else text
         try:
-            await client.query(_with_images(said, images) if images else said)
+            await self.engine.send(client, said, images)
         except Exception as e:  # noqa: BLE001
-            await self._stopped(client, f"Couldn't send that to Claude Code ({e}), so agentlens stopped it.")
+            await self._stopped(client, f"Couldn't send that to {self.engine.name} ({e}), so agentlens stopped it.")
             return
         if not self.titled and self._naming is None and text and not text.startswith("/") and not by:
             # What it's about: your first message, which it's called by until now, and this one.
@@ -567,11 +429,11 @@ class DrivenSession:
         session ("what was the parser session doing?") can get that one's title: asked again, it gets
         one of its own, or failing that, that one's with a number after it."""
         try:
-            title = (await generate_title(client, about))[:TITLE_CHARS]
+            title = (await self.engine.title(client, about))[:TITLE_CHARS]
             taken = list(self.names_taken())
             if title and name_apart(title, taken) != title:
                 try:
-                    again = await generate_title(client, f"{about}\n\n{_not_called(title)}")
+                    again = await self.engine.title(client, f"{about}\n\n{_not_called(title)}")
                     title = again[:TITLE_CHARS] or title
                 except Exception:  # noqa: BLE001 - numbered, it's still a name of its own
                     pass
@@ -597,8 +459,8 @@ class DrivenSession:
             self.title = title
             self.on_change(self)
         try:
-            await rename(client, title, self.session_id)
-        except Exception:  # noqa: BLE001 - it's still the session it was, under Claude Code's name
+            await self.engine.rename(client, title, self.session_id)
+        except Exception:  # noqa: BLE001 - it's still the session it was, under its program's name
             return
         self.known_as = title
 
@@ -613,9 +475,9 @@ class DrivenSession:
             self._interrupted = self._in_turn
             self.attention.stopped()
             if self.pending and self.pending.future and not self.pending.future.done():
-                self._resolve(self._deny("Interrupted by the user.", interrupt=True))
+                self._resolve(Answer(False, message="Interrupted by the user.", interrupt=True))
             try:
-                await self._client.interrupt()
+                await self.engine.interrupt(self._client)
             except Exception as e:  # noqa: BLE001
                 self._note(f"interrupt failed: {e}", kind="error")
 
@@ -626,7 +488,7 @@ class DrivenSession:
                 task.cancel()
         if self._client is not None:
             try:
-                await self._client.disconnect()
+                await self.engine.disconnect(self._client)
             except Exception:  # noqa: BLE001 - closing anyway
                 pass
         self._client = None
@@ -640,7 +502,7 @@ class DrivenSession:
         if p is None or p.kind != "permission":
             return
         self.attention.answered()
-        self._resolve(self._allow(p.tool_input, p.suggestions if always else None))
+        self._resolve(Answer(True, always=always))
 
     def deny(self, reason: str = "") -> None:
         p = self.pending
@@ -653,13 +515,13 @@ class DrivenSession:
         else:
             message = reason or "The user denied this."
         self.attention.answered()
-        self._resolve(self._deny(message))
+        self._resolve(Answer(False, message=message, yours=reason.strip()))
 
     def approve_plan(self) -> None:
         p = self.pending
         if p is not None and p.kind == "plan":
             self.attention.approved_plan()
-            self._resolve(self._allow(p.tool_input, None))
+            self._resolve(Answer(True))
 
     def choose(self, number: int) -> None:
         """Pick option `number` (1-based) for the current question."""
@@ -679,8 +541,7 @@ class DrivenSession:
         self.attention.answered()
         p.answers[str(q.get("question"))] = text.strip()
         if p.current_question is None:
-            # The SDK's documented shape: the original questions plus answers keyed by question text.
-            self._resolve(self._allow({**p.tool_input, "answers": dict(p.answers)}, None))
+            self._resolve(Answer(True, answers=dict(p.answers)))
         else:
             self.on_change(self)
 
@@ -692,7 +553,7 @@ class DrivenSession:
 
     def call_you(self, detail: str) -> None:
         """Have it wait on you, with `detail` under its title: the coordinator's, for one of a goal's sessions
-        that nothing else would bring back. One that's paused stays so, and starts Claude Code when you type."""
+        that nothing else would bring back. One that's paused stays so, and starts its program when you type."""
         self._set(WAITING, detail[:200])
 
     # Autopilot --------------------------------------------------------------------------
@@ -712,9 +573,9 @@ class DrivenSession:
         else:
             self.on_change(self)
 
-    def _pilot_due(self, message) -> bool:
+    def _pilot_due(self, failed: bool) -> bool:
         return (self.autopilot != "off" and self._turn_ours and not self._interrupted
-                and not getattr(message, "is_error", False) and self._client is not None and bool(self._reply()))
+                and not failed and self._client is not None and bool(self._reply()))
 
     def _cancel_pilot(self) -> bool:
         """Stop autopilot reading a turn. Whether it was."""
@@ -772,7 +633,7 @@ class DrivenSession:
         if decision is not None and decision.waiting and self.work.outstanding():
             # Nothing to answer, nor yours yet: what Claude waits on starts its next turn. With none of its
             # work left going, nothing would (a CI run, another session's work): then the turn is yours.
-            self._set(BACKGROUND, decision.reason[:200] or "Claude is waiting on work it started")
+            self._set(BACKGROUND, decision.reason[:200] or f"{self.engine.speaker} is waiting on work it started")
             self._awaiting = True
             self._time_the_quiet()
             return
@@ -822,8 +683,10 @@ class DrivenSession:
         if self.work.outstanding():
             self._time_the_quiet()  # it went on with more meanwhile
             return
-        self._note("The work Claude was waiting on has ended and Claude hasn't carried on, so this one is yours.")
-        self._set(WAITING, "Claude didn't carry on after the work it waited on")
+        speaker = self.engine.speaker
+        self._note(f"The work {speaker} was waiting on has ended and {speaker} hasn't carried on, so this one is "
+                   "yours.")
+        self._set(WAITING, f"{speaker} didn't carry on after the work it waited on")
 
     def _stop_waiting(self) -> None:
         self._awaiting = False
@@ -839,80 +702,142 @@ class DrivenSession:
 
     # Internals --------------------------------------------------------------------------
 
-    async def _can_use_tool(self, tool_name: str, tool_input: dict, context) -> Any:
-        if tool_name == "AskUserQuestion":
-            kind, state, detail = "question", QUESTION, "asked you a question"
-        elif tool_name == PLAN_TOOL:
-            kind, state, detail = "plan", APPROVAL, "plan waiting for your approval"
-            self._show_plan(getattr(context, "tool_use_id", None), tool_input)
+    # What its program tells it (agentlens.engines): the same calls for every provider ---------------
+
+    def turn_began(self) -> None:
+        """A turn of the main conversation is under way: one a message started, or one the program started itself."""
+        self._in_turn = True
+        if self.state in (WAITING, BACKGROUND):
+            self.card = None  # another turn: it has moved on from it
+            self._set(WORKING, "thinking")
+
+    def reply_began(self, stream: str | None = None) -> None:
+        """A reply starts streaming: the main conversation's (None) or a subagent's, by its own id."""
+        self._streamed[stream] = 0
+
+    def reply_grew(self, stream: str | None, characters: int) -> None:
+        self._streamed[stream] = self._streamed.get(stream, 0) + characters
+
+    def reply_ended(self, stream: str | None, tokens: int) -> None:
+        """The reply's own count of its output tokens, at its end."""
+        self.turn_tokens += tokens
+        self._streamed.pop(stream, None)
+
+    def writing(self, text: str) -> None:
+        """More of the reply being written, shown as it comes."""
+        self.partial += text
+        self.on_change(self)
+
+    def doing(self, detail: str) -> None:
+        """What it's at, for the line under its title."""
+        if detail != self.detail:
+            self.detail = detail
+            self.on_change(self)
+
+    def retitled(self, title: str) -> None:
+        """Its program gave it a title."""
+        self.title, self.titled = title[:TITLE_CHARS], True
+
+    async def asks(self, kind: str, tool_name: str, tool_input: dict, summary: str, suggestions: list | None = None,
+                   then: str = "") -> Answer:
+        """It asks you something and waits for your answer: a permission, a question (tool_input has its
+        questions, as Claude Code's AskUserQuestion gives them) or a plan to approve. `summary`: what it's about, in
+        a line. `suggestions`: what allowing it always would add, as its program says. `then`: what it's doing once
+        you've allowed a permission."""
+        if kind == "question":
+            state, detail = QUESTION, "asked you a question"
+        elif kind == "plan":
+            state, detail = APPROVAL, "plan waiting for your approval"
         else:
-            kind, state, detail = "permission", PERMISSION, f"wants to use {tool_name}"
-        summary = getattr(context, "title", None) or tool_summary(tool_input, self.cwd)
+            state, detail = PERMISSION, f"wants to use {tool_name}"
         future = asyncio.get_running_loop().create_future()
-        self.pending = PendingRequest(kind, tool_name, tool_input, summary,
-                                      list(getattr(context, "suggestions", None) or []), future)
+        self.pending = PendingRequest(kind, tool_name, tool_input, summary, list(suggestions or []), future)
+        if kind == "permission" and self.always_yours is not None:
+            self.pending.always_yours = self.always_yours(tool_name, tool_input)
         self._set(state, detail)
         try:
             return await future
         finally:
             self.pending = None
             if self.state in (PERMISSION, QUESTION, APPROVAL):
-                self._set(WORKING, running(tool_name, tool_summary(tool_input, self.cwd)) if kind == "permission"
-                          else "thinking")  # over your answer, or the plan you approved
+                self._set(WORKING, then if kind == "permission" else "thinking")  # over your answer, or the plan
 
-    def _show_plan(self, call: str | None, tool_input: dict) -> None:
-        """Put a plan in the conversation, once: its call and the request to approve it can each
-        carry it, and either can come first. The call is noted either way, so its result reads as
-        your answer."""
-        if call and self._plans.setdefault(call, False):
-            return
-        plan = plan_event(datetime.now(timezone.utc), tool_input)
-        if plan is None:
-            return  # the other one has it
-        if call:
-            self._plans[call] = True
-        self.events.append(plan)
+    def turn_ended(self, errors: list | None = None, origin: Any = None, its_own_work: bool = False) -> None:
+        """Its turn has ended. `errors`: what went wrong, if it failed (one you stopped can end as an error too:
+        that shows none). `origin`: what its program says started the turn. `its_own_work`: a task it had left
+        going, finishing, started it: it carries on that work, so it counts as ours."""
+        now = datetime.now(timezone.utc)
+        self.partial = ""
+        self.turn_started, self._in_turn = None, False
+        # A message of yours sent while it worked: you answered this turn yourself. It went in at a
+        # step of the turn, or goes in now as the next one, and autopilot's answer would only follow it.
+        queued = False
+        for event in self.events:
+            if event.tag == "queued":
+                event.tag, queued = "", True  # whatever was queued has been read by now
+        failed = ""
+        # A turn you stopped ends as an error too (Claude Code 2.1.318: error_during_execution, with its own
+        # diagnostic): it didn't fail, so it shows none.
+        if errors is not None and not self._interrupted:
+            errors = errors or ["the turn failed"]
+            failed = str(errors[0])[:240]
+            self.events.append(Event(now, "error", failed, "\n".join(map(str, errors))))
+        self._cancel_pilot()  # another turn ended meanwhile (another session's message started it)
+        self.attention.turn_ended()
+        self.work.turn_ended(origin, ours=self._sent)
+        self._turn_ours, self._sent = self._sent or its_own_work, False
+        yours, self._yours_sent = self._yours_sent, False
+        self.card = self._card_in(self._reply(), now) if self.decision_cards and not failed else None
+        instead = None
+        if self.on_turn_end is not None:  # one you stopped too (stopped_by_you): it's yours, and it hears so
+            try:
+                instead = self.on_turn_end(self, yours, self._reply(), failed)
+            except Exception as e:  # noqa: BLE001 - it's yours, as it would be without the coordinator
+                self.events.append(Event(now, "error", f"The coordinator couldn't take this turn: {e}"[:240]))
+        if instead is not None:
+            quiet, detail = instead
+            self._set(BACKGROUND if quiet else WAITING, detail[:200])
+            if detail == ON_ITS_WORK:  # as when autopilot leaves it to that: yours if nothing comes of it
+                self._awaiting = True
+                self._time_the_quiet()
+        elif self.on_turn_end is None and not queued and self._pilot_due(errors is not None):
+            self._set(WORKING, "autopilot is reading the reply")
+            self._piloting = asyncio.ensure_future(self._pilot())
+        else:
+            self._set(WAITING, "turn finished")
+        self._interrupted = False
 
-    def _resolve(self, result) -> None:
+    def handle(self, message) -> None:
+        """Fold one message from its program into the feed and state (its engine's fold). Public for tests."""
+        self.engine.fold(self, message)
+        if self._awaiting:
+            self._time_the_quiet()  # anything from its program starts the quiet over
+
+    # Internals --------------------------------------------------------------------------
+
+    def _resolve(self, answer: Answer) -> None:
         p = self.pending
         if p and p.future and not p.future.done():
-            p.future.set_result(result)
-
-    @staticmethod
-    def _allow(tool_input: dict, permissions):
-        from claude_agent_sdk import PermissionResultAllow
-
-        return PermissionResultAllow(updated_input=tool_input, updated_permissions=permissions)
-
-    @staticmethod
-    def _deny(message: str, interrupt: bool = False):
-        from claude_agent_sdk import PermissionResultDeny
-
-        return PermissionResultDeny(message=message, interrupt=interrupt)
+            p.future.set_result(answer)
 
     async def _read(self, client) -> None:
         try:
-            async for message in client.receive_messages():
+            async for message in self.engine.messages(client):
                 self.handle(message)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            if "maximum buffer size" in str(e):
-                why = (f"Claude Code sent one message over {MAX_MESSAGE_BYTES // 2**20} MB (a large image or "
-                       "file?), more than agentlens reads, so agentlens stopped it.")
-            else:
-                why = f"Claude Code stopped: {e}"
-            await self._stopped(client, why)
+            await self._stopped(client, self.engine.why_stopped(e))
             return
-        await self._stopped(client, "Claude Code exited.")
+        await self._stopped(client, f"{self.engine.name} exited.")
 
     async def _stopped(self, client, why: str) -> None:
-        """Claude Code stopped under this session: shut it down and pause the session, so your
+        """Its program stopped under this session: shut it down and pause the session, so your
         next message starts it again on the same conversation rather than leaving the pane dead."""
         if client is not self._client:
             return  # already handled, or a client this session has since replaced
         self._client = None
-        # A message for it while Claude Code shuts down waits for that (see send), then starts it again.
+        # A message for it while its program shuts down waits for that (see send), then starts it again.
         stopping = self._stopping = asyncio.get_running_loop().create_future()
         try:
             self._cancel_pilot()
@@ -927,7 +852,7 @@ class DrivenSession:
             self.partial = ""
             if client is not None:
                 try:
-                    await client.disconnect()  # it may still be running: one client at a time on a session
+                    await self.engine.disconnect(client)  # it may still be running: one client at a time on a session
                 except Exception:  # noqa: BLE001 - stopping anyway
                     pass
             if not self.session_id:
@@ -935,213 +860,15 @@ class DrivenSession:
                 return
             self.resume, self.parked, self.error = self.session_id, True, why
             self.events.append(Event(datetime.now(timezone.utc), "error", why[:240], why))
-            self._set(PAUSED, "Claude Code stopped · type to continue")
+            self._set(PAUSED, f"{self.engine.name} stopped · type to continue")
             if self.on_stop is not None:
                 try:
                     self.on_stop(self, cut_off, yours, reply, why)
                 except Exception as e:  # noqa: BLE001 - it's paused, as it would be without the coordinator
-                    self._note(f"The coordinator couldn't take Claude Code stopping: {e}", kind="error")
+                    self._note(f"The coordinator couldn't take {self.engine.name} stopping: {e}", kind="error")
         finally:
             self._stopping = None
             stopping.set_result(None)
-
-    def handle(self, message) -> None:
-        """Fold one SDK message into the feed and state. Public for tests."""
-        self._fold(message)
-        if self._awaiting:
-            self._time_the_quiet()  # anything from Claude Code starts the quiet over
-
-    def _fold(self, message) -> None:
-        kind = type(message).__name__
-        now = datetime.now(timezone.utc)
-        # Only the main conversation's replies start a turn: a background subagent goes on after the turn that
-        # started it, with its own (parent_tool_use_id, its Agent call), until the turn its end starts.
-        if kind in ("StreamEvent", "AssistantMessage") and getattr(message, "parent_tool_use_id", None) is None:
-            self._in_turn = True
-            if self.state in (WAITING, BACKGROUND):
-                self.card = None  # another turn: Claude has moved on from it
-                self._set(WORKING, "thinking")
-        if kind == "StreamEvent":
-            event = getattr(message, "event", {}) or {}
-            stream = getattr(message, "parent_tool_use_id", None)  # None: the main conversation
-            delta = event.get("delta") or {}
-            if event.get("type") == "message_start":
-                self._streamed[stream] = 0
-            elif event.get("type") == "content_block_delta":
-                streamed = delta.get("text") or delta.get("thinking") or delta.get("partial_json") or ""
-                self._streamed[stream] = self._streamed.get(stream, 0) + len(streamed)
-            elif event.get("type") == "message_delta" and "output_tokens" in (event.get("usage") or {}):
-                self.turn_tokens += event["usage"]["output_tokens"] or 0  # the reply's own count, at its end
-                self._streamed.pop(stream, None)
-            if stream is not None:
-                return
-            if delta.get("type") == "text_delta":
-                self.partial += delta.get("text", "")
-                self.on_change(self)
-            elif event.get("type") == "content_block_start":
-                block = event.get("content_block") or {}
-                doing = {"thinking": "thinking", "redacted_thinking": "thinking", "text": "writing",
-                         "tool_use": f"preparing {block.get('name') or 'a tool call'}"}.get(block.get("type"))
-                if doing and doing != self.detail:
-                    self.detail = doing
-                    self.on_change(self)
-            return
-        if kind == "AssistantMessage":
-            if getattr(message, "parent_tool_use_id", None):
-                for block in getattr(message, "content", None) or []:  # a subagent's commits are the session's
-                    if type(block).__name__ == "ToolUseBlock":
-                        self.attention.tool_called(block.id, block.name, block.input or {})
-                # In a turn it's what the turn waits on. Outside one, the line says what it did: the turn
-                # finished, or autopilot's or the coordinator's.
-                if self.state == WORKING and self._in_turn:
-                    self.detail = "a subagent is working"
-                    self.on_change(self)
-                return
-            # A slash command's output (/context, /model...) comes from Claude Code, not the model.
-            replied = str(getattr(message, "model", "") or "")
-            tag = "command" if replied == "<synthetic>" else ""
-            if replied and not tag:
-                self.running_model = replied
-            for block in getattr(message, "content", None) or []:
-                block_kind = type(block).__name__
-                if block_kind == "TextBlock" and block.text.strip():
-                    self.partial = ""
-                    first = next((ln for ln in block.text.splitlines() if ln.strip()), "")
-                    self.events.append(Event(now, "claude", first[:240], block.text, tag=tag))
-                    if tag and (switched := model_set_to(block.text)):
-                        self.running_model = switched  # /model: what it runs on from now, before a reply says
-
-                elif block_kind == "ToolUseBlock":
-                    self.work.called(block.id, block.name, block.input or {})
-                    self.attention.tool_called(block.id, block.name, block.input or {})
-                    summary = tool_summary(block.input or {}, self.cwd)
-                    if block.name == QUESTION_TOOL:  # what it asked you, not a tool call
-                        self._asked[block.id] = questions_of(block.input or {})
-                        self.events.append(question_event(now, block.input or {}))
-                    elif block.name == ASK_YOU_TOOL and (lead_asked := ask_you_event(now, block.input or {})):
-                        self.events.append(lead_asked)  # a coordinator's lead asking you: also not a tool call
-                    elif block.name == PLAN_TOOL:  # the plan you're to approve, not a tool call
-                        self._show_plan(block.id, block.input or {})
-                    else:
-                        self.events.append(Event(now, "tool", f"{block.name}: {summary}" if summary else block.name))
-                    self.detail = running(block.name, summary)
-            if getattr(message, "session_id", None):
-                self.session_id = message.session_id
-            self.on_change(self)
-            return
-        if kind == "UserMessage":
-            if (said := _from_another_session(message)) is not None:
-                name, body = said
-                first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
-                self.events.append(Event(now, "notice", f"From {name}: {first}"[:240], body[:4000]))
-            elif getattr(message, "parent_tool_use_id", None) is None:
-                # Claude Code's own messages to Claude: a task's notification, an idle notice.
-                content = getattr(message, "content", None)
-                self.work.told(content if isinstance(content, str) else "\n".join(
-                    getattr(b, "text", "") for b in content or [] if isinstance(getattr(b, "text", None), str)))
-            for block in getattr(message, "content", None) or []:
-                if type(block).__name__ != "ToolResultBlock":
-                    continue
-                if getattr(message, "parent_tool_use_id", None) is None:
-                    self.detail = "thinking"  # over what the tool gave back, until its next reply starts
-                content = block.content if isinstance(block.content, str) else " ".join(
-                    c.get("text", "") for c in block.content or [] if isinstance(c, dict))
-                self.work.answered(block.tool_use_id, bool(getattr(block, "is_error", False)),
-                                   getattr(message, "tool_use_result", None), content)
-                self.attention.tool_result(block.tool_use_id, content, bool(getattr(block, "is_error", False)))
-                questions = self._asked.pop(block.tool_use_id, None)
-                if questions is not None:
-                    self.events.append(answer_event(now, questions, getattr(message, "tool_use_result", None),
-                                                    content, bool(getattr(block, "is_error", False))))
-                elif self._plans.pop(block.tool_use_id, None) is not None:  # approved, or sent back
-                    self.events.append(plan_answer_event(now, content, bool(getattr(block, "is_error", False))))
-                elif getattr(block, "is_error", False):
-                    first = next((ln for ln in content.splitlines() if ln.strip()), "tool error")
-                    self.events.append(Event(now, "error", first[:240], content[:4000]))
-            self.on_change(self)
-            return
-        if kind == "TaskNotificationMessage":
-            self.work.ended(getattr(message, "task_id", None))
-            self.events.append(Event(now, "notice", getattr(message, "summary", "") or "background task update"))
-            self.on_change(self)
-            return
-        if kind == "TaskStartedMessage":
-            self.work.started(getattr(message, "task_id", None), getattr(message, "task_type", None),
-                              getattr(message, "description", "") or "", getattr(message, "tool_use_id", None))
-            return
-        if kind == "TaskUpdatedMessage":
-            if getattr(message, "status", None) in FINISHED:  # some tasks end saying only this
-                self.work.ended(getattr(message, "task_id", None))
-            return
-        if kind == "SystemMessage":
-            data = getattr(message, "data", {}) or {}
-            subtype = getattr(message, "subtype", "")
-            if subtype == "init" and data.get("model"):
-                self.running_model = str(data["model"])  # what it runs on, before a reply says
-            if subtype == "init" and data.get("session_id"):
-                self.session_id = data["session_id"]
-            elif subtype == "compact_boundary":
-                self.events.append(Event(now, "compact", "context compacted"))
-            elif subtype == "session_title_changed" and data.get("title"):
-                self.title, self.titled = str(data["title"])[:TITLE_CHARS], True  # /rename, or after /clear
-                self.session_id = data.get("session_id") or self.session_id
-            self.on_change(self)
-            return
-        if kind == "RateLimitEvent":
-            windows = usage.from_rate_limit(getattr(message, "rate_limit_info", None))
-            if windows:
-                self.on_rate_limit(windows)
-            return
-        if kind == "ConversationResetMessage":
-            # /clear: Claude Code starts a new conversation (a new session id, which the next
-            # message carries). The old one stays in History.
-            if self.session_id:
-                self.cleared.append(self.session_id)
-            # The id it started under is the old conversation's now, which a terminal could open again.
-            self.session_id = self.new_id = None
-            self.events.append(Event(now, "notice", "Context cleared: a new conversation starts here. "
-                                                    "The earlier one is in History."))
-            self.on_change(self)
-            return
-        if kind == "ResultMessage":
-            self.partial = ""
-            self.turn_started, self._in_turn = None, False
-            # A message of yours sent while Claude worked: you answered this turn yourself. It went in at a
-            # step of the turn, or goes in now as the next one, and autopilot's answer would only follow it.
-            queued = False
-            for event in self.events:
-                if event.tag == "queued":
-                    event.tag, queued = "", True  # whatever was queued has been read by now
-            self.session_id = getattr(message, "session_id", None) or self.session_id
-            self.cost_usd += getattr(message, "total_cost_usd", None) or 0.0
-            failed = ""
-            # A turn you stopped ends as an error too (Claude Code 2.1.318: error_during_execution, with its own
-            # diagnostic): it didn't fail, so it shows none.
-            if getattr(message, "is_error", False) and not self._interrupted:
-                errors = getattr(message, "errors", None) or [getattr(message, "result", "") or "the turn failed"]
-                failed = str(errors[0])[:240]
-                self.events.append(Event(now, "error", failed, "\n".join(map(str, errors))))
-            self._cancel_pilot()  # another turn ended meanwhile (another session's message started it)
-            self.attention.turn_ended()
-            self.work.turn_ended(getattr(message, "origin", None), ours=self._sent)
-            self._turn_ours, self._sent = self._sent or _started_by_its_own_work(message), False
-            yours, self._yours_sent = self._yours_sent, False
-            self.card = self._card_in(self._reply(), now) if self.decision_cards and not failed else None
-            instead = None
-            if self.on_turn_end is not None:  # one you stopped too (stopped_by_you): it's yours, and it hears so
-                try:
-                    instead = self.on_turn_end(self, yours, self._reply(), failed)
-                except Exception as e:  # noqa: BLE001 - it's yours, as it would be without the coordinator
-                    self.events.append(Event(now, "error", f"The coordinator couldn't take this turn: {e}"[:240]))
-            if instead is not None:
-                quiet, detail = instead
-                self._set(BACKGROUND if quiet else WAITING, detail[:200])
-            elif self.on_turn_end is None and not queued and self._pilot_due(message):
-                self._set(WORKING, "autopilot is reading the reply")
-                self._piloting = asyncio.ensure_future(self._pilot())
-            else:
-                self._set(WAITING, "turn finished")
-            self._interrupted = False
 
     @staticmethod
     def _card_in(reply: str, at: datetime) -> decisions_mod.Card | None:
@@ -1170,6 +897,6 @@ class DrivenSession:
 
     def _fail(self, message: str) -> None:
         self.error = message
-        detail = message + ("\n\nClaude Code's last output:\n" + "\n".join(self._stderr) if self._stderr else "")
+        detail = message + (f"\n\n{self.engine.name}'s last output:\n" + "\n".join(self._stderr) if self._stderr else "")
         self.events.append(Event(datetime.now(timezone.utc), "error", message[:240], detail))
         self._set(FAILED, message[:120])
