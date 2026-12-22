@@ -153,6 +153,15 @@ class ClaudeEngine(Engine):
             "env": dict(CLAUDE_ENV),
             **s.options_extra,
         }
+        if s.always_yours is not None:
+            from claude_agent_sdk import HookMatcher
+
+            async def stop_for_you(given: dict, call: str | None, context: Any) -> dict:
+                return await self._stop_for_you(s, given, call, context)
+
+            hooks = dict(options.get("hooks") or {})
+            hooks["PreToolUse"] = [*hooks.get("PreToolUse", []), HookMatcher(hooks=[stop_for_you])]
+            options["hooks"] = hooks
         if told := [text for text in s.instructions() if text]:
             prompt = dict(options["system_prompt"])
             prompt["append"] = "\n\n".join([*filter(None, [prompt.get("append")]), *told])
@@ -197,6 +206,18 @@ class ClaudeEngine(Engine):
         await rename(client, name, session_id)
 
     # What it asks you -----------------------------------------------------------------------
+
+    async def _stop_for_you(self, s: DrivenSession, given: dict, call: str | None, context: Any) -> dict:
+        """Before each tool, in a session with always_yours: one of those goes to you, through _can_use_tool. Its "ask"
+        wins over a rule that allows the call, in every permission mode (Claude Code 2.1.348)."""
+        try:
+            what = s.always_yours(str(given.get("tool_name") or ""), given.get("tool_input"))
+        except Exception as e:  # noqa: BLE001 - not known to be fine, so it's yours
+            what = f"something agentlens couldn't check ({type(e).__name__})"
+        if not what:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                       "permissionDecisionReason": f"The user allows {what} each time."}}
 
     async def _can_use_tool(self, s: DrivenSession, tool_name: str, tool_input: dict, context) -> Any:
         from agentlens.driver import running
@@ -390,6 +411,7 @@ class ClaudeEngine(Engine):
         if kind == "ResultMessage":
             s.session_id = getattr(message, "session_id", None) or s.session_id
             s.cost_usd += getattr(message, "total_cost_usd", None) or 0.0
+            s.result_id = str(getattr(message, "uuid", None) or "")
             errors = None
             if getattr(message, "is_error", False):
                 errors = getattr(message, "errors", None) or [getattr(message, "result", "") or "the turn failed"]

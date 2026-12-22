@@ -186,10 +186,11 @@ Everything else is on the settings screen (`,`), saved as you pick:
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts), and
-  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions, and
-  [Codex's sessions](#codexs-sessions) beside Claude Code's,
-  off until you turn them on.
+  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts),
+  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
+  [Codex's sessions](#codexs-sessions) beside Claude Code's, and
+  [tasks from other programs](docs/handoffs.md), such as Codex, with the program that does them, off until you
+  turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -1063,6 +1064,10 @@ agentlens sends nothing of them anywhere. The `codex` it runs for that is OpenAI
 contact OpenAI by itself. A Codex session agentlens runs is Codex's own: what you type into it goes to
 Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
 
+[Tasks from other programs](docs/handoffs.md) are kept on your machine. The session that does one sends what any
+of your sessions does, and what the program that handed it over reads of it goes where its own conversation does.
+agentlens asks no model anything else for them. Off unless you turn it on.
+
 And to [your other machines](#your-other-machines), if you list any, through `ssh`, and
 from them if they list this one: what each one's wall shows (its sessions, their
 conversations as far back as its panes have them, the files they changed, their
@@ -1077,7 +1082,8 @@ For scripting: `agentlens sessions`, `session <id>`, and `watch --once` for a pl
 `export [FILE]` and `import FILE` take your settings to another PC ([another PC](#spaces-and-settings)).
 `sessions` takes `--since 7d` and `--project NAME`. `link` is what another machine's
 agentlens runs over ssh ([your other machines](#your-other-machines)): lines in and out, not
-for you to type.
+for you to type. `task` hands the agentlens that's open a task for another session to do, and asks
+after it ([tasks from other programs](docs/handoffs.md), experimental: off until you turn it on).
 
 ## How it's built
 
@@ -1087,7 +1093,7 @@ adapters/   read one tool's data into a common model    (swap or add sources her
             claude_transcripts.py  Claude Code's transcripts
             codex.py    Codex's sessions, through its own app-server (experimental)
 model.py    sessions, agent runs, time spans
-metrics.py  flat metrics per session, subagent and day; flags scripted runs
+metrics.py  flat metrics per session, subagent and day; flags scripted runs; what a task handed over used
 preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME), each written whole
 live.py     open sessions + transcript tails, as live state
 read.py     the sessions needing you that you've already read (~/.agentlens/read.json)
@@ -1102,6 +1108,10 @@ engines/    what runs one: the same few steps for each program    (add a program
 autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to you (experimental)
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
+workers.py  who does such a task, the tools its session asks and reports with, and what always stops for you
+handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accept, send back or let go on
+tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
+tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
 link.py     this machine's sessions for another machine's agentlens: the app's end on 127.0.0.1, and `agentlens link`
 remote.py   your other machines' sessions on this wall, through ssh, and what you type into them going there
@@ -1125,7 +1135,9 @@ crash.py    what agentlens leaves when it stops on an error (~/.agentlens/crash.
 
 Findings and advice, early versions that are hidden and off, are in
 [docs/findings-and-advice.md](docs/findings-and-advice.md): what they do, what they send, and their code.
-Tasks handed over as briefs, early and off too, are in [docs/handoffs.md](docs/handoffs.md).
+Tasks handed over as briefs, early and off too, are in [docs/handoffs.md](docs/handoffs.md), with
+[a walkthrough](docs/handoffs-walkthrough.md) from Codex to Claude Code. Before a release, `pytest -m release_gate`
+passes: upgrading changes nothing for someone who doesn't turn them on.
 
 ## Caveat
 

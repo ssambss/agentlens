@@ -52,6 +52,7 @@ BOARD = "board"  # agentlens telling the lead what one of its sessions said
 HANDOVER = "handover"  # a lead's first message: the goal and plan another session handed over
 DEBATE = "debate"  # what the sessions one of its sessions debates said, passed on to it as it is
 HANDOFF = "handoff"  # a task's brief, or an answer, from whoever handed it over (agentlens.handoffs)
+YOUR_ANSWER = "your_answer"  # your answer to what such a task asked, or what you sent its result back with
 
 # With its messages, so Claude knows you didn't type them. The transcript keeps them, which is how
 # agentlens tells them from yours there (said_by_it): keep this wording.
@@ -65,6 +66,8 @@ DEBATE_NOTE = ("(agentlens passed this on to you, word for word, from the goal's
                "the user nor the coordinator wrote it.)")
 HANDOFF_NOTE = ("(agentlens passed this on to you from the session or program that handed this task over: the user "
                 "didn't type it. If something needs the user's own decision, say so and stop.)")
+YOUR_ANSWER_NOTE = ("(agentlens passed this on to you from the user: it's their own answer, which they gave in agentlens "
+                    "rather than here.)")
 AGREED = re.compile(r"^\W*agreed\b", re.IGNORECASE)  # a debating session's reply that says another convinced it
 
 # The tool a session agentlens runs has while the coordinator is on, beside its tools for your paused sessions
@@ -93,7 +96,7 @@ def said_by_it(text: str) -> tuple[str, str] | None:
     its note). None if you sent it."""
     body = text.rstrip()
     for note, tag in ((NOTE, COORDINATOR), (BOARD_NOTE, BOARD), (HANDOVER_NOTE, HANDOVER), (DEBATE_NOTE, DEBATE),
-                      (HANDOFF_NOTE, HANDOFF)):
+                      (HANDOFF_NOTE, HANDOFF), (YOUR_ANSWER_NOTE, YOUR_ANSWER)):
         if body.endswith(note):
             return tag, body[:-len(note)].rstrip()
     return None
@@ -482,6 +485,11 @@ class Coordinator:
         keys = {task_id: key for key, (goal_id, task_id) in self.keys.items() if goal_id == goal.id}
         return [t for t in goal.tasks if t.status == RUNNING and self.alive(keys.get(t.id, ""))]
 
+    def has_lead(self, goal: Goal) -> bool:
+        """Whether a lead runs it: one's pane is linked to it here, or one has had a session (its id is kept from its
+        first start). A task handed over (agentlens.handoffs) is in a goal that never has, with that turned off too."""
+        return goal.id in self.lead_keys or bool(goal.lead_session_id)
+
     def key_of(self, goal: Goal, task: Task) -> str:
         return next((key for key, (g, t) in self.keys.items() if g == goal.id and t == task.id), "")
 
@@ -497,6 +505,8 @@ class Coordinator:
                     f"coordinator · {len(self.running(goal))} running · {done}/{len(goal.tasks)} done")
         if goal.id in self.handed:
             return f"handed over · {self.handed[goal.id]}{' · done' if task.status == DONE else ''}"
+        if not self.has_lead(goal):
+            return ""  # one handed over, with that turned off: a session of yours, no coordinator's task
         others = [t for t in self.sides(goal, task) if t is not task]
         debating = f" · debating {_tasks(others)}" if others else ""
         return f"task {task.id} of {len(goal.tasks)}{' done' if task.status == DONE else ''}{debating} · coordinator"

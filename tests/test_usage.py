@@ -42,6 +42,20 @@ def test_reads_the_windows_and_keeps_the_rest_as_text():
     assert notes[-1].strip().startswith("84%")
 
 
+def test_reads_windows_with_more_between_used_and_resets():
+    # Claude Code 2.1.348 says how far into each window you are, between the two.
+    printed = ("Current session: 6% used · 29m of 5h · resets Oct 25, 5:10pm (Europe/Helsinki)\n"
+               "Current week (all models): 15% used · day 4 of 7 · resets Oct 26, 8pm (Europe/Helsinki)\n"
+               "Current week (Fable): 2% used · day 4 of 7\n"
+               "Current week (Opus): 3% used · resets Oct 27, 9am · day 4 of 7")
+    session, week, fable, opus = usage.parse_usage_text(printed, NOW)[0]
+    assert (session.key, session.used, session.resets_at) == ("five_hour", 0.06, local(2026, 10, 25, 17, 10))
+    assert session.resets == "Oct 25, 5:10pm"
+    assert (week.key, week.used, week.resets_at) == ("seven_day", 0.15, local(2026, 10, 26, 20))
+    assert (fable.key, fable.used, fable.resets_at, fable.resets) == ("seven_day_fable", 0.02, None, "")
+    assert (opus.key, opus.resets_at) == ("seven_day_opus", local(2026, 10, 27, 9))
+
+
 def test_reset_times_claude_code_prints():
     assert usage.parse_reset("Oct 26, 7:59am (Europe/Helsinki)", NOW) == local(2026, 10, 26, 7, 59)
     assert usage.parse_reset("3pm", NOW) == local(2026, 10, 25, 15)

@@ -56,6 +56,9 @@ PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 # so five quiet minutes means no turn is coming; any longer only keeps you from a turn that's yours.
 QUIET_SECONDS = 5 * 60
 
+# The line under a session that does a task handed over, which ended its turn with work of its own still going.
+ON_ITS_WORK = "waiting on work it started"
+
 # What its program (Claude Code) last wrote to stderr, kept to explain a failure. Its terminal codes are
 # dropped: one Claude Code writes on exit is "show the cursor".
 STDERR_LINES = 20
@@ -71,6 +74,7 @@ class PendingRequest:
     suggestions: list = field(default_factory=list)
     future: asyncio.Future | None = None
     answers: dict[str, str] = field(default_factory=dict)  # question text -> chosen label(s)
+    always_yours: str = ""  # a permission your rules can't give: what it would do (DrivenSession.always_yours)
 
     @property
     def questions(self) -> list[dict]:
@@ -202,6 +206,7 @@ class DrivenSession:
         self._streamed: dict[str | None, int] = {}  # characters of each reply still streaming, by subagent
         self.pending: PendingRequest | None = None
         self.cost_usd = 0.0
+        self.result_id = ""  # the id Claude Code gave the last turn's end, so one told twice is one (handoffs)
         self.error: str | None = None
         self.parked = False  # restored from last time: connects to Claude Code when you next type
         self.remembered = False  # saved so agentlens restores it on the next launch
@@ -247,6 +252,9 @@ class DrivenSession:
         # it failed, and says whether the session waits quietly and the line under its title, or None for
         # what it would do without it. A turn you stopped is given too: stopped_by_you says so.
         self.options_extra: dict = {}
+        # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
+        # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
+        self.always_yours: Callable[[str, Any], str] | None = None
         # What it's told on top of Claude Code's system prompt (and the lead's instructions), each on its own: the
         # instructions of agentlens's settings that are on, such as decision cards. Read each time Claude Code
         # starts for it, so a setting changed meanwhile reaches it then.
@@ -744,6 +752,8 @@ class DrivenSession:
             state, detail = PERMISSION, f"wants to use {tool_name}"
         future = asyncio.get_running_loop().create_future()
         self.pending = PendingRequest(kind, tool_name, tool_input, summary, list(suggestions or []), future)
+        if kind == "permission" and self.always_yours is not None:
+            self.pending.always_yours = self.always_yours(tool_name, tool_input)
         self._set(state, detail)
         try:
             return await future
@@ -787,6 +797,9 @@ class DrivenSession:
         if instead is not None:
             quiet, detail = instead
             self._set(BACKGROUND if quiet else WAITING, detail[:200])
+            if detail == ON_ITS_WORK:  # as when autopilot leaves it to that: yours if nothing comes of it
+                self._awaiting = True
+                self._time_the_quiet()
         elif self.on_turn_end is None and not queued and self._pilot_due(errors is not None):
             self._set(WORKING, "autopilot is reading the reply")
             self._piloting = asyncio.ensure_future(self._pilot())

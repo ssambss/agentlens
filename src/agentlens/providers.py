@@ -50,7 +50,7 @@ CAPABILITIES = {
 }
 
 _IN_CODEX = "agentlens only reads Codex's sessions. {what} in Codex."
-_RUN_IT = " Or have agentlens run them, under Experimental in the settings."
+RUN_IT = " Or have agentlens run them, under Experimental in the settings."
 
 
 @dataclass(frozen=True)
@@ -87,9 +87,9 @@ PROVIDERS = {
         CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",
         SUBAGENTS: "agentlens doesn't read the threads a Codex session starts.",
         USAGE: "agentlens doesn't ask Codex for your plan's usage.",
-        START: _IN_CODEX.format(what="Start or continue one") + _RUN_IT,
-        MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + _RUN_IT,
-        APPROVE: _IN_CODEX.format(what="Answer it") + _RUN_IT,
+        START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
+        MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
+        APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
         BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
         TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
         MACHINES: "Only Claude Code's sessions come from your other machines.",
