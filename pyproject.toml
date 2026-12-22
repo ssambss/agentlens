@@ -34,3 +34,4 @@ dev = ["pytest>=8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["release_gate: passes before a release, as docs/handoffs.md says (pytest -m release_gate)"]

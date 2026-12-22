@@ -1,0 +1,127 @@
+# agentlens settings. Most of these change from inside the app (press , for settings), but
+# you can edit them here too. Spaces group sessions that belong together; a session stays in
+# the space you moved it to (its id under `sessions`), else joins the first space whose paths
+# or title words match it, otherwise it lands in an automatic space named after its repository.
+#
+# colors: any CSS colour (#ff8800, orange) or a theme variable ($accent, $success...).
+#   Pick them one by one in the app too: Change a colour… on the settings screen.
+#   selected: the border of the session you're on
+#   question, waiting, background, working, failed, other: pane borders by state
+#   coordinator: a goal's lead, unless it needs you, and the goal's name on its sessions' borders
+#   you, claude, tool, error, notice: the conversation; card: behind your messages
+# usage_minutes: how often the usage meter (top right) asks your Claude Code's /usage how much
+#   of your plan's limits is used, while Claude Code is at work on this PC: each ask counts as a
+#   Claude Code session of yours. No model call; 0 turns the meter off.
+# budget_dollars: a monthly spending limit, shown in the meter beside the plan's. What your sessions
+#   cost is estimated from this PC's transcripts at list prices; 0 shows no budget.
+# budget_since: the budget counts from this date (YYYY-MM-DD) if it falls in the month; empty counts the whole month.
+# history_days: how far back History (H) goes, by when a session was last active; 0 is all of it.
+# history_keep_days: how long agentlens keeps what it found in a session after Claude Code has
+#   deleted its transcript (30 days after it was last active, by default); 0 keeps it always.
+# keys: the keys you changed, by what they do (? lists them; Enter on one changes it), in
+#   Textual's names: r, R, ctrl+w, f5, question_mark. A comma between two gives an action both.
+# findings_and_advice: the Report (R), Profile (P), Rules (L) and Advice (A) screens and their
+#   commands. Early versions, off unless you turn them on: Ctrl+D on the settings screen shows the switch.
+# autopilot: for the sessions agentlens runs, off, balanced or autonomous (p gives one its own).
+#   When a turn ends, Sonnet reads the reply and answers it for you, or leaves it to you. Experimental.
+# autopilot_learns: an answer of autopilot's you mark wrong (D, x) with a line on what made it yours becomes
+#   a short rule in ~/.agentlens/autopilot-rules.txt, which every autopilot check gets. Rules only ever leave
+#   more to you. Experimental.
+# goals_not_sessions: with the coordinator on, a goal is its lead's pane on the wall, a line for each task, and a
+#   task's own pane shows only while it needs you; the lead asks only for real decisions, as cards, and ends the
+#   goal with a summary card in b. Experimental.
+# handoffs: another session or program can hand agentlens a task, as a brief, for a session to do; what's
+#   kept of each is in ~/.agentlens/handoffs.json. Experimental, and early: nothing hands one over yet. This PC's
+#   alone: it isn't in an export.
+# decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
+#   answer without opening the session. Experimental.
+# batch_minutes, batch_times: with decision cards on, a session agentlens runs that starts needing you
+#   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
+#   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
+#   is at work, ring at once anyway. Experimental.
+# providers: whose sessions show: claude (Claude Code), codex, or both. agentlens only reads Codex's, through
+#   Codex's own app-server; one that isn't listed is never looked for. Experimental. This PC's alone: it isn't
+#   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
+# machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
+#   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
+#   link there, if `agentlens link` isn't on its PATH:
+#     - name: mursu
+#       ssh: me@mursu.example.com
+#       command: cd ~/src/agentlens && uv run agentlens link
+#   ssh has to sign in without asking (a key), and agentlens has to be installed there. While agentlens
+#   runs there, you can type into the sessions it runs and start new ones there from its space;
+#   otherwise they can only be read.
+theme: textual-dark
+colors:
+  selected: $foreground
+  question: $warning
+  waiting: $warning
+  background: $accent
+  working: $success
+  failed: $error
+  other: $panel-lighten-2
+  coordinator: $primary
+  you: $warning
+  claude: $primary
+  tool: $foreground-darken-2
+  error: $error
+  notice: $accent
+  card: $panel
+columns: null
+sidebar: true
+show_tools: true
+show_times: true
+refresh_seconds: 2.0
+usage_minutes: 0
+budget_dollars: 0.0
+budget_since: '2026-11-22'
+history_days: 7
+history_keep_days: 365
+last_space: null
+last_folder: SHARED-CHECKOUT
+default_mode: acceptEdits
+cli_path: null
+editor: null
+editor_terminal: false
+keys:
+  usage: u
+findings_and_advice: false
+autopilot: balanced
+autopilot_learns: false
+coordinator: true
+handoffs: false
+new_offers_goal: true
+goals_not_sessions: false
+decision_cards: false
+batch_minutes: 0
+batch_times: []
+spaces:
+- name: demo
+  paths:
+  - SHARED-CHECKOUT
+  titles: []
+  sessions: []
+driven_sessions:
+- session_id: 11111111-1111-4111-8111-111111111111
+  cwd: SHARED-CHECKOUT
+  title: Split the parser
+  mode: default
+  own_autopilot: ''
+  model: ''
+- session_id: 22222222-2222-4222-8222-222222222222
+  cwd: SHARED-CHECKOUT
+  title: Parser
+  mode: acceptEdits
+  own_autopilot: ''
+  model: ''
+- session_id: 33333333-3333-4333-8333-333333333333
+  cwd: SHARED-CHECKOUT
+  title: Tidy the README
+  mode: default
+  own_autopilot: ''
+  model: ''
+hidden_sessions: []
+machines: []
+providers:
+- claude
+codex_path: null

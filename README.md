@@ -1089,7 +1089,9 @@ crash.py    what agentlens leaves when it stops on an error (~/.agentlens/crash.
 
 Findings and advice, early versions that are hidden and off, are in
 [docs/findings-and-advice.md](docs/findings-and-advice.md): what they do, what they send, and their code.
-Tasks handed over as briefs, early and off too, are in [docs/handoffs.md](docs/handoffs.md).
+Tasks handed over as briefs, early and off too, are in [docs/handoffs.md](docs/handoffs.md), with
+[a walkthrough](docs/handoffs-walkthrough.md) from Codex to Claude Code. Before a release, `pytest -m release_gate`
+passes: upgrading changes nothing for someone who doesn't turn them on.
 
 ## Caveat
 

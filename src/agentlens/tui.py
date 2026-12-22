@@ -4583,7 +4583,7 @@ class AgentlensApp(App):
         """The coordinators in the spaces list: one for each goal with a session on the wall, its lead or one of
         its tasks', in the order the goals started."""
         on_wall = {found[0].id for sid in self.sessions if (found := self.coordinator.role(sid)) is not None
-                   and found[0].id not in self.coordinator.handed}  # one handed over has no coordinator here
+                   and self.coordinator.has_lead(found[0])}  # one handed over has no coordinator here, on or off
         return [GOAL_VIEW + goal_id for goal_id in self.coordinator.goals if goal_id in on_wall]
 
     def machine_views(self) -> list[str]:
@@ -5668,8 +5668,8 @@ class AgentlensApp(App):
         if not self.goal_mode():
             return True
         found = self.coordinator.role(session_id)
-        if found is None or found[1] is None or found[0].id in self.coordinator.handed:
-            return True  # no lead's pane would say how one handed over is going
+        if found is None or found[1] is None or not self.coordinator.has_lead(found[0]):
+            return True  # no lead's pane would say how one handed over is going, with tasks on or off
         view = self.current_space if view is None else view
         return view == GOAL_VIEW + found[0].id or self._task_needs_you(session_id)
 

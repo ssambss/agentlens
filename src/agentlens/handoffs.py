@@ -197,7 +197,7 @@ class Result:
             changed_files=list(_texts(data.get("changed_files", []), "changed_files", wrong, empty=True, items=500)),
             checks=checks, pull_request=_text(data.get("pull_request"), "pull_request", LINE_CHARS, wrong, False),
             open_questions=list(_texts(data.get("open_questions", []), "open_questions", wrong, empty=True)),
-            at=_now(), diff=_text(data.get("diff"), "diff", TEXT_CHARS, wrong, False))
+            at=_now(), diff=_text(data.get("diff"), "diff", TEXT_CHARS, wrong, False) and _lines(data["diff"]))
         if result.pull_request and not re.fullmatch(r"https?://\S+", result.pull_request):
             wrong.append("pull_request is its address")
         if wrong:
@@ -268,6 +268,12 @@ def _text(value: Any, name: str, limit: int, wrong: list[str], needed: bool = Tr
     if len(value) > limit:
         wrong.append(f"{name} is {len(value):,} characters, and {limit:,} is the most")
     return value
+
+
+def _lines(value: str) -> str:
+    """A text whose lines line up, as git diff --stat's do: the blank lines around it go, and its first line's indent
+    stays, as the others keep theirs."""
+    return re.sub(r"\A(?:[ \t]*\r?\n)+", "", value.rstrip())
 
 
 def _texts(value: Any, name: str, wrong: list[str], empty: bool = False, items: int = ITEMS) -> tuple[str, ...]:

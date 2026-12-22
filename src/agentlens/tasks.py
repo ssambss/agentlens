@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import config as config_mod, link, providers, workers
-from agentlens.handoffs import (BLOCKED, CALLER as WHO_ASKED, CANCELLED, QUEUED, REVIEW, RUNNING, USER, Brief,
+from agentlens.handoffs import (BLOCKED, CALLER as WHO_ASKED, CANCELLED, DONE, QUEUED, REVIEW, RUNNING, USER, Brief,
                                 BriefError, Handoff, HandoffError, Handoffs, UnknownTask, UsersToAnswer)
 from agentlens.metrics import Used
 
@@ -52,6 +52,12 @@ NOT_STARTED = "Nothing has started on it: the user can start it in agentlens, un
 HAS_ROOM = "It starts by itself once there's room."
 NOT_OPEN_HERE = ("Its session isn't open in the agentlens that answers. If it isn't in another one either, the user can "
                  "have it carry on, in agentlens, under Decisions.")
+# Under a result, for whoever reviews it or writes of it in the issue: whose account it is, and the user's sign-off.
+OWN_ACCOUNT = "That's its session's own account: agentlens didn't run the checks again or compare the files."
+NOT_SIGNED_OFF = ("Sign-off: the user hasn't accepted this yet. They accept it or send it back in agentlens. Until they "
+                  "do, it isn't to be merged, and the issue isn't to be closed or marked done.")
+SIGNED_OFF = ("Sign-off: the user accepted this result in agentlens. agentlens merges nothing and doesn't change Linear: "
+              "merging it and closing the issue are still the user's to do, or to ask for.")
 
 
 class TaskError(Exception):
@@ -210,7 +216,9 @@ def _result(handoff: Handoff, handoffs: Handoffs) -> dict:
         "summary": result.summary, "diff": result.diff, "changed_files": result.changed_files,
         "checks": [{"name": c.name, "outcome": c.outcome} for c in result.checks],
         "pull_request": result.pull_request, "open_questions": result.open_questions, "at": result.at,
-        "after_cancelled": handoff.result is None}}
+        "after_cancelled": handoff.result is None,
+        "criteria": list(handoff.brief.criteria),  # what it was to meet, to review it by from any conversation
+        "accepted": handoff.state == DONE}}  # the user's sign-off: only they accept a result, in agentlens
 
 
 def view(handoff: Handoff, handoffs: Handoffs) -> dict:
@@ -391,6 +399,13 @@ def _described_result(task: dict, result: dict) -> str:
             lines.append(f"{name}:\n" + "\n".join(f"- {item}" for item in items))
     if result["pull_request"]:
         lines.append(f"Pull request: {result['pull_request']}")
+    if "accepted" not in result:  # an agentlens from before this, open still, says no more
+        return "\n".join(lines)
+    if result["criteria"]:
+        lines.append("It was to meet:\n" + "\n".join(f"- {item}" for item in result["criteria"]))
+    lines.append(OWN_ACCOUNT)
+    if result["accepted"] or task["state"] == REVIEW:
+        lines.append(SIGNED_OFF if result["accepted"] else NOT_SIGNED_OFF)
     return "\n".join(lines)
 
 
