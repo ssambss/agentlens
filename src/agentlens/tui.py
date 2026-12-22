@@ -59,6 +59,7 @@ from agentlens import learned as learned_mod
 from agentlens import link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
+from agentlens.adapters import claude_transcripts
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     SessionCache,
@@ -132,6 +133,7 @@ from agentlens.live import (
     subagent_lists,
     token_count,
 )
+from agentlens import metrics as metrics_mod
 from agentlens.metrics import session_metrics
 from agentlens.model import Event, FileChange, Session
 from agentlens.report import counted, fmt_min, report_parts, session_parts, style_panel
@@ -173,6 +175,7 @@ STATE_COLOR = {
 }
 READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
+TASKS_SHOWN = 20  # tasks handed over that the usage screen says what they used of, the newest first
 LEAD_COLORED = ("st-working", "st-background", "st-other")  # a goal's lead takes its own colour in these
 
 
@@ -1906,10 +1909,36 @@ class UsageScreen(PacedScreen):
         text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
                     f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
                     f"{keys_mod.name('refresh')} checks now.", style="dim")
+        if app.handoffs is not None:
+            self._tasks(text, app.handoffs)
         try:
             self.query_one("#body", Static).update(text)
         except NoMatches:
             pass
+
+    def _tasks(self, text: Text, record: handoffs_mod.Handoffs) -> None:
+        """What the tasks handed over used, the newest first, as their programs reported it: apart from your plan's
+        usage above, and never a share of it."""
+        listed = sorted(record.listed(), key=lambda h: h.changed or h.submitted, reverse=True)[:TASKS_SHOWN]
+        if not listed:
+            return
+        text.append("\n\nTasks handed over\n", style="bold")
+        limit = record.limit()
+        for handoff in listed:
+            turns = counted(handoff.turns, "turn") + (
+                f", {handoff.turns - handoff.go_ahead} of {limit} without you" if limit else "")
+            by = providers.get(handoff.runtime).name if handoff.runtime else "not started"
+            text.append(f"\n{handoff.brief.task_id}", style="bold")
+            text.append(f"  {handoff.state} · {by} · {turns}", style="dim")
+            used = record.usage(handoff)
+            if used is None:
+                text.append("\n  what its replies used isn't known: agentlens can't read that of its sessions here",
+                            style="italic dim")
+            for each in used or []:
+                text.append(f"\n  {each.in_words()}")
+        text.append("\n\nAs each task's own sessions reported it, their subagents' too, each reply once. Not a share "
+                    "of your plan's limits above, which count all you run, and not priced. Turns are agentlens's own "
+                    "count.", style="dim")
 
     def _machine_line(self, machine: remote_mod.RemoteMachine, now: datetime) -> tuple[str, str]:
         """How one of your other machines is doing, for the list under the plan's usage."""
@@ -2214,6 +2243,7 @@ class AgentlensApp(App):
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
         self._usage_timer = None  # every usage_minutes, asks /usage if it's due
         self._spend = budget_mod.Spend()
+        self._reported = metrics_mod.Reported(claude_transcripts.replies)  # what tasks handed over used (handoffs)
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
         self._restored = False
@@ -3892,7 +3922,8 @@ class AgentlensApp(App):
             cannot=self._cannot_do_tasks, default=lambda: self.config.handoff_worker,
             project=lambda folder: tasks_mod.preferred(folder, self.config.handoff_workers),
             checkout=lambda brief: tasks_mod.wrong_checkout(brief, self.config.handoff_projects),
-            mode=lambda: self.config.default_mode, waits=self._task_waits)
+            mode=lambda: self.config.default_mode, waits=self._task_waits,
+            turn_limit=lambda: self.config.handoff_turns, used=self._task_used)
         try:
             self.handoffs.settle()
         except handoffs_mod.HandoffError as e:
@@ -3908,6 +3939,15 @@ class AgentlensApp(App):
 
     def _cannot_do_tasks(self, runtime: str) -> str:
         return workers_mod.cannot(runtime, self.task_drivers)
+
+    def _task_used(self, runtime: str, sessions: list[str]) -> list[metrics_mod.Used] | None:
+        """What a task's sessions reported their replies used, by model, from their transcripts on this PC: unknown for
+        a program agentlens can't read that of, or once a session's transcript isn't here (not written yet, deleted, on
+        another machine)."""
+        if runtime != providers.CLAUDE:
+            return None
+        found = [claude_transcripts.transcripts_of(self.root, session) for session in sessions]
+        return None if not all(found) else self._reported.of(path for paths in found for path in paths)
 
     def _claude_code_ready(self) -> str:
         if not self.config.shows(providers.CLAUDE):
@@ -3979,6 +4019,7 @@ class AgentlensApp(App):
         waits on work it left going, if it did, or it's yours. Never autopilot's, as any goal's session's."""
         self._idle_tasks.discard(driven.key)
         try:
+            self.handoffs.turned(task_id, driven.listed_as or "", driven.result_id)  # first: what follows goes by it
             if yours and driven.last_yours is not None:
                 self.handoffs.answered_there(task_id, driven.last_yours)  # what it had asked, you answered in its pane
             state = self.handoffs.get(task_id).state

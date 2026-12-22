@@ -15,6 +15,12 @@ Nothing here starts work by itself: not agentlens starting, not the setting comi
 it's called: as a program hands a task over (agentlens.tasks), or you start one. One that waited for room goes on in
 `tick`. Who does it is agentlens.workers' to say. No conversation is kept, only what's handed over, asked, answered
 and reported, each held to a length.
+
+How far it goes without you: each turn its sessions end is counted, once, and kept. With turns per task set, one that
+has had that many since you last had it go on starts nothing more by itself (`paused`): an answer from whoever handed
+it over is kept, and one that waited for room waits on. What you do yourself lets it go on, with as many again
+(`go_on`, and your answers, retries and messages in its session). What it used is its program's own report
+(agentlens.metrics), never a share of your plan, whose window is only ever the program's own (`quota`).
 """
 
 from __future__ import annotations
@@ -32,9 +38,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import coordinator as coordinator_mod, keys as keys_mod, workers
+from agentlens import coordinator as coordinator_mod, keys as keys_mod, providers, workers
 from agentlens.coordinator import Coordinator, Goal, Task, short
+from agentlens.metrics import Used
 from agentlens.preferences import home, write_whole
+from agentlens.report import counted
 from agentlens.workers import Choice
 
 BRIEF_VERSION = 1  # of what a brief has in it
@@ -214,6 +222,9 @@ class Handoff:
     caller: str = ""  # the program that handed it over, by its own account: not its role, nor who does the task
     picked: str = ""  # the program you picked for it, over what its brief and your settings say
     chosen_by: str = ""  # what `runtime` came from, as it started (workers.FROM)
+    turns: int = 0  # the turns its sessions have ended, each counted once: all of them, yours too
+    last_turn: str = ""  # the id of the last one counted, so the same one told twice is counted once
+    go_ahead: int = 0  # `turns` when you last had it go on: the turns per task are counted from there
 
     @property
     def folder(self) -> Path:
@@ -386,17 +397,27 @@ class Handoffs:
     `cannot(runtime)` says why that program can't do a task here, empty if it can. `project(folder)` is the one you
     picked for the project a folder is in, if you did, and `default()` the one for any. `checkout(brief)` says what's
     wrong with the folder a brief is for, beyond that it's there. `mode()` is the permission mode a session starts in,
-    and `waits(key)` what the session there waits on you for, if it does, for whoever asks how its task stands."""
+    and `waits(key)` what the session there waits on you for, if it does, for whoever asks how its task stands.
+
+    What it uses and how far it goes: `turn_limit()` is the turns a task has without you, by your settings (0: no
+    limit). `quota(runtime)` is how much of that program's own plan window is used, None if that isn't known: by
+    default the coordinator's reading of Claude Code's five-hour window for Claude Code, and nothing for any other, as
+    one program's quota says nothing of another's. `used(runtime, sessions)` is what those sessions of that program
+    reported their replies used (agentlens.metrics), None if that isn't known."""
 
     def __init__(self, coordinator: Coordinator, *, launch: Callable[[Goal, Task, str, str, str, str], str],
                  send: Callable[[str, str, str], bool], stop: Callable[[str], None], cannot: Callable[[str], str],
                  default: Callable[[], str], project: Callable[[Path], str] = lambda folder: "",
                  checkout: Callable[[Brief], str] = lambda brief: "", mode: Callable[[], str] = lambda: "default",
-                 waits: Callable[[str], str] = lambda key: "", file: Path | None = None) -> None:
+                 waits: Callable[[str], str] = lambda key: "", file: Path | None = None,
+                 turn_limit: Callable[[], int] = lambda: 0, quota: Callable[[str], float | None] | None = None,
+                 used: Callable[[str, list[str]], list[Used] | None] = lambda runtime, sessions: None) -> None:
         self.coordinator = coordinator
         self.launch, self.send, self.stop = launch, send, stop
         self.cannot, self.default, self.project, self.checkout = cannot, default, project, checkout
         self.mode, self.waits, self.file = mode, waits, file
+        self.turn_limit, self.used = turn_limit, used
+        self.quota = quota or (lambda runtime: coordinator.usage() if runtime == providers.CLAUDE else None)
         self.held: set[str] = set()  # tasks that were to start and had no room: they start once there is (tick)
         self._seen: tuple[Any, list[Handoff]] | None = None  # the file as `listed` last read it, and which that was
         self._lock = threading.Lock()
@@ -545,7 +566,7 @@ class Handoffs:
             if choice.in_the_way:
                 handoff.state, handoff.why = BLOCKED, choice.in_the_way
                 return handoff
-            if why := self._no_room(handoff):
+            if why := self._no_room(handoff, choice.runtime):
                 handoff.state, handoff.why = QUEUED, why
                 self.held.add(task_id)
                 return handoff
@@ -572,26 +593,81 @@ class Handoffs:
 
     def tick(self) -> None:
         """Now and then, while agentlens is open: a task that waited for room starts once there is some, and an answer
-        given through another agentlens reaches its session here, if that's at work."""
+        given through another agentlens reaches its session here, if that's at work. Not one that has had its turns
+        without you: that waits for you. Each that waits is tried in turn, as the room one has is another's quota."""
         for handoff in self.listed():
             task_id = handoff.brief.task_id
+            if self._spent(handoff):
+                continue
             if task_id in self.held:
-                if self.dispatch(task_id).state == QUEUED:
-                    return  # still none
+                self.dispatch(task_id)
             elif handoff.state == RUNNING and _undelivered(handoff) and self.coordinator.at_work(self.key(handoff)):
                 self._deliver(handoff)
 
-    def _no_room(self, handoff: Handoff) -> str:
-        """Why no session can start for it now: the coordinator's limits, over every handoff."""
+    def _no_room(self, handoff: Handoff, runtime: str) -> str:
+        """Why no session can start for it now, in `runtime`: the coordinator's limits, over every handoff. A plan
+        window is the program's own, so another program's says nothing of it."""
         others = [h for h in self.all() if h.goal_id != handoff.goal_id]
         if sum(len(self.coordinator.running(self._task(h)[0])) for h in others) >= coordinator_mod.AT_ONCE:
             return (f"{coordinator_mod.AT_ONCE} handed-over tasks have a session open already, the most at once. "
                     "It can start once one of them is done.")
-        used = self.coordinator.usage()
+        used = self.quota(runtime)
         if used is not None and used >= coordinator_mod.USAGE_STOP:
             return (f"{used:.0%} of the five-hour window is used, and none start past "
                     f"{coordinator_mod.USAGE_STOP:.0%}. It can start once that's down.")
         return ""
+
+    # What it uses, and how far it goes without you ------------------------------------------------------
+
+    def limit(self) -> int:
+        """The turns a task has without you, by your settings: 0, no limit."""
+        try:
+            return max(0, int(self.turn_limit() or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _spent(self, handoff: Handoff) -> bool:
+        """Whether it has had its turns without you: nothing more starts for it by itself."""
+        limit = self.limit()
+        return bool(limit) and handoff.turns - handoff.go_ahead >= limit
+
+    def paused(self, handoff: Handoff) -> str:
+        """Why it waits on you though nothing else of it does: it has had its turns without you. Empty if it hasn't,
+        or it waits on you anyway, or it's over."""
+        if not self._spent(handoff) or handoff.state in (*OVER, REVIEW):
+            return ""
+        question = handoff.open_question
+        if handoff.state == BLOCKED and (not handoff.session_id or question is not None and question.for_user):
+            return ""
+        return (f"It has had {counted(handoff.turns - handoff.go_ahead, 'turn')} since the user last had it go on, and "
+                f"{self.limit()} is the most a task has in their settings. Nothing more starts for it by itself until "
+                "they let it go on, in agentlens.")
+
+    def turned(self, task_id: str, session_id: str, turn_id: str = "") -> Handoff:
+        """The session doing it ended a turn, which `turn_id` names if it can: counted once, however often it's told,
+        and kept, so the count holds after a restart. A turn of any other session isn't the task's."""
+        with self._changing(task_id) as handoff:
+            if session_id and session_id == handoff.session_id and not (turn_id and turn_id == handoff.last_turn):
+                handoff.turns += 1
+                handoff.last_turn = turn_id
+            return handoff
+
+    def go_on(self, task_id: str) -> Handoff:
+        """You let one that has had its turns without you go on: it has as many again from here, and what waited on
+        that reaches it now."""
+        with self._changing(task_id) as handoff:
+            if handoff.state in OVER:
+                raise HandoffError(f"{task_id} is {handoff.state}.")
+            handoff.go_ahead = handoff.turns
+        if task_id in self.held or handoff.state == QUEUED and not handoff.session_id:
+            return self.dispatch(task_id)
+        return self.hear(task_id)
+
+    def usage(self, handoff: Handoff) -> list[Used] | None:
+        """What its sessions reported their replies used, by model: none yet if it hasn't had one, and None if it
+        isn't known, as for a program agentlens can't read that of, or a session not on this computer."""
+        sessions = [s for s in (*handoff.earlier_sessions, handoff.session_id) if s]
+        return self.used(handoff.runtime, sessions) if sessions else []
 
     @staticmethod
     def _no_folder(brief: Brief) -> str:
@@ -622,10 +698,14 @@ class Handoffs:
 
     def retry(self, task_id: str) -> Handoff:
         """Has another go at one that isn't getting anywhere. One with a session carries on in that one: a second
-        is only ever started for one that failed, on the same program as before."""
+        is only ever started for one that failed, on the same program as before. It's yours to ask, so it has its turns
+        without you again."""
         handoff = self.get(task_id)
         if handoff.state in (DONE, CANCELLED):
             raise HandoffError(f"{task_id} is {handoff.state}. Hand it over again under another id to have it done again.")
+        if handoff.go_ahead != handoff.turns:
+            with self._changing(task_id) as now:
+                now.go_ahead = now.turns
         if handoff.state == FAILED:
             with self._changing(task_id) as now:
                 if now.state == FAILED:  # else another got here first
@@ -648,7 +728,8 @@ class Handoffs:
     def reply(self, task_id: str, number: int, text: str, by: str = CALLER) -> Handoff:
         """Answers question `number`: always which, so an answer sent again can't end up on the next question. The
         same answer again is fine, and gives it to the session if it hadn't got it. `by`: USER, you, in agentlens, or
-        CALLER, whoever handed it over, who can't answer one that's for you."""
+        CALLER, whoever handed it over, who can't answer one that's for you. Yours lets it go on whatever its turns; one
+        of theirs, once it has had its turns without you, is kept for when you let it."""
         wrong: list[str] = []
         text = _text(text, "reply", TEXT_CHARS, wrong)
         if wrong:
@@ -671,7 +752,10 @@ class Handoffs:
                 handoff.state, handoff.why = RUNNING, ""
             elif handoff.open_question is not None:
                 handoff.why = handoff.open_question.text
-        self._deliver(handoff)
+            if by == USER:
+                handoff.go_ahead = handoff.turns  # yours: it has its turns without you again
+        if not self._spent(handoff):  # else it's kept, and reaches it once you let it go on
+            self._deliver(handoff)
         return self.get(task_id)
 
     def _deliver(self, handoff: Handoff) -> None:
@@ -687,12 +771,14 @@ class Handoffs:
                         question.delivered = True
 
     def answered_there(self, task_id: str, before: datetime) -> Handoff:
-        """You wrote to its session itself, at `before`: what it had asked by then is answered, and not asked again."""
+        """You wrote to its session itself, at `before`: what it had asked by then is answered, and not asked again.
+        You've had it go on, so it has its turns without you again."""
         with self._changing(task_id) as handoff:
             for question in handoff.questions:
                 if not question.replied and datetime.fromisoformat(question.asked) < before:
                     question.reply, question.replied, question.replied_by = IN_ITS_SESSION, _now(), USER
                     question.delivered = True
+            handoff.go_ahead = handoff.turns  # you've had it go on
             if handoff.state == BLOCKED and handoff.session_id:
                 asked = handoff.open_question
                 handoff.state, handoff.why = (RUNNING, "") if asked is None else (BLOCKED, asked.text)
@@ -712,6 +798,7 @@ class Handoffs:
             handoff.questions.append(Question(len(handoff.questions) + 1, REVIEWED, now, text, now, for_user=True,
                                               replied_by=USER))
             handoff.state, handoff.why = RUNNING, ""
+            handoff.go_ahead = handoff.turns
         return self.hear(task_id)
 
     def hear(self, task_id: str) -> Handoff:
@@ -803,7 +890,7 @@ class Handoffs:
             return USER if question.for_user else CALLER
         if handoff.state in (BLOCKED, REVIEW) or handoff.state == QUEUED and handoff.brief.task_id not in self.held:
             return USER
-        return USER if self.on_you(handoff) or self.not_open(handoff) else ""
+        return USER if self.paused(handoff) or self.on_you(handoff) or self.not_open(handoff) else ""
 
     def on_you(self, handoff: Handoff) -> str:
         """What its session waits on you for though its record says it's running: a permission, say, or to carry on
@@ -829,4 +916,7 @@ class Handoffs:
             return False, f"{asked}: {question.text}"
         if handoff.state == FAILED:
             return False, f"can't do it: {handoff.why}"
+        if self.paused(handoff):
+            spent = counted(handoff.turns - handoff.go_ahead, "turn")
+            return False, f"has had {spent} without you · let it go on in {where}"
         return None

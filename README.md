@@ -1051,7 +1051,7 @@ adapters/   read one tool's data into a common model    (swap or add sources her
             claude_transcripts.py  Claude Code's transcripts
             codex.py    Codex's sessions, through its own app-server, read only (experimental)
 model.py    sessions, agent runs, time spans
-metrics.py  flat metrics per session, subagent and day; flags scripted runs
+metrics.py  flat metrics per session, subagent and day; flags scripted runs; what a task handed over used
 preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME), each written whole
 live.py     open sessions + transcript tails, as live state
 read.py     the sessions needing you that you've already read (~/.agentlens/read.json)
@@ -1063,7 +1063,7 @@ autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to y
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
 workers.py  who does such a task, the tools its session asks and reports with, and what always stops for you
-handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accept or send back
+handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accept, send back or let go on
 tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
 tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them

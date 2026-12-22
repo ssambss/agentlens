@@ -12,6 +12,7 @@ defensive: a record we don't understand is skipped, never fatal.
 
 from __future__ import annotations
 
+import glob
 import json
 import re
 from collections import Counter
@@ -871,3 +872,36 @@ def _project_name(records: list[dict], path: Path) -> str:
 
 def _normalize_path(file_path: str) -> str:
     return file_path.replace("\\", "/").lower()
+
+
+def transcripts_of(root: Path, session_id: str) -> list[Path]:
+    """A session's transcript and its subagents', wherever the project folder is."""
+    if not session_id or glob.escape(session_id) != session_id:
+        return []
+    return [*root.glob(f"*/{session_id}.jsonl"), *root.glob(f"*/{session_id}/subagents/*.jsonl")]
+
+
+def replies(path: Path) -> dict[str, tuple[str, dict | None]]:
+    """What each model reply in a transcript used, as Claude Code wrote it, by the reply's id: (the model that
+    answered, its usage, None if it has none). One reply is written once for each of its blocks, and the last has its
+    final counts. Claude Code's own messages (<synthetic>: an interrupt, an API error) are no reply."""
+    found: dict[str, tuple[str, dict | None]] = {}
+    try:
+        with path.open("rb") as f:
+            for at, line in enumerate(f):
+                if b'"assistant"' not in line:
+                    continue
+                try:
+                    record = json.loads(line.decode("utf-8", errors="replace"))
+                    message = record["message"] if record.get("type") == "assistant" else None
+                    model = str(message.get("model") or "") if isinstance(message, dict) else ""
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if not model or model == "<synthetic>":
+                    continue
+                usage = message.get("usage")
+                found[str(message.get("id") or record.get("requestId") or f"{path.name}:{at}")] = (
+                    model, usage if isinstance(usage, dict) else None)
+    except OSError:
+        return {}
+    return found
