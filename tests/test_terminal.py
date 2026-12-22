@@ -40,7 +40,8 @@ def test_every_claude_agentlens_starts_leaves_the_tab_alone(monkeypatch):
                           list_sessions=lambda: [{"sessionId": "sess-1", "kind": "background"}])
     envs += [run["env"] for run in streaming.runs]
     assert len(envs) == 5 and all(env.get("CLAUDE_CODE_DISABLE_TERMINAL_TITLE") == "1" for env in envs)
-    assert DrivenSession("D:/work/demo", cli_path="claude").options().env == terminal.CLAUDE_ENV
+    d = DrivenSession("D:/work/demo", cli_path="claude")
+    assert d.engine.options(d).env == terminal.CLAUDE_ENV
 
 
 def test_on_windows_the_tab_gets_its_old_name_back(monkeypatch):

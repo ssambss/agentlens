@@ -287,7 +287,11 @@ class CodexEngine(Engine):
 
     async def interrupt(self, client: Any) -> None:
         if client.turn_id:
-            await client.request("turn/interrupt", {"threadId": client.thread_id, "turnId": client.turn_id})
+            try:
+                await client.request("turn/interrupt", {"threadId": client.thread_id, "turnId": client.turn_id})
+            except Refused as e:
+                if "no active turn" not in str(e):  # Codex 0.179's words for one that ended meanwhile
+                    raise
 
     async def disconnect(self, client: Any) -> None:
         for task in self._asking.values():
