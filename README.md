@@ -957,6 +957,10 @@ answer it for you.
   extension, not those a script ran (`codex exec`) or a session started for itself. Codex doesn't
   say which are open, so the wall has those active in the past day, and History the older ones.
   Closing one (`w`) takes it off the wall, and it stays in Codex.
+- **Its space.** As a Claude Code session's, its folder's or repository's name, unless one of
+  your spaces takes it. A chat in Codex's desktop app that isn't in a project runs in a folder
+  Codex makes for it alone, named after the first letters you typed; those chats share one space,
+  *Codex chats*.
 - **How one stands.** A session whose turn ends while agentlens is open waits on you, and rings as
   any other does. One whose turn ended before that is *idle*: it may be days done with.
   One with a turn under way says *working*, as far as Codex has saved. If Codex saves nothing

@@ -150,3 +150,4 @@ class Reading:
     turn: str = TURN_NONE  # TURN_*: how its newest turn stands
     turn_at: datetime | None = None  # when it came to stand so
     error: str = ""  # what a failed turn said went wrong
+    place: str = ""  # its space, where its folder doesn't name one: Codex's chats share one (adapters.codex.CHATS)
