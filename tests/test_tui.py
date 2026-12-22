@@ -737,7 +737,8 @@ def test_settings_screen_exports_and_imports_settings(projects, tmp_path, isolat
         saved = config_mod.load(cfg.path)
         assert (saved.theme, saved.keys, saved.editor) == ("dracula", keys_mod.KEY_PRESETS["vim"][1], "vim")
         assert "Took the theme, colours, editor and keys in" in " ".join(note().split())
-        assert screen.query_one("#set-theme", Select).value == "dracula"  # the screen shows them
+        # The screen shows them, once it's built again: under the whole suite's load, a moment after the note.
+        await until(pilot, lambda: screen.query_one("#set-theme", Select).value == "dracula")
         assert screen.query_one("#set-keys", Select).value == "vim"
         assert screen.query_one("#set-editor-pick", Select).value == "vim"
         assert screen.query_one("#set-transfer", Input).value == str(exported)

@@ -1000,10 +1000,12 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 - **Continuing one.** `o` continues one of Codex's here, on the wall or in History. Its pane has
   the conversation so far, and what happens from then on. Those agentlens ran last time come back
   paused, as Claude Code's do, and start when you type.
-- **What it asks you.** Before it runs a command or changes files, as your Codex's approvals say,
-  and its questions. `1` allows, `2` allows that for the rest of the session, `3` denies, and a
-  reason you type denies with it: Codex takes no reason with a denial, so agentlens sends yours as
-  your next message. What you type while it works goes into the turn under way.
+- **What it asks you.** Before it runs a command or changes files, as your Codex's approvals say.
+  `1` allows, `2` allows that for the rest of the session, `3` denies, and a reason you type denies
+  with it: Codex takes no reason with a denial, so agentlens sends yours as your next message. What
+  you type while it works goes into the turn under way. Its questions come in its reply, and you
+  answer by typing: Codex keeps its question tool to programs that take its experimental interface.
+  If it waits for your answer instead of ending its turn, the pane says how long it waits.
 - **The Codex app with the same chat.** Codex writes a session to one file, whoever runs it, and
   doesn't say who has it open. While its last turn has no end saved, something is running it, so
   agentlens doesn't continue it and says so: continue it once that turn is done. Otherwise
