@@ -5,7 +5,8 @@ up to date from what comes back, and sends what you type into the sessions agent
 the connection drops, it tries again, waiting longer each time it fails (RETRY).
 
 Its sessions go by keys of this wall's own, `r-<machine>-<its key there>`, so they never clash with
-this machine's, and the app can tell whose a pane is.
+this machine's, and the app can tell whose a pane is. So do the goals its coordinator leads, read from
+what their sessions say of them (link.encode_goal): `r-<machine>-<the goal's id there>`.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 from agentlens import link as link_mod
 from agentlens.clipboard import PastedImage
 from agentlens.config import Machine
+from agentlens.coordinator import Goal, Task
 from agentlens.driver import PendingRequest
 from agentlens.live import LiveSession
 from agentlens.model import Event
@@ -154,6 +156,7 @@ class RemoteDriven:
         self.events: list[Event] = []
         self.partial = ""
         self.catalog = None  # its slash commands: the box offers this machine's
+        self.goal: dict | None = None  # its part in a goal that machine's coordinator leads (goal_part)
 
     def update(self, live: LiveSession, extra: dict) -> None:
         self.state, self.detail, self.title, self.cwd = live.state, live.detail, live.title, live.cwd
@@ -172,6 +175,7 @@ class RemoteDriven:
         self.autopilot = str(extra.get("autopilot") or "off")
         self.own_autopilot = bool(extra.get("own_autopilot"))
         self.on_turn_end = _coordinated if extra.get("coordinated") else None
+        self.goal = goal_part(extra.get("goal"))
 
     def tell(self, kind: str, **fields) -> bool:
         """Send the machine it runs on something for it: False if that machine isn't connected."""
@@ -180,6 +184,44 @@ class RemoteDriven:
 
 def _coordinated(*_args) -> None:
     return None
+
+
+def _task_id(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's Infinity
+        return None
+
+
+def _task(value: Any) -> Task | None:
+    """A task as link.encode_goal sends it, or None if it isn't in that shape."""
+    if not isinstance(value, dict) or (task_id := _task_id(value.get("id"))) is None:
+        return None
+    after = [a for a in map(_task_id, value.get("after") or []) if a is not None] \
+        if isinstance(value.get("after"), list) else []
+    return Task(task_id, str(value.get("title") or ""), "", after=after, status=str(value.get("status") or ""),
+                report=str(value.get("report") or ""))
+
+
+def goal_part(value: Any) -> dict | None:
+    """A session's part in a goal its machine's coordinator leads (link.encode_goal), as this wall reads it: the
+    goal's id there, its name, the session's border label and whether it's yours, then its task for one of the goal's
+    sessions, or for its lead whether it's done and its tasks, each with its session's key there. None if it's in no
+    goal, or what came isn't in that shape (an agentlens from before sends none)."""
+    if not isinstance(value, dict) or not isinstance(value.get("goal"), str) or not value["goal"]:
+        return None
+    part = {"goal": value["goal"], "name": str(value.get("name") or ""), "label": str(value.get("label") or ""),
+            "yours": bool(value.get("yours"))}
+    if "task" in value:
+        task = _task(value["task"])
+        if task is None:
+            return None
+        return {**part, "task": task}
+    rows = value.get("tasks") if isinstance(value.get("tasks"), list) else []
+    tasks = [(task, str(row.get("key") or "")) for row in rows if (task := _task(row)) is not None]
+    return {**part, "task": None, "done": bool(value.get("done")), "tasks": tasks}
 
 
 # A machine ------------------------------------------------------------------------------------
@@ -215,6 +257,10 @@ class RemoteMachine:
         self._extras: dict[str, dict] = {}
         self._writer = None
         self._task: asyncio.Task | None = None
+        self.goals: dict[str, Goal] = {}  # the goals its coordinator leads that have a session on its wall, by our id
+        self._goal_roles: dict[str, tuple[str, int | None]] = {}  # session key -> (goal, task); no task: the lead
+        self._goal_leads: dict[str, str] = {}  # goal -> its lead's key
+        self._task_keys: dict[tuple[str, int], str] = {}  # (goal, task) -> its session's key
 
     @property
     def name(self) -> str:
@@ -225,6 +271,54 @@ class RemoteMachine:
 
     def owns(self, key: str) -> bool:
         return key.startswith(self.prefix)
+
+    # Its coordinator's goals, as the wall reads a goal of this machine's coordinator (Coordinator.role and the rest).
+
+    def goal_role(self, key: str) -> tuple[Goal, Task | None] | None:
+        goal_id, task_id = self._goal_roles.get(key, ("", None))
+        goal = self.goals.get(goal_id)
+        if goal is None:
+            return None
+        return goal, (goal.task(task_id) if task_id is not None else None)
+
+    def goal_label(self, key: str) -> str:
+        """What the session's border says of its part in a goal, as that machine's own wall says it."""
+        driven = self.driven.get(key)
+        return driven.goal["label"] if driven is not None and driven.goal is not None else ""
+
+    def goal_yours(self, key: str) -> bool:
+        """Whether that machine has the goal's session as yours: you wrote to it or stopped it, or its lead was closed."""
+        driven = self.driven.get(key)
+        return driven is not None and driven.goal is not None and driven.goal["yours"]
+
+    def goal_lead(self, goal_id: str) -> str:
+        return self._goal_leads.get(goal_id, "")
+
+    def goal_key_of(self, goal_id: str, task_id: int) -> str:
+        return self._task_keys.get((goal_id, task_id), "")
+
+    def _read_goals(self) -> None:
+        """Its goals again, from what its sessions now say of them: the lead's list of tasks, where it's on the wall,
+        else each session's own task. A task's own session names its key, before what the lead's list says."""
+        goals: dict[str, Goal] = {}
+        roles: dict[str, tuple[str, int | None]] = {}
+        leads: dict[str, str] = {}
+        task_keys: dict[tuple[str, int], str] = {}
+        parts = [(key, d.goal) for key, d in self.driven.items() if d.goal is not None]
+        for key, part in sorted(parts, key=lambda kp: kp[1]["task"] is not None):  # the leads first
+            goal_id = self.prefix + part["goal"]
+            goal = goals.setdefault(goal_id, Goal(goal_id, "", "", "", title=part["name"]))
+            task = part["task"]
+            if task is None:
+                goal.done, leads[goal_id] = part["done"], key
+                goal.tasks = [t for t, _ in part["tasks"]]
+                task_keys.update({(goal_id, t.id): self.key(k) for t, k in part["tasks"] if k})
+            else:
+                if goal.task(task.id) is None:
+                    goal.tasks.append(task)
+                task_keys[(goal_id, task.id)] = key
+            roles[key] = (goal_id, task.id if task is not None else None)
+        self.goals, self._goal_roles, self._goal_leads, self._task_keys = goals, roles, leads, task_keys
 
     def start(self) -> None:
         if self._task is None:
@@ -305,6 +399,7 @@ class RemoteMachine:
         had = bool(self.sessions)
         self.sessions, self.driven = {}, {}
         self._meta, self._feeds, self._extras = {}, {}, {}
+        self._read_goals()
         self.budget = None
         if had:
             self.on_change(self, set(), True)
@@ -374,4 +469,5 @@ class RemoteMachine:
                     panes = True
                 driven.update(live, extra)
         if changed or panes:
+            self._read_goals()
             self.on_change(self, changed, panes)

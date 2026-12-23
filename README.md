@@ -247,6 +247,13 @@ there when this one connects to it, and be as new as this one; when it isn't, or
 can't be reached, agentlens says so and starts nothing. A goal's lead runs on this machine, so `G` there asks you to pick This
 PC or a space first.
 
+A goal that machine's [coordinator](#coordinator) leads, such as one a session there handed to
+it, shows here as one of this machine's does: the goal's name and what each session is in it on
+their borders, its entry under Coordinators, and, with [goals, not sessions](#goals-not-sessions)
+on here, a line for each task under its lead's conversation and its sessions' panes only while
+they need you. Its lead's decision cards and the summary card at its end stay in that
+machine's decisions screen (`b`): here, answer its lead by typing in its pane.
+
 Plan usage counts all of them. Your plan's limits are the same wherever you ask, so the
 meter shows the newest reading from any of your machines, and the usage view (`U`) says
 which one it's from. While another machine has checked lately, this one doesn't ask: each
@@ -1073,7 +1080,8 @@ agentlens asks no model anything else for them. Off unless you turn it on.
 And to [your other machines](#your-other-machines), if you list any, through `ssh`, and
 from them if they list this one: what each one's wall shows (its sessions, their
 conversations as far back as its panes have them, the files they changed, their
-subagents), its plan usage reading, and what its sessions cost this month. What you type
+subagents, and each one's part in a goal its coordinator leads: the goal's name and, for its
+lead, its tasks), its plan usage reading, and what its sessions cost this month. What you type
 into a session there goes there, as does a session you start there: its folder, first
 message and the images pasted with it, mode and model. Nothing of it goes anywhere else. None unless you list
 a machine.

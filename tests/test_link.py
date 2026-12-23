@@ -11,17 +11,21 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from claude_agent_sdk import PermissionResultAllow
+from rich.text import Text
 from conftest import T0, common, human, text, write_jsonl
+from test_coordinator import Prefixes, tasks
 from test_driver import app_with_session, done, started
 from test_driver import text as reply
+from test_goal_wall import lines, shown
 from test_tui import entry, until
 
 from agentlens import budget as budget_mod
 from agentlens import config as config_mod
-from agentlens import link, remote
+from agentlens import coordinator, link, remote
 from agentlens import tui as tui_mod
 from agentlens import usage as usage_mod
-from agentlens.driver import PERMISSION, WAITING
+from agentlens.coordinator import PLANNED, RUNNING
+from agentlens.driver import PERMISSION, WAITING, WORKING
 from agentlens.live import LiveSession
 from agentlens.model import Event, FileChange, Span
 from agentlens.tui import AgentlensApp, DrivenPane, SessionPane, SpacesTree
@@ -171,6 +175,86 @@ def test_another_machines_sessions_show_on_the_wall_and_take_what_you_type(proje
             await until(pilot, lambda: not app.query(SessionPane))
             assert "can't reach mursu" in str(app.query_one("#summary").render())
     asyncio.run(go())
+
+
+def goal_led_there() -> coordinator.Goal:
+    """A goal another machine's coordinator leads: one task under way, one waiting for it."""
+    goal = coordinator.Goal("4f2a9c1e", "/src/demo", "", "acceptEdits", title="Split the parser")
+    goal.tasks = [coordinator.Task(1, "Parser", "Do it.", status=RUNNING),
+                  coordinator.Task(2, "Docs", "Do it.", after=[1], status=PLANNED)]
+    return goal
+
+
+def in_goal(part: dict, **extra) -> dict:
+    """What a session the other machine runs for its coordinator's goal has beyond its wall: its part in the goal."""
+    return {**permission(), "pending": None, "coordinated": True, "goal": part, **extra}
+
+
+def test_a_goal_another_machines_coordinator_leads_shows_here_as_a_goal(projects, isolated_home, tmp_path):
+    goal = goal_led_there()
+    lead_part = link.encode_goal(goal, None, label="coordinator · 1 running · 0/2 done", yours=False,
+                                 task_keys={1: "d-t1"})
+    task_part = link.encode_goal(goal, goal.tasks[0], label="task 1 of 2 · coordinator", yours=False, task_keys={})
+    fake = FakeMachine()
+    fake.server.path = tmp_path / "link.json"
+    fake.sessions = {"d-lead": session("d-lead", state=WORKING, kind="agentlens"),
+                     "d-t1": session("d-t1", state=WORKING, kind="agentlens"), "term-1": session("term-1")}
+    fake.driven = {"d-lead": in_goal(lead_part), "d-t1": in_goal(task_part)}
+    app = viewer(projects, isolated_home, fake, coordinator=True, goals_not_sessions=True)
+    lead, task, view = "r-mursu-d-lead", "r-mursu-d-t1", f"{tui_mod.GOAL_VIEW}r-mursu-4f2a9c1e"
+
+    async def go():
+        await fake.server.start()
+        async with app.run_test(size=(160, 44)) as pilot:
+            await until(pilot, lambda: lead in app.sessions and task in app.sessions)
+            pane = app.query_one(f"#s-{lead}", DrivenPane)
+            await until(pilot, lambda: Text.from_markup(str(pane.border_title)).plain.startswith(
+                "◆ Split the parser · "))
+            assert "coordinator · 1 running · 0/2 done" in str(pane.border_subtitle)
+            assert pane.has_class("lead") and app.query_one(f"#s-{task}").has_class("coordinated")
+            # Its task's pane stays off the wall while it doesn't need you, and the lead has a line for each task.
+            await until(pilot, lambda: shown(app) == {lead, "r-mursu-term-1"})
+            await until(pilot, lambda: lines(app, lead)[:1] == ["● 1 Parser  turn finished"])
+            assert lines(app, lead)[1:] == ["○ 2 Docs    planned, after 1"]
+            # The goal has its entry under Coordinators, by its name, and that shows all of it.
+            assert app.goal_views() == [view] and app._view_name(view) == "Split the parser"
+            app._set_space(view)
+            await until(pilot, lambda: shown(app) == {lead, task})
+            app._set_space(tui_mod.ALL)
+            await until(pilot, lambda: shown(app) == {lead, "r-mursu-term-1"})
+
+            # The task asks for a permission there: its pane comes onto the wall at once, and its line says so.
+            fake.sessions["d-t1"] = session("d-t1", state=PERMISSION, kind="agentlens")
+            fake.driven["d-t1"] = {**in_goal(task_part), "pending": permission()["pending"]}
+            await until(pilot, lambda: task in shown(app))
+            await until(pilot, lambda: lines(app, lead)[0].startswith("● 1 Parser  waits on you"))
+            # Answered there, and still yours there (you wrote to it): it stays on the wall.
+            fake.sessions["d-t1"] = session("d-t1", state=WORKING, kind="agentlens")
+            fake.driven["d-t1"] = in_goal({**task_part, "yours": True})
+            await until(pilot, lambda: app.sessions[task].state == WORKING)
+            await pilot.pause(0.2)
+            assert task in shown(app)
+            # Back with the lead there: off the wall again.
+            fake.driven["d-t1"] = in_goal(task_part)
+            await until(pilot, lambda: task not in shown(app))
+    asyncio.run(go())
+
+
+def test_what_another_machine_says_of_a_goal_is_read_only_in_its_shape():
+    goal = goal_led_there()
+    lead = link.encode_goal(goal, None, label="coordinator", yours=False, task_keys={1: "d-t1"})
+    part = remote.goal_part(json.loads(json.dumps(lead)))
+    assert part is not None and part["task"] is None and [t.title for t, _ in part["tasks"]] == ["Parser",
+                                                                                             "Docs"]
+    assert part["tasks"][1][0].after == [1] and part["tasks"][0][1] == "d-t1"
+    for broken in (None, "goal", {}, {"goal": ""}, {"goal": 5}, {"goal": "g", "task": "one"},
+                   {"goal": "g", "task": {"id": "x"}}, {"goal": "g", "task": {"id": True}},
+                   json.loads('{"goal": "g", "task": {"id": Infinity}}')):
+        assert remote.goal_part(broken) is None
+    kept = remote.goal_part({"goal": "g", "tasks": [{"id": 1, "after": "2"}, "row", {"id": None}, {"id": "3"},
+                                                    {"id": 4, "after": [float("inf"), 1]}]})
+    assert kept is not None and [t.id for t, _ in kept["tasks"]] == [1, 3, 4] and kept["tasks"][0][0].after == []
+    assert kept["tasks"][2][0].after == [1]
 
 
 def test_machines_taken_off_or_put_in_the_settings_file_from_here_come_and_go_at_once(projects, isolated_home,
@@ -430,6 +514,43 @@ def test_another_machine_sees_the_sessions_run_here_and_answers_them(projects, t
             notice = await read_message(reader, "notice")
             assert "isn't open" in notice["text"]
             writer.close()
+    asyncio.run(go())
+
+
+def test_a_goal_led_here_goes_across_with_its_sessions_and_a_session_in_none_as_before(projects, tmp_path):
+    app, folder, fakes = app_with_session(projects, tmp_path, Prefixes({
+        "Split the parser": [reply("I'll plan it."), done()],
+        "Do Parser.": [reply("Split it."), done()],
+        "Parser (task 1) ended a turn": [reply("Good."), done()],
+        "go": [reply("built"), done()],
+        "keep going": [reply("Going on."), done()],
+    }))
+    app.config.coordinator, app.config.autopilot = True, "autonomous"
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            alone = await started(app, pilot, folder, prompt="go")
+            lead = app.start_goal(str(folder), "Split the parser", "acceptEdits", "")
+            await until(pilot, lambda: lead.state == WAITING)
+            goal = app.coordinator.role(lead.key)[0]
+            app.coordinator.add_tasks(goal, tasks("Parser", "CLI", after={"CLI": [1]}))
+            app.coordinator.start_task(goal, 1)
+            parser = next(d for d in app.driven.values() if d not in (lead, alone))
+            await until(pilot, lambda: {lead.key, parser.key} <= set(app._link_wall()[1]))
+            _, extras = app._link_wall()
+            assert extras[lead.key]["goal"] == {
+                "goal": goal.id, "name": goal.title, "label": app.coordinator.label(lead.key), "yours": False,
+                "done": False, "tasks": [
+                    {"id": 1, "title": "Parser", "status": RUNNING, "after": [], "report": "", "key": parser.key},
+                    {"id": 2, "title": "CLI", "status": PLANNED, "after": [1], "report": "", "key": ""}]}
+            assert extras[parser.key]["goal"] == {
+                "goal": goal.id, "name": goal.title, "label": app.coordinator.label(parser.key), "yours": False,
+                "task": {"id": 1, "title": "Parser", "status": RUNNING}}
+            assert "goal" not in extras[alone.key]  # an agentlens from before reads it as it always has
+            # You write to the task's session: it's yours, there and so on the other wall.
+            await until(pilot, lambda: any(e.text == "Split it." for e in parser.events))
+            await parser.send("keep going")
+            await until(pilot, lambda: app._link_wall()[1][parser.key]["goal"]["yours"])
     asyncio.run(go())
 
 

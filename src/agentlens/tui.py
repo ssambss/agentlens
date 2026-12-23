@@ -462,15 +462,15 @@ class SessionPane(Vertical, can_focus=True):
         title: str | Text = pane_place(data, self.space) + suffix
         # A goal's lead and its sessions: double lines in the state's colour, the lead's in the coordinator's
         # own, and the goal's name first, in the coordinator's colour.
-        role = app.coordinator.role(self.session_id) if driven is not None else None
+        role = app.goal_role(self.session_id) if driven is not None else None
         self.set_class(role is not None, "coordinated")
         self.set_class(role is not None and role[1] is None, "lead")
         if role is not None:
-            title = Text.assemble((f"◆ {app.coordinator.name(self.session_id)}", app.coordinator_color), " · ", title)
+            title = Text.assemble((f"◆ {role[0].title or 'a goal'}", app.coordinator_color), " · ", title)
         if self._changed("title", title):
             self.border_title = title
         subtitle = Text(f"{data.state} {ago(now - data.since)}" if data.since else data.state)
-        if driven is not None and (part := app.coordinator.label(self.session_id)):
+        if driven is not None and (part := app.goal_label(self.session_id)):
             subtitle.append(" · ")
             subtitle.append(part, style=app.coordinator_color)
         elif driven is not None and (pilot := pilot_label(driven)):
@@ -3335,6 +3335,39 @@ class AgentlensApp(App):
         """The machine a session is on, if it's another one."""
         return next((m for m in self.machines.values() if m.owns(key)), None)
 
+    # A goal as the wall shows it: this machine's coordinator's, or another machine's, read from what that machine's
+    # sessions say of it (remote.RemoteMachine.goal_role and the rest). Another machine's goal goes by a key of this
+    # wall's own, as its sessions do, so machine_of finds a goal's machine as it finds a session's.
+
+    def goal_role(self, key: str) -> tuple[coordinator_mod.Goal, coordinator_mod.Task | None] | None:
+        """The goal the session at `key` is the lead (no task) or a task of, whichever machine's coordinator leads it."""
+        machine = self.machine_of(key)
+        return machine.goal_role(key) if machine is not None else self.coordinator.role(key)
+
+    def goal_label(self, key: str) -> str:
+        """For the pane's border: what the session is in its goal, as its own machine's wall says it."""
+        machine = self.machine_of(key)
+        return machine.goal_label(key) if machine is not None else self.coordinator.label(key)
+
+    def goal_has_lead(self, goal: coordinator_mod.Goal) -> bool:
+        """Whether a lead runs it: another machine's goal has, as that machine sends only those (_link_goal)."""
+        return self.machine_of(goal.id) is not None or self.coordinator.has_lead(goal)
+
+    def goal_lead_key(self, goal: coordinator_mod.Goal) -> str:
+        machine = self.machine_of(goal.id)
+        return machine.goal_lead(goal.id) if machine is not None else self.coordinator.lead_keys.get(goal.id, "")
+
+    def goal_key_of(self, goal: coordinator_mod.Goal, task: coordinator_mod.Task) -> str:
+        machine = self.machine_of(goal.id)
+        return machine.goal_key_of(goal.id, task.id) if machine is not None else self.coordinator.key_of(goal, task)
+
+    def all_goals(self) -> dict[str, coordinator_mod.Goal]:
+        """This machine's coordinator's goals, then each other machine's that has a session on the wall (goal_views)."""
+        goals = dict(self.coordinator.goals)
+        for machine in self.machines.values():
+            goals.update(machine.goals)
+        return goals
+
     def driven_has_request(self, key: str) -> bool:
         driven = self.typeable(key)
         return driven is not None and driven.pending is not None
@@ -4741,10 +4774,11 @@ class AgentlensApp(App):
 
     def goal_views(self) -> list[str]:
         """The coordinators in the spaces list: one for each goal with a session on the wall, its lead or one of
-        its tasks', in the order the goals started."""
-        on_wall = {found[0].id for sid in self.sessions if (found := self.coordinator.role(sid)) is not None
-                   and self.coordinator.has_lead(found[0])}  # one handed over has no coordinator here, on or off
-        return [GOAL_VIEW + goal_id for goal_id in self.coordinator.goals if goal_id in on_wall]
+        its tasks': this machine's coordinator's in the order they started, then each other machine's in the order
+        their sessions came onto this wall."""
+        on_wall = {found[0].id for sid in self.sessions if (found := self.goal_role(sid)) is not None
+                   and self.goal_has_lead(found[0])}  # one handed over has no coordinator here, on or off
+        return [GOAL_VIEW + goal_id for goal_id in self.all_goals() if goal_id in on_wall]
 
     def machine_views(self) -> list[str]:
         """Your machines in the spaces list, once the settings list another: this one, then the others, as listed."""
@@ -4761,7 +4795,7 @@ class AgentlensApp(App):
         if view == ALL:
             return True
         if view.startswith(GOAL_VIEW):
-            found = self.coordinator.role(session_id)
+            found = self.goal_role(session_id)
             return found is not None and found[0].id == view.removeprefix(GOAL_VIEW)
         if view.startswith(MACHINE_VIEW):
             s = self.sessions.get(session_id)
@@ -4776,7 +4810,7 @@ class AgentlensApp(App):
             return view.removeprefix(MACHINE_VIEW)
         if not view.startswith(GOAL_VIEW):
             return view
-        goal = self.coordinator.goals.get(view.removeprefix(GOAL_VIEW))
+        goal = self.all_goals().get(view.removeprefix(GOAL_VIEW))
         return (goal.title if goal is not None else "") or "a goal"
 
     def _made_space(self) -> str | None:
@@ -5275,6 +5309,7 @@ class AgentlensApp(App):
             self._notify_if_needed(live)
             if isinstance(self.screen, ZoomScreen) and self.screen.session_id == key:
                 self.screen.show(live, now)
+        self._goal_panes_changed(keys, shown)
         self._update_sidebar()
         self._summary()
 
@@ -5340,7 +5375,24 @@ class AgentlensApp(App):
     def _link_wall(self) -> tuple[dict[str, LiveSession], dict[str, dict]]:
         """This machine's own sessions on the wall, not other machines' shown here: what a link shows of it."""
         own = {key: s for key, s in self.sessions.items() if not s.machine and s.provider == providers.CLAUDE}
-        return own, {key: link_mod.encode_driven(d) for key, d in self.driven.items() if key in own}
+        extras = {}
+        for key, d in self.driven.items():
+            if key in own:
+                extras[key] = link_mod.encode_driven(d)
+                if (part := self._link_goal(key, d)) is not None:
+                    extras[key]["goal"] = part
+        return own, extras
+
+    def _link_goal(self, key: str, driven: DrivenSession) -> dict | None:
+        """The session's part in a goal this machine's coordinator leads, for another machine's wall to show the goal
+        as this one does; None if it's in none, or in one handed over, which has no lead."""
+        found = self.coordinator.role(key)
+        if found is None or not self.coordinator.has_lead(found[0]):
+            return None
+        goal, task = found
+        yours = task is not None and (driven.last_yours is not None or self.coordinator.yours(goal, task))
+        task_keys = {t.id: self.coordinator.key_of(goal, t) for t in goal.tasks} if task is None else {}
+        return link_mod.encode_goal(goal, task, label=self.coordinator.label(key), yours=yours, task_keys=task_keys)
 
     def _link_usage(self) -> dict | None:
         if not self.usage_on():
@@ -5814,12 +5866,17 @@ class AgentlensApp(App):
     def _task_needs_you(self, key: str) -> bool:
         """Whether one of a goal's sessions needs you, so its pane shows with goals, not sessions on: it waits on you
         (a question, a plan, a permission prompt, or a turn that came to you, read or not), you've written to it, or
-        it's yours (you stopped it, or its lead was closed). Any other session does, as far as this goes."""
-        found = self.coordinator.role(key)
-        driven, s = self.driven.get(key), self.sessions.get(key)
+        it's yours (you stopped it, or its lead was closed), which another machine's goal's session is as that machine
+        says. Any other session does, as far as this goes."""
+        found = self.goal_role(key)
+        driven, s = self.typeable(key), self.sessions.get(key)
         if found is None or found[1] is None or driven is None or s is None:
             return True
-        return s.state in NEEDS_YOU or driven.last_yours is not None or self.coordinator.yours(*found)
+        if s.state in NEEDS_YOU:
+            return True
+        if (machine := self.machine_of(key)) is not None:
+            return machine.goal_yours(key)
+        return self.driven[key].last_yours is not None or self.coordinator.yours(*found)
 
     def on_wall(self, session_id: str, view: str | None = None) -> bool:
         """Whether a session can show in a view (by default, the one you're in) as goals, not sessions has it: one of
@@ -5827,8 +5884,8 @@ class AgentlensApp(App):
         the goal. Any other session can, and every one with the setting off."""
         if not self.goal_mode():
             return True
-        found = self.coordinator.role(session_id)
-        if found is None or found[1] is None or not self.coordinator.has_lead(found[0]):
+        found = self.goal_role(session_id)
+        if found is None or found[1] is None or not self.goal_has_lead(found[0]):
             return True  # no lead's pane would say how one handed over is going, with tasks on or off
         view = self.current_space if view is None else view
         return view == GOAL_VIEW + found[0].id or self._task_needs_you(session_id)
@@ -5839,7 +5896,7 @@ class AgentlensApp(App):
         shown. Clicking one that's open opens it. None for any other pane, or a goal with no tasks yet."""
         if not self.goal_mode():
             return None
-        found = self.coordinator.role(key)
+        found = self.goal_role(key)
         if found is None or found[1] is not None or not found[0].tasks:
             return None
         goal = found[0]
@@ -5847,8 +5904,8 @@ class AgentlensApp(App):
                   "done": Style(dim=True), "planned": Style(dim=True)}
         rows = []
         for task in goal.tasks:
-            task_key = self.coordinator.key_of(goal, task)
-            s = self.sessions.get(task_key) if task_key in self.driven else None
+            task_key = self.goal_key_of(goal, task)
+            s = self.sessions.get(task_key) if task_key and self.typeable(task_key) is not None else None
             view = (goal_wall_mod.TaskView(s.state, s.detail, self._task_needs_you(task_key), s.state in NEEDS_YOU)
                     if s is not None else None)
             glyph, says, how = goal_wall_mod.task_line(goal, task, view)
@@ -5863,10 +5920,10 @@ class AgentlensApp(App):
             return  # off, the wall is as without it: the lines aren't there, and the filters go by the listing
         leads, stale = set(), False
         for key in keys:
-            found = self.coordinator.role(key)
+            found = self.goal_role(key)
             if found is None or found[1] is None:
                 continue
-            leads.add(self.coordinator.lead_keys.get(found[0].id, ""))
+            leads.add(self.goal_lead_key(found[0]))
             pane = panes.get(key)
             stale = stale or (pane is not None and pane.display != self._shows(key))
         for lead in leads:

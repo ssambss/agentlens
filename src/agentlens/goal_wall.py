@@ -17,6 +17,11 @@ With it on (the goals_not_sessions setting, while the coordinator is), you follo
   goals.json, and the decisions screen (b) shows it as a card (summary_card) until you mark it reviewed.
 
 Off, all of this is as without it. Only the sessions agentlens runs are a goal's; nothing more leaves your machine.
+
+A goal another machine's coordinator leads shows on this wall as one of this machine's does, its lead's pane with its
+task lines and its sessions' panes only while they need you, when that machine is one of your machines this wall shows
+(agentlens.link sends each session's part in its goal; agentlens.remote reads it). Its lead's decision cards and its
+summary card stay on that machine's decisions screen; here you answer its lead in its pane.
 """
 
 from __future__ import annotations

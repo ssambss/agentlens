@@ -7,8 +7,9 @@ here with the token and passes lines both ways. So nothing listens on the networ
 signing in and the encryption.
 
 What goes out: the wall this agentlens shows (its sessions, their states, their conversations as
-far back as its panes have them, the files they changed, their subagents), its plan usage reading,
-and, when asked, what this machine's sessions cost this month. What comes in: your messages and
+far back as its panes have them, the files they changed, their subagents, and each one's part in a
+goal this machine's coordinator leads: the goal's name and, for its lead, its tasks), its plan usage
+reading, and, when asked, what this machine's sessions cost this month. What comes in: your messages and
 answers for the sessions it runs, sessions you start here from this machine's space on the other
 wall, and the other machine's usage reading. With no agentlens running here, `link` reads the open
 sessions itself, and they can only be read.
@@ -178,6 +179,21 @@ def encode_driven(d) -> dict:
         "connected": d.connected, "autopilot": d.autopilot, "own_autopilot": d.own_autopilot,
         "coordinated": d.on_turn_end is not None, "session_id": d.session_id or "",
     }
+
+
+def encode_goal(goal, task, *, label: str, yours: bool, task_keys: dict[int, str]) -> dict:
+    """A session's part in a goal this machine's coordinator leads, under "goal" in what encode_driven sends, for
+    another machine's wall to show it as this one does (remote.goal_part reads it): the goal's name, what the session's
+    border says of it, whether it's yours (you wrote to it or stopped it), and, for its lead, the goal's tasks with the
+    keys of their sessions here."""
+    part: dict = {"goal": goal.id, "name": goal.title, "label": label, "yours": yours}
+    if task is not None:
+        part["task"] = {"id": task.id, "title": task.title, "status": task.status}
+    else:
+        part["done"] = goal.done
+        part["tasks"] = [{"id": t.id, "title": t.title, "status": t.status, "after": list(t.after),
+                          "report": t.report, "key": task_keys.get(t.id, "")} for t in goal.tasks]
+    return part
 
 
 def encode_usage(usage: usage_mod.Usage, at: datetime | None, source: str = "") -> dict | None:
