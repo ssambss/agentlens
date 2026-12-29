@@ -4,6 +4,7 @@
 Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says what it has and does:
   thread: the id thread/start gives (default thr-new)
   last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
+  effort: the thinking effort it has for the session (none: it doesn't say)
   held: a file: while it's there, another Codex has the session open, and it can't be resumed
   turns: {message text: [steps]}, each step one of
     {"say": text}                 a reply, streamed in two parts
@@ -14,6 +15,7 @@ Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says wha
     {"edit": path}                a file it asks to change first, waiting for the answer
     {"question": text, "options": [labels]}   a question for you, waiting for the answer
     {"limits": snapshot}          how much of the plan's limits is used, as it tells every program
+    {"effort": level}             its thinking effort is changed, or, null, no longer set
     {"hang": true}              the turn goes on until it's interrupted
     {"fail": message}             the turn fails
     {"exit": true}                the program stops
@@ -122,6 +124,8 @@ def play() -> None:
                                            "options": [{"label": o, "description": ""} for o in step["options"]]}]}})
         elif "limits" in step:  # about your account, so with no thread's id
             say({"method": "account/rateLimits/updated", "params": {"rateLimits": step["limits"]}})
+        elif "effort" in step:
+            tell("thread/settings/updated", threadSettings={"model": "gpt-stand-in", "effort": step["effort"]})
         elif "hang" in step:
             steps.insert(0, step)
             return
@@ -165,14 +169,16 @@ for line in sys.stdin:
         say({"id": ident, "result": {"userAgent": "stand-in", "codexHome": "", "platformFamily": "windows",
                                      "platformOs": "windows"}})
     elif method == "thread/start":
-        say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in"}})
+        say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in",
+                                     "reasoningEffort": script.get("effort")}})
     elif method == "thread/resume":
         if script.get("held") and os.path.exists(script["held"]):
             say({"id": ident, "error": {"code": -32600, "message":
                                         f"thread {params['threadId']} already has an active writer"}})
             continue
         thread_id = params["threadId"]
-        say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in"}})
+        say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in",
+                                     "reasoningEffort": script.get("effort")}})
     elif method == "thread/turns/list":
         last = script.get("last_turn") or {}
         say({"id": ident, "result": {"data": [last] if last else [], "nextCursor": None}})

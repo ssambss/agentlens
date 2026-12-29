@@ -21,6 +21,7 @@ from claude_agent_sdk import (
 
 from agentlens.adapters.claude_transcripts import KEEP_PLANNING
 from agentlens.driver import APPROVAL, PERMISSION, QUESTION, WAITING, DrivenSession, _not_called, name_apart
+from agentlens.model import AgentRun, Session
 from agentlens.tui import AgentlensApp, DrivenPane
 
 
@@ -3039,6 +3040,49 @@ def test_zoom_says_which_model_a_session_here_runs_on(projects, tmp_path):
             meter = app.screen.query_one("#zoom-context")
             assert meter.content.plain == "Model Opus 5.5"
             # /model changes it at once, from Claude Code's answer: no reply from the model says so until the next turn.
+            await driven.send("/model sonnet")
+            await until(pilot, lambda: meter.content.plain == "Model Sonnet 5.5")
+
+    asyncio.run(go())
+
+
+def test_zoom_shows_the_newest_effort_whether_claude_code_says_it_here_or_in_the_transcript(projects, tmp_path):
+    def answer(words):
+        return AssistantMessage([TextBlock(words)], "<synthetic>")
+
+    app, folder, _ = app_with_session(projects, tmp_path, {
+        "hi": [text("Hello."), done()],
+        "/effort low": [answer("Set effort level to low (this session only): Quick"), done()],
+        "/effort auto": [answer("Effort level set to auto (this session only)"), done()],
+        "/model sonnet": [answer("Set model to `Sonnet 5.5` for this session only"), done()]})
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            driven = await started(app, pilot, folder, prompt="hi")
+            await until(pilot, lambda: driven.state == WAITING and driven.events[-1].kind == "claude")
+            app._focus_key(driven.key)
+            app.action_zoom()
+            await pilot.pause(0.2)
+            meter = app.screen.query_one("#zoom-context")
+            assert meter.content.plain == "Model Opus 5.5"  # nothing has said it yet
+
+            def replied_at(effort):  # what a read of the transcript finds after a reply
+                now = datetime.now(timezone.utc)
+                run = AgentRun("main", "main", "", False, now, now, last_model="claude-opus-5-5", last_effort=effort,
+                               effort_at=now)
+                app._driven_tails = {driven.session_id: Session(driven.session_id, "demo", "", "", "", run)}
+                app._mark_dirty(driven.key)
+
+            replied_at("xhigh")
+            await until(pilot, lambda: meter.content.plain == "Model Opus 5.5 · xhigh")
+            await driven.send("/effort low")  # at once: the transcript as last read still says xhigh
+            await until(pilot, lambda: meter.content.plain == "Model Opus 5.5 · low")
+            replied_at("medium")  # then a reply ran at another
+            await until(pilot, lambda: meter.content.plain == "Model Opus 5.5 · medium")
+            await driven.send("/effort auto")
+            await until(pilot, lambda: meter.content.plain == "Model Opus 5.5")
+            replied_at("high")
+            await until(pilot, lambda: meter.content.plain == "Model Opus 5.5 · high")
             await driven.send("/model sonnet")
             await until(pilot, lambda: meter.content.plain == "Model Sonnet 5.5")
 

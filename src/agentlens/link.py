@@ -138,6 +138,7 @@ def encode_session(s: LiveSession) -> dict:
         "main_spans": _spans(s.main_spans), "started": _when(s.started), "worktree": s.worktree, "cwd": s.cwd,
         "job_id": s.job_id, "changes": [[c.path, _when(c.at), c.line, c.edits] for c in s.changes],
         "context_tokens": s.context_tokens, "context_window": s.context_window, "model": s.model,
+        "effort": s.effort,
         "via_sdk": sorted(_when(t) for t in s.via_sdk), "by_program": s.by_program,
         # Its repository's name, as this machine finds it: the other one can't look for its .git.
         "repo": repo_name(s.cwd) if s.cwd else "",
@@ -164,6 +165,7 @@ def decode_session(meta: dict, feed: list[Event], key: str, machine: str) -> Liv
         worktree=str(meta.get("worktree", "")), cwd=str(meta.get("cwd", "")), job_id=str(meta.get("job_id", "")),
         changes=changes, context_tokens=tokens if isinstance(tokens, int) else None,
         context_window=int(meta.get("context_window") or 0), model=str(meta.get("model", "")),
+        effort=str(meta.get("effort") or ""),  # an older agentlens doesn't send it
         via_sdk=frozenset(t for t in map(_at, meta.get("via_sdk") or []) if t is not None),
         by_program=bool(meta.get("by_program")), machine=machine, repo=str(meta.get("repo", "")),
     )

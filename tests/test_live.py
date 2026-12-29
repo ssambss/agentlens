@@ -359,3 +359,28 @@ def test_tail_read_skips_partial_first_line(projects):
     session = load_session(path, tail_bytes=2000)
     assert 0 < len(session.human_prompts) < 200
     assert session.human_prompts[-1] == T0 + timedelta(minutes=199)
+
+
+def test_the_effort_is_what_the_transcript_last_reports(tmp_path):
+    def ran(minutes, command, answer):
+        return {"type": "system", "subtype": "local_command", "timestamp": at(minutes), "commandRun": {"command": command},
+                "content": f"<local-command-stdout>{answer}</local-command-stdout>"}
+
+    def effort(*records):
+        run = load_session(write_jsonl(tmp_path / "s.jsonl", common([human(0), *records]))).main
+        return run.last_effort
+
+    high = {**text(1), "effort": "xhigh", "perTurnEffort": "xhigh"}
+    low = ran(2, "effort", "Set effort level to low (this session only): Quick, straightforward implementation")
+    assert effort(high) == "xhigh"
+    assert effort(high, {**text(2), "effort": "medium"}) == "medium"
+    assert effort(high, low) == "low"  # at once, before a reply runs at it
+    assert effort(high, low, {**text(3), "effort": "medium"}) == "medium"
+    # Answers that change nothing leave it.
+    assert effort(high, ran(2, "effort", "Usage: /effort <low|medium|high|xhigh|max|auto|ultracode [on|off]>")) == "xhigh"
+    assert effort(high, ran(2, "effort", "Not applied: CLAUDE_CODE_EFFORT_LEVEL=max overrides effort this session")) == "xhigh"
+    assert effort(high, ran(2, "model", "Unable to validate model")) == "xhigh"
+    # Not known: never said, no longer said, or another default that Claude Code doesn't name.
+    assert effort() == effort(text(1)) == effort(high, text(2)) == ""
+    assert effort(high, ran(2, "effort", "Effort level set to auto (this session only)")) == ""
+    assert effort(high, ran(2, "model", "Set model to `Haiku 5.5` for this session only")) == ""

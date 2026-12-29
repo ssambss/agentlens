@@ -263,6 +263,7 @@ class Codex:
         for thread in self._threads(since, THREADS):
             thread_id = str(thread["id"])
             stamp = (thread.get("updatedAt"), thread.get("recencyAt"), thread.get("name"),
+                     thread.get("model"), thread.get("reasoningEffort"),
                      json.dumps(thread.get("status"), sort_keys=True))
             before = self._read.get(thread_id)
             if before is not None and before[0] == stamp and before[1].turn != TURN_WORKING:
@@ -456,6 +457,7 @@ def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None,
     if model := str(thread.get("model") or ""):
         main.models.add(model)
         main.last_model = model
+    main.last_effort, main.effort_at = str(thread.get("reasoningEffort") or ""), updated
     feed: list[Event] = []
     for entry in entries:
         item = entry.get("item") if isinstance(entry, dict) else None

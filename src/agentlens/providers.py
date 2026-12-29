@@ -24,6 +24,7 @@ WALL = "wall"
 HISTORY = "history"
 CHANGES = "changes"
 LIVE_STATE = "live_state"
+MODEL_AND_EFFORT = "model"
 CONTEXT = "context"
 SUBAGENTS = "subagents"
 USAGE = "usage"
@@ -38,6 +39,7 @@ CAPABILITIES = {
     HISTORY: "Past sessions in History",
     CHANGES: "The files a session changed",
     LIVE_STATE: "What a session waits on you for, as it happens",
+    MODEL_AND_EFFORT: "The model it runs on, and its thinking effort",
     CONTEXT: "How full its context window is",
     SUBAGENTS: "The map of its subagents",
     USAGE: "Your plan's usage",
@@ -81,7 +83,7 @@ class Provider:
 
 PROVIDERS = {
     CLAUDE: Provider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES)),
-    CODEX: Provider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES, USAGE}), {
+    CODEX: Provider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, USAGE}), {
         LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
                     "not that it waits on an approval.",
         CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",

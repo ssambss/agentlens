@@ -365,6 +365,7 @@ def _build_run(
     run.pending_tools = list(open_tools.values())
     run.agent_calls = {call: call not in open_tools for call in run.agent_calls}
     run.context_tokens, run.context_model, run.last_model = _context(records)
+    run.last_effort, run.effort_at = _effort(records)
     return run
 
 
@@ -376,6 +377,35 @@ def model_set_to(text: str) -> str:
     ("Sonnet 5.5"); empty if it isn't that answer."""
     found = MODEL_SET.search(text or "")
     return found[1].strip() if found else ""
+
+
+# What Claude Code (2.1.355) answers /effort with, when it changed it: "Set effort level to low (this session only): …".
+# "auto" is the model's own default, which it doesn't name. Its other answers, such as its usage, change nothing.
+EFFORT_SET = re.compile(r"\s*(?:<local-command-stdout>)?(?:Set effort level to ([\w-]+)|Effort (?:level )?set to auto\b)")
+
+
+def effort_set_to(text: str) -> str | None:
+    """The thinking effort a /effort command's answer says the session has now; empty if it's one Claude Code
+    doesn't name (auto), None if it isn't that answer."""
+    found = EFFORT_SET.match(text or "")
+    if found is None:
+        return None
+    return "" if found[1] in (None, "auto") else found[1]
+
+
+def _effort(records: list[dict]) -> tuple[str, datetime | None]:
+    """The thinking effort these records last report, and when: the newest reply's, or what /effort set since.
+    Empty if that reply doesn't say, or if /model came after it: another model can have another effort."""
+    for r in reversed(records):
+        if r.get("subtype") == "local_command":
+            command, answer = (r.get("commandRun") or {}).get("command"), str(r.get("content") or "")
+            if command == "effort" and (effort := effort_set_to(answer)) is not None:
+                return effort, r["_ts"]
+            if command == "model" and model_set_to(answer):
+                return "", r["_ts"]
+        elif r.get("type") == "assistant" and (r.get("message") or {}).get("model") not in (None, "<synthetic>"):
+            return str(r.get("effort") or ""), r["_ts"]
+    return "", None
 
 
 def _context(records: list[dict]) -> tuple[int | None, str, str]:

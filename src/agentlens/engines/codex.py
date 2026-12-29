@@ -271,6 +271,7 @@ class CodexEngine(Engine):
             s.new_id = key  # its own once a turn has been saved in it: until then, there's nothing to continue
         if model := str(result.get("model") or thread.get("model") or ""):
             s.running_model = model
+        s.running_effort = str(result.get("reasoningEffort") or thread.get("reasoningEffort") or "")
         if s.resume and not self._told_continued:
             self._told_continued = True
             at = len(s.events)  # before the message that continued it, if one did
@@ -397,6 +398,9 @@ class CodexEngine(Engine):
                 s.on_rate_limit(windows)
         elif method == "model/rerouted" and params.get("toModel"):
             s.running_model = str(params["toModel"])
+            s.on_change(s)
+        elif method == "thread/settings/updated" and isinstance(params.get("threadSettings"), dict):
+            s.running_effort = str(params["threadSettings"].get("effort") or "")
             s.on_change(s)
         elif method == "error" and isinstance(params.get("error"), dict) and params.get("willRetry"):
             s.doing(f"retrying: {_line(str(params['error'].get('message') or ''), 120)}")

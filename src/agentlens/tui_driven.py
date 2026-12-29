@@ -93,6 +93,8 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
         worktree=d.worktree,
         cwd=d.cwd,
         model=d.running_model,
+        effort=d.running_effort,
+        effort_at=d.effort_at,
         provider=d.provider,
         repo=repo,
     )

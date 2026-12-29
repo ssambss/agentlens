@@ -835,11 +835,12 @@ def context_meter(data: LiveSession, colors: tuple[str, str, str], width: int = 
 
 
 def model_and_context(data: LiveSession, colors: tuple[str, str, str]) -> Text:
-    """What a zoomed-in session says top right, as far as it's known: the model it runs on, and how full
-    its context window is. `Model Opus 5.5   Context ███▍░░░░ 42% 420K of 1M`."""
+    """What a zoomed-in session says top right, as far as it's known: the model it runs on, its thinking effort,
+    and how full its context window is. `Model Opus 5.5 · xhigh   Context ███▍░░░░ 42% 420K of 1M`."""
     parts = []
     if data.model:
-        parts.append(Text.assemble(("Model ", "dim"), (model_name(data.model), "bold")))
+        effort = f" · {data.effort}" if data.effort else ""
+        parts.append(Text.assemble(("Model ", "dim"), (model_name(data.model), "bold"), effort))
     if data.context_fill is not None:
         parts.append(context_meter(data, colors))
     return Text("   ").join(parts)

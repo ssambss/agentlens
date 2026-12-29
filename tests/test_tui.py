@@ -844,6 +844,24 @@ def test_zoom_says_which_model_answered_even_when_another_was_asked_for(projects
     run_app(app, steps)
 
 
+def test_zoom_says_the_thinking_effort_beside_the_model_and_follows_a_change(projects):
+    path = projects / "demo" / "waiting.jsonl"
+    records = [human(0), {**text(1), "effort": "xhigh", "perTurnEffort": "xhigh"}]
+    write_jsonl(path, common(records, "waiting"))
+    app = AgentlensApp(provider=lambda: [entry("waiting", "idle", 0)], root=projects, interval=60)
+
+    async def steps(app, pilot):
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        shown = app.screen.query_one("#zoom-context", Static)
+        assert shown.content.plain == "Model Opus 5.5 · xhigh"
+        write_jsonl(path, common([*records, {**text(2), "effort": "medium"}], "waiting"))
+        app.action_refresh()
+        await until(pilot, lambda: shown.content.plain == "Model Opus 5.5 · medium")
+
+    run_app(app, steps)
+
+
 def test_zoom_says_the_model_set_with_model_before_any_reply_says_so(projects):
     switched = {"type": "system", "subtype": "local_command", "timestamp": at(2), "commandRun": {"command": "model",
                 "args": "sonnet"}, "content": "<local-command-stdout>Set model to `Sonnet 5.5` for this session only"

@@ -74,11 +74,15 @@ colour at 90%, as the plan meter does: Claude Code compacts the conversation whe
 nearly full. It's the last model call's whole input, as Claude Code counts it, against the
 model's window: 1M tokens, or 200K for models older than the 4.6 generation unless you
 picked their 1M variant. Zoomed in, it's a meter with the tokens, after the model the
-session runs on (`Model Opus 5.5   Context ███▍░░░░ 42% 420K of 1M`). That's the model
+session runs on and its thinking effort
+(`Model Opus 5.5 · xhigh   Context ███▍░░░░ 42% 420K of 1M`). That's the model
 its newest reply came from, which isn't always the one asked for. After `/model`, it's the
 one Claude Code says it set, straight away. A session agentlens runs that hasn't replied
-yet shows the one Claude Code started it on. Subagents have their own context windows, not
-counted here.
+yet shows the one Claude Code started it on. The effort is the one its newest reply ran at, or
+the one `/effort` set since. It's left out while Claude Code hasn't said it: before the first
+reply, after `/model`, `/clear` or `/effort auto` until the next one, and in sessions from
+versions that don't record it. agentlens never fills it in from your settings. Subagents
+have their own context windows, not counted here.
 
 When a session starts needing you, you get a notification and a terminal bell. Its Open
 button, or `j` from anywhere, takes you there; `j` again goes to the next one.
@@ -1009,6 +1013,7 @@ runs](#codex-sessions-agentlens-runs)).
 | Past sessions in History | Yes | Yes | Yes |
 | The files a session changed | Yes | Yes | Yes |
 | What a session waits on you for, as it happens | Yes | No | Yes |
+| The model it runs on, and its thinking effort | Yes | Yes | Yes |
 | How full its context window is | Yes | No | No |
 | The map of its subagents | Yes | No | No |
 | Your plan's usage | Yes | Yes | Yes |
@@ -1047,6 +1052,8 @@ the session here or answer it for you.
   agentlens never sees that, and never works the limits out from tokens. When Codex doesn't give it,
   the meter says *Codex usage unavailable*, and `U` says why. An old reading is dimmed, with
   the time it's from. The monthly budget is Claude Code's alone.
+- **Its thinking effort** is the one Codex has set for the session, beside the model when zoomed in.
+  Codex has none for some older sessions, and then it's left out.
 - **What isn't known** is left out rather than guessed: how full the context window is, and its
   subagents.
 - **Whose it is.** With both picked, every pane's border says *Claude Code* or *Codex*, and the

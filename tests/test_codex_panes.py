@@ -35,7 +35,7 @@ from agentlens.engines.codex import (
 from agentlens.model import AUTOPILOT
 from agentlens.other_panes import OtherPanes
 from agentlens.tui import DrivenPane, ZoomScreen
-from agentlens.tui_driven import ChoiceScreen, Composer, NewSessionScreen, request_card
+from agentlens.tui_driven import ChoiceScreen, Composer, NewSessionScreen, as_live, request_card
 
 STAND_IN = str(Path(__file__).parent / "codex_stand_in.py")
 
@@ -117,6 +117,7 @@ def test_a_codex_session_takes_your_message_and_shows_its_reply(tmp_path):
         assert said(d) == [("you", "fix the build"), ("tool", "Shell: cmake --build build"),
                            ("claude", "Fixed: it builds.")]
         assert d.session_id == "codex-thr-new" and d.listed_as == "codex-thr-new" and d.running_model == "gpt-stand-in"
+        assert d.running_effort == ""  # it gave none, so none is shown
         assert d.title == "fix the build" and d.partial == "" and d.tokens == 10
         assert stand_in.commands == [["codex", "app-server"]]
         (started,) = stand_in.asked("thread/start")
@@ -125,6 +126,26 @@ def test_a_codex_session_takes_your_message_and_shows_its_reply(tmp_path):
         assert turn == {"threadId": "thr-new", "input": [{"type": "text", "text": "fix the build", "text_elements": []}]}
         await d.close()
         assert d.state == "ended"
+    asyncio.run(go())
+
+
+def test_it_has_the_thinking_effort_codex_gives_and_follows_a_change(tmp_path):
+    stand_in = StandIn(tmp_path, effort="medium", turns={
+        "harder": [{"effort": "xhigh"}, {"say": "Thinking harder."}], "unset": [{"effort": None}, {"say": "Unset."}]})
+
+    async def go():
+        for resume in (None, "codex-thr-old"):  # a new one, and one continued
+            d = session(stand_in, str(tmp_path), resume=resume)
+            await d.start("hello")
+            await settle(lambda: replied(d, "You said: hello"))
+            assert as_live(d, d.since).effort == "medium"
+            await d.send("harder")
+            await settle(lambda: replied(d, "Thinking harder."))
+            assert as_live(d, d.since).effort == "xhigh"
+            await d.send("unset")
+            await settle(lambda: replied(d, "Unset."))
+            assert as_live(d, d.since).effort == ""
+            await d.close()
     asyncio.run(go())
 
 

@@ -65,13 +65,21 @@ def test_a_conversation_goes_across_as_what_changed():
 def test_a_session_reads_the_same_on_the_other_side():
     s = session("abc", subagents=[], main_spans=[Span("model", T0, T0 + timedelta(minutes=1))],
                 changes=[FileChange("src/a.py", T0, 12, 2)], context_tokens=4200, context_window=1_000_000,
-                model="claude-opus-5-5", via_sdk=frozenset({T0}), worktree="wt")
+                model="claude-opus-5-5", effort="xhigh", via_sdk=frozenset({T0}), worktree="wt")
     meta = json.loads(json.dumps(link.encode_session(s)))
     back = link.decode_session(meta, s.feed, "r-mursu-abc", "mursu")
     assert back.session_id == "r-mursu-abc" and back.machine == "mursu" and back.repo == "demo"
     for name in ("title", "state", "since", "detail", "main_spans", "changes", "context_tokens", "context_window",
-                 "model", "via_sdk", "worktree", "cwd", "started", "feed"):
+                 "model", "effort", "via_sdk", "worktree", "cwd", "started", "feed"):
         assert getattr(back, name) == getattr(s, name), name
+
+
+def test_an_older_agentlens_on_the_other_side_only_leaves_the_effort_out():
+    s = session("abc", model="claude-opus-5-5", effort="xhigh")
+    meta = json.loads(json.dumps(link.encode_session(s)))
+    del meta["effort"]  # as one from before it was sent
+    back = link.decode_session(meta, s.feed, "r-mursu-abc", "mursu")
+    assert (back.model, back.effort) == ("claude-opus-5-5", "")
 
 
 def test_the_wall_goes_across_once_then_only_what_changed():

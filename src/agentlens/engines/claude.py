@@ -29,6 +29,7 @@ from agentlens.adapters.claude_transcripts import (
     QUESTION_TOOL,
     answer_event,
     ask_you_event,
+    effort_set_to,
     model_set_to,
     plan_answer_event,
     plan_event,
@@ -346,6 +347,9 @@ class ClaudeEngine(Engine):
                     s.events.append(Event(now, "claude", first[:240], block.text, tag=tag))
                     if tag and (switched := model_set_to(block.text)):
                         s.running_model = switched  # /model: what it runs on from now, before a reply says
+                        s.running_effort, s.effort_at = "", now  # which can have another effort: a reply will say
+                    if tag and (effort := effort_set_to(block.text)) is not None:
+                        s.running_effort, s.effort_at = effort, now
 
                 elif block_kind == "ToolUseBlock":
                     s.work.called(block.id, block.name, block.input or {})
@@ -435,6 +439,7 @@ class ClaudeEngine(Engine):
                 s.cleared.append(s.session_id)
             # The id it started under is the old conversation's now, which a terminal could open again.
             s.session_id = s.new_id = None
+            s.running_effort, s.effort_at = "", now  # until the new one's first reply says
             s.events.append(Event(now, "notice", "Context cleared: a new conversation starts here. "
                                                  "The earlier one is in History."))
             s.on_change(s)

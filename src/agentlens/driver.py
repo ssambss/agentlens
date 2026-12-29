@@ -182,6 +182,10 @@ class DrivenSession:
         self.model = model
         # The model it runs on, as Claude Code says: the one it started on, then the one each reply came from.
         self.running_model = ""
+        # Its thinking effort, as its program reports it while it runs, and when; empty: not known. Claude Code
+        # says it here only in answer to /effort: a reply's is in its transcript (see live.set_context).
+        self.running_effort = ""
+        self.effort_at: datetime | None = None
         self.name = name or f"new-{self.key[2:6]}"
         self.title = ""  # your first message until Claude Code titles the session (see _name)
         self.titled = False  # Claude Code has given it a title

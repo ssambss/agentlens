@@ -317,3 +317,19 @@ def test_chats_outside_a_project_share_one_place_and_a_folder_of_yours_keeps_its
     mine = reading(thread("t-2", NOW), [turn("a", NOW, NOW)], [])
     assert (mine.session.project, mine.place) == ("demo", "")
     assert live.from_reading(mine, now=NOW, watching=NOW).repo == ""
+
+
+def test_the_effort_is_the_one_codex_has_for_the_session_and_a_change_shows():
+    server = FakeServer()
+    conversation(server, "t-1", NOW, model="gpt-5.5-codex", reasoningEffort="medium")
+    conversation(server, "t-2", NOW, model="gpt-5.5-codex", reasoningEffort=None)
+    conversation(server, "t-3", NOW, model="gpt-5.5-codex")  # a Codex that doesn't give it
+    source = Codex("codex", connect=server)
+
+    def efforts():
+        found = [live.from_reading(r, now=NOW, watching=NOW) for r in source.recent(NOW - timedelta(days=1))]
+        return {s.session_id: s.effort for s in found}
+
+    assert efforts() == {"codex-t-1": "medium", "codex-t-2": "", "codex-t-3": ""}
+    server.threads["t-1"][0]["reasoningEffort"] = "high"  # nothing else of it changed
+    assert efforts()["codex-t-1"] == "high"

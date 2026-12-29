@@ -129,6 +129,8 @@ class LiveSession:
     context_tokens: int | None = None  # how full its context window is, when a model call has said
     context_window: int = 0  # how many tokens that window holds
     model: str = ""  # the model it runs on: the one that gave its newest reply, as Claude Code names it
+    effort: str = ""  # its thinking effort, as its program reports it ("xhigh"); empty: not known
+    effort_at: datetime | None = None  # when it was reported
     # When its newest message came through the Agent SDK, the times of those that did: a program runs it,
     # agentlens or another. by_program: another one, like a Claude's test script (see run_by_program).
     via_sdk: frozenset[datetime] = frozenset()
@@ -359,13 +361,17 @@ def run_by_program(live: LiveSession) -> LiveSession:
 
 
 def set_context(live: LiveSession, session: Session | None) -> None:
-    """Fill in how full its context window is, from its transcript, once a model call has said."""
+    """Fill in how full its context window is, from its transcript, once a model call has said, and its model
+    and thinking effort."""
     run = session.main if session else None
     if run is not None and run.context_tokens is not None:
         live.context_tokens = run.context_tokens
         live.context_window = context_window(run.context_model, run.context_tokens)
     if run is not None and not live.model:  # one agentlens runs knows its own, newer than the transcript's
         live.model = run.last_model
+    # One agentlens runs hears only some changes of effort itself, so the newest report counts, whoever has it.
+    if run is not None and run.effort_at is not None and (live.effort_at is None or run.effort_at >= live.effort_at):
+        live.effort, live.effort_at = run.last_effort, run.effort_at
 
 
 def model_name(model: str) -> str:
