@@ -1033,7 +1033,8 @@ the session here or answer it for you.
 - **How one stands.** A session whose turn ends while agentlens is open waits on you, and rings as
   any other does. One whose turn ended before that is *idle*: it may be days done with.
   One with a turn under way says *working*, as far as Codex has saved. If Codex saves nothing
-  more of that turn for an hour, it's idle. **An approval or a question Codex waits on you for
+  more of that turn for an hour, it's idle, and at once if no Codex now running is old enough to be
+  at it, as after a restart of the computer. **An approval or a question Codex waits on you for
   doesn't show**: Codex keeps that to the window it's asked in, so the session looks like it's
   working. One agentlens runs is the exception: it asks there, and its pane shows it.
 - **What isn't known** is left out rather than guessed: how full the context window is, your

@@ -7,8 +7,9 @@ running while Codex is picked in the settings, and asks it only for what's saved
 of these starts a turn, resumes a session or changes one.
 
 The app-server is a program of its own, beside the Codex you work in. It knows what that one has saved, not
-what it's doing: every session is "not loaded" to it. So a turn with no end saved yet reads as working, and an
-approval Codex waits on you for can't be seen. If it ever does say (the session's `status`), that's taken.
+what it's doing: every session is "not loaded" to it. So a turn with no end saved yet reads as working, unless
+no Codex running now could be at it (codex_programs), and an approval Codex waits on you for can't be seen.
+If it ever does say (the session's `status`), that's taken.
 
 Codex calls the interface experimental, so every field is read defensively: an item or a state agentlens
 doesn't know is skipped, never fatal.
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import providers
+from agentlens.adapters import codex_programs
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, image_marks, short_path
 from agentlens.model import (
     AWAY,
@@ -343,7 +345,7 @@ class Codex:
     @staticmethod
     def _made(thread: dict, turns: list[dict], entries: list[dict] | None = None) -> Reading:
         try:
-            return reading(thread, turns, entries)
+            return reading(thread, turns, entries, codex_programs.may_be_running)
         except (TypeError, ValueError, KeyError, AttributeError) as e:
             # Laid out in a way agentlens doesn't know, as another version of Codex might: the others still show.
             raise Refused(f"agentlens couldn't read one of Codex's sessions: {type(e).__name__}") from e
@@ -358,9 +360,11 @@ def _rows(result: dict) -> list[dict]:
 # Codex's records as agentlens's ----------------------------------------------------------------
 
 
-def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None) -> Reading:
+def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None,
+            may_be_running: Callable[[datetime | None], bool] = lambda began: True) -> Reading:
     """A session from what Codex gives of it: the thread, its turns, oldest first, and its items with their
-    times (thread/items/list), or none to take them from the turns."""
+    times (thread/items/list), or none to take them from the turns. `may_be_running`: whether a turn that began
+    then, with no end saved, could still be under way."""
     created = _seconds(thread.get("createdAt")) or datetime.fromtimestamp(0, timezone.utc)
     updated = _seconds(thread.get("updatedAt")) or created
     turns = [t for t in turns if isinstance(t, dict)]
@@ -387,7 +391,7 @@ def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None) 
               or began.get(str(entry.get("turnId"))) or updated)
         _take(item, at, session, feed)
     _spend(main, turns)
-    turn, turn_at, error = _turn(thread.get("status"), turns, updated)
+    turn, turn_at, error = _turn(thread.get("status"), turns, updated, may_be_running)
     return Reading(session, feed[-EVENT_LIMIT:], turn, turn_at, error, place=CHATS if chat else "")
 
 
@@ -501,7 +505,8 @@ def _spend(main: AgentRun, turns: list[dict]) -> None:
         ended = end if end is not None else start
 
 
-def _turn(status: Any, turns: list[dict], updated: datetime) -> tuple[str, datetime | None, str]:
+def _turn(status: Any, turns: list[dict], updated: datetime,
+          may_be_running: Callable[[datetime | None], bool]) -> tuple[str, datetime | None, str]:
     """How its newest turn stands, since when, and what went wrong in it."""
     last = turns[-1] if turns else {}
     began, ended = _seconds(last.get("startedAt")), _seconds(last.get("completedAt"))
@@ -518,7 +523,10 @@ def _turn(status: Any, turns: list[dict], updated: datetime) -> tuple[str, datet
         error = last.get("error")
         return TURN_FAILED, ended or updated, _line(str(error.get("message") or "") if isinstance(error, dict) else "")
     if ended is None and state in ("inProgress", "interrupted"):
-        # One you stopped has an end. Without one, the Codex that runs it hasn't saved that it ended.
+        # One you stopped has an end. Without one, the Codex that runs it hasn't saved that it ended, or
+        # it was cut off, as by a restart of the computer, and never will.
+        if not may_be_running(began):
+            return TURN_STOPPED, updated, ""
         return TURN_WORKING, began or updated, ""
     if state == "interrupted":
         return TURN_STOPPED, ended, ""

@@ -12,6 +12,12 @@ import pytest
 T0 = datetime(2026, 10, 20, 9, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def a_codex_that_may_be_at_it(monkeypatch):
+    """No test depends on which Codex runs on this computer: one that could be at any unended turn does."""
+    monkeypatch.setattr("agentlens.adapters.codex_programs.may_be_running", lambda began, fresh=False: True)
+
+
 def at(minutes: float) -> str:
     return (T0 + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
 

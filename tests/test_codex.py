@@ -87,6 +87,15 @@ def test_how_its_newest_turn_stands(last, status, expected):
     assert (found.turn, found.error) == expected
 
 
+@pytest.mark.parametrize("status", ["inProgress", "interrupted"])
+def test_a_turn_no_codex_running_now_could_be_at_was_cut_off(status):
+    began, asked = NOW - 5 * M, []
+    found = reading(thread("t-1", began, NOW), [turn("a", began, None, status)], [],
+                    lambda at: bool(asked.append(at)))
+    assert (found.turn, found.turn_at, asked) == (TURN_STOPPED, NOW, [began])
+    assert live.from_reading(found, now=NOW, watching=began).state == live.IDLE
+
+
 def test_missing_fields_and_records_of_a_newer_codex_are_left_out_not_fatal():
     found = reading({"id": "t-1"}, [{}, {"id": "a", "items": None}, "junk"], [
         "junk", {}, {"item": None}, {"item": {"type": "somethingNew", "text": "?"}}, {"item": {"type": "userMessage"}},

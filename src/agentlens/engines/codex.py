@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from agentlens import providers
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, question_event, short_path
-from agentlens.adapters import codex as adapter
+from agentlens.adapters import codex as adapter, codex_programs
 from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool
 from agentlens.engines import Answer, Engine
 from agentlens.model import Event
@@ -50,8 +50,8 @@ NOT_WANTED = ["item/commandExecution/outputDelta", "item/fileChange/outputDelta"
               "rawResponse/completed"]
 NOT_FOUND = ("Codex isn't installed where agentlens looks (your PATH, and on Windows the desktop app). Its program "
              "can be set under Codex in the settings.")
-RUNNING_ELSEWHERE = ("its last turn hasn't ended, so Codex is running it somewhere else (its app, say). Continue it "
-                     "here once that turn is done.")
+RUNNING_ELSEWHERE = ("its last turn hasn't ended, and a Codex that may be running it is open (its app, say). Continue it "
+                     "here once that turn is done, or once you've quit that Codex.")
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
              "chat there again, and typing in both makes two versions of the conversation in one file: use one at a "
              "time.")
@@ -277,12 +277,15 @@ class CodexEngine(Engine):
 
     @staticmethod
     async def _running_elsewhere(client: Any, thread_id: str) -> bool:
-        """Whether the session's last turn has no end saved: whoever runs it hasn't finished it."""
+        """Whether the session's last turn has no end saved, and a Codex that could be at it is running. One cut off,
+        as by a restart of the computer, never gets an end: with nobody at it, it's continued."""
         result = await client.request("thread/turns/list", {"threadId": thread_id, "limit": 1, "sortDirection": "desc",
                                                             "itemsView": "notLoaded"})
         data = result.get("data")
         last = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
-        return bool(last) and not last.get("completedAt") and last.get("status") in ("inProgress", "interrupted")
+        if not last or last.get("completedAt") or last.get("status") not in ("inProgress", "interrupted"):
+            return False
+        return await asyncio.to_thread(codex_programs.may_be_running, adapter._seconds(last.get("startedAt")), True)
 
     def messages(self, client: Any) -> AsyncIterator[Any]:
         return client.said()

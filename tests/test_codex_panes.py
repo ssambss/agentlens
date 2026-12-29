@@ -18,7 +18,7 @@ from textual.widgets import DataTable, Select, Static
 
 from agentlens import config as config_mod, engines, keys as keys_mod, providers, settings_file
 from agentlens.autopilot import NOTE, Decision
-from agentlens.adapters import codex as codex_mod
+from agentlens.adapters import codex as codex_mod, codex_programs
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
 from agentlens.clipboard import PastedImage
 from agentlens.engines import codex as engine_mod
@@ -360,7 +360,7 @@ def test_one_you_continue_is_resumed_and_the_pane_says_once_what_the_codex_app_s
 
 @pytest.mark.parametrize("status", ["inProgress", "interrupted"])
 def test_one_whose_last_turn_has_no_end_saved_isnt_continued_here(tmp_path, status):
-    """Codex runs it somewhere else right now, as in its app: two programs would write to it at once."""
+    """Codex may be running it somewhere else right now, as in its app: two programs would write to it at once."""
     stand_in = StandIn(tmp_path, last_turn={"id": "turn-9", "status": status, "completedAt": None})
 
     async def go():
@@ -368,6 +368,23 @@ def test_one_whose_last_turn_has_no_end_saved_isnt_continued_here(tmp_path, stat
         await d.start("carry on")
         await settle(lambda: d.state == PAUSED)
         assert RUNNING_ELSEWHERE in d.error and not stand_in.asked("thread/resume") and not stand_in.asked("turn/start")
+        await d.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("status", ["inProgress", "interrupted"])
+def test_one_whose_last_turn_was_cut_off_is_continued(tmp_path, monkeypatch, status):
+    """The computer restarted under it: no Codex running now is old enough to be at that turn."""
+    asked = []
+    monkeypatch.setattr(codex_programs, "may_be_running", lambda began, fresh=False: asked.append((began, fresh)))
+    stand_in = StandIn(tmp_path, last_turn={"id": "turn-9", "status": status, "startedAt": 100, "completedAt": None})
+
+    async def go():
+        d = session(stand_in, str(tmp_path), resume="codex-thr-cut")
+        await d.start("carry on")
+        await settle(lambda: replied(d, "You said: carry on"))
+        assert stand_in.asked("thread/resume") and not d.error
+        assert [(began.timestamp(), fresh) for began, fresh in asked] == [(100, True)]
         await d.close()
     asyncio.run(go())
 
