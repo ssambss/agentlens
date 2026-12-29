@@ -9,9 +9,10 @@ from test_driver import app_with_session, done, started, text, until
 from textual.widgets import Checkbox
 
 from agentlens import decisions, journey
-from agentlens.driver import WAITING
+from agentlens.clipboard import PastedImage
+from agentlens.driver import WAITING, PendingRequest
 from agentlens.feed import Palette
-from agentlens.journey import HOW, NOTE, PICTURE
+from agentlens.journey import DISCUSSION, HOW, LEFT, NOTE, PICTURE
 from agentlens.model import Event
 from agentlens.tui import JourneyScreen, journey_parts
 
@@ -45,6 +46,15 @@ The schema is read once.
 
 **Dropped**
 Sharing the cache."""
+
+TALK = """## Discussion: where to keep the schema
+
+**Path**
+1. A file each: 40 ms a read
+2. You asked about two workers
+
+**Decided**
+In memory."""
 
 
 def kinds(work):
@@ -80,7 +90,8 @@ def test_text_beside_a_label_and_a_plain_line_about_a_decision_stay_in_the_block
 
 def test_the_shapes_sessions_are_told_are_the_ones_read():
     found = journey.parse(journey.INSTRUCTION)
-    assert [e.kind for e in found] == [HOW, NOTE, PICTURE]
+    assert [e.kind for e in found] == [HOW, NOTE, PICTURE, DISCUSSION]
+    assert [e.kind for e in journey.parse(journey.SUM_UP)] == [LEFT, DISCUSSION]
     for label in ("Before", "Now", "Flow", "Dropped", "Not touched", "Still open"):
         assert f"**{label}**" in found[2].body
 
@@ -98,6 +109,23 @@ def test_a_full_picture_ends_a_work_and_the_newest_work_is_first():
     assert "one time" in works[1].picture.body and works[0].picture is None  # the corrected one
     assert works[1].title == works[0].title == "faster parsing"
     assert journey.works([]) == []
+
+
+def test_a_discussion_goes_with_the_work_it_leads_to_or_stands_alone_and_the_newest_wording_counts():
+    def of(*replies):
+        return journey.works(e for r in replies for e in journey.parse(r))
+
+    other = TALK.replace("where to keep the schema", "naming")
+    again = TALK.replace("In memory", "On disk")
+    assert [w.title for w in of(TALK, other)] == ["naming", "where to keep the schema"]
+    assert [kinds(w) for w in of(TALK, HOW_1, other, PICTURE_1, TALK)] == [[DISCUSSION], [DISCUSSION, HOW, DISCUSSION,
+                                                                                         PICTURE]]
+    [work] = of(TALK, HOW_1, again)
+    assert kinds(work) == [HOW, DISCUSSION] and "On disk" in work.entries[1].body
+    assert [w.title for w in of(TALK, other, again)] == ["where to keep the schema", "naming"]
+    from rich.console import Group
+
+    assert "Not finished" not in plain(Group(*journey_parts(of(TALK), Palette(), T0.date())))
 
 
 # Where they come from ----------------------------------------------------------------------------------
@@ -125,6 +153,25 @@ def test_what_was_said_before_a_clear_stays_before_what_the_new_transcript_has(t
     feed = [Event(T0 + timedelta(minutes=n), "claude", "", reply)
             for n, reply in ((0, HOW_1), (5, PICTURE_1), (60, HOW_2), (61, NOTE_1))]
     assert [kinds(w) for w in journey.read(path, feed)] == [[HOW, NOTE], [HOW, PICTURE]]
+
+
+def test_where_you_left_off_is_on_top_until_the_session_gets_another_message(tmp_path):
+    left = "## Left off: the cache\n\n**Next**\nMeasure it."
+
+    def at(minute, kind, said):
+        return Event(T0 + timedelta(minutes=minute), kind, said, said)
+
+    feed = [at(0, "claude", HOW_1), at(1, "you", "sum up"), at(2, "claude", f"{left}\n\n{TALK}")]
+    assert [kinds(w) for w in journey.read(None, feed)] == [[LEFT], [HOW, DISCUSSION]]
+    from rich.console import Group
+
+    shown = plain(Group(*journey_parts(journey.read(None, feed), Palette(), T0.date())))
+    assert shown.index("Left off") < shown.index("Measure it") < shown.index("faster parsing")
+    assert [kinds(w) for w in journey.read(None, [*feed, at(3, "you", "go on")])] == [[HOW, DISCUSSION]]
+    path = write_jsonl(tmp_path / "p" / "s3.jsonl", [record(0, HOW_1), record(2, left)])
+    assert [kinds(w) for w in journey.read(path, feed)] == [[LEFT], [HOW, DISCUSSION]]
+    late = [at(9, "tool", "Bash")]  # so long a turn since that the wall no longer has your message
+    assert [kinds(w) for w in journey.read(path, late)] == [[HOW]]
 
 
 def test_records_of_an_unexpected_shape_are_passed_over(tmp_path):
@@ -174,6 +221,40 @@ def test_j_gathers_a_sessions_blocks_and_follows_it(projects, tmp_path):
             await pilot.press("J")  # its key closes it too
             await pilot.pause(0.1)
             assert not isinstance(app.screen, JourneyScreen)
+
+    asyncio.run(go())
+
+
+def test_s_asks_for_a_summary_unless_the_session_has_a_question_open(projects, tmp_path):
+    app, folder, fakes = app_with_session(projects, tmp_path, {"let's think": [text("Sure."), done()],
+                                                              journey.SUM_UP: [text(TALK), done()]})
+    app.config.journey = True
+
+    async def go():
+        async with app.run_test(size=(160, 44)) as pilot:
+            driven = await started(app, pilot, folder, prompt="let's think")
+            await until(pilot, lambda: driven.state == WAITING)
+            app.set_focus(None)
+            app._last_key = driven.key
+            app.action_journey()
+            await until(pilot, lambda: isinstance(app.screen, JourneyScreen) and app.screen.works == [])
+            driven.pending = PendingRequest("question", "", {}, "Which?")
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            assert not any(e.text.startswith("Sum up") for e in driven.events)
+            driven.pending = None
+            pasted = driven.images = [PastedImage("image/png", b"", 1, 1)]
+            await pilot.press("s", "s")  # a second press while it answers asks nothing more
+            screen = app.screen
+            await until(pilot, lambda: driven.state == WAITING and any("Discussion" in e.text for e in driven.events))
+            screen.look()
+            await until(pilot, lambda: "In memory" in screen.query_one("#journey-body").text)
+            assert sum(e.kind == "you" and e.text.startswith("Sum up") for e in driven.events) == 1
+            assert driven.images is pasted and screen._asked is not None
+            screen.SENT_WITHIN = 0
+            screen.look()  # its turn has ended, whether or not it gave a block
+            assert screen._asked is None
+            driven.images = []
 
     asyncio.run(go())
 

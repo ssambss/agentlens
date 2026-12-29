@@ -274,8 +274,9 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield Static(id="set-batch-note", classes="settings-note")
             yield row("Changes", Checkbox("Journey", cfg.journey, compact=True, id="set-journey"))
             yield Static("Each session agentlens runs says how its work changes the project, in short blocks: the how "
-                         "before any code, a note after each change to the structure or the flow, and the full picture "
-                         f"once the work is done. {keys_mod.name('journey')} gathers the selected session's on one "
+                         "before any code, a note after each change to the structure or the flow, the full picture "
+                         "once the work is done, and what a discussion found or decided. "
+                         f"{keys_mod.name('journey')} gathers the selected session's on one "
                          "screen. It never asks what you remember. Sessions are told the blocks' shape in their system "
                          "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
                          "task handed over.",

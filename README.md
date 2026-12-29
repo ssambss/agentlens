@@ -113,7 +113,7 @@ never shows a time.
 | `D` | what [autopilot](#autopilot) answered for you, in every session |
 | `M` | [measures](#measures): whether agentlens takes work off you, the last 7 days next to the 7 before |
 | `b` | what your sessions wait on you to decide, as [decision cards](#decision-cards) to answer from the list, experimental |
-| `J` | the session's [journey](#journey): how its work changed the project, experimental |
+| `J` | the session's [journey](#journey): how its work changed the project and what its discussions came to, experimental |
 | `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
 Drag to select text and Ctrl+C copies it, over SSH too. Links open on click: web pages in
@@ -705,6 +705,8 @@ agentlens runs says it in blocks of a fixed shape:
   plan changes, the whole new how, not only the difference.
 - **A short note** after each change to the structure or the flow: how it is now, and what
   differs from the plan.
+- **A discussion** that found something out or settled something, with or without code: the
+  question, the path there, what was found or decided and why, and what was ruled out.
 - **The full picture** when the whole work is done:
 
 ```
@@ -726,9 +728,18 @@ Sharing the cache between workers.
 ```
 
 `J` gathers a session's blocks on one screen, on the wall or zoomed in: the newest work first,
-its full picture on top, then the how as it is now, the notes in order and the hows it had
-before. Work that leaves the structure and the flow alone, like a small fix, has none, and a
-session is told never to ask what you remember.
+its full picture on top, then the how as it is now, the notes and discussions in order and the
+hows it had before. A discussion that led to no work stands on its own. Work that leaves the
+structure and the flow alone, like a small fix, has none, nor has a question it simply answered,
+and a session is told never to ask what you remember.
+
+`s` on that screen asks the session where you left off, for one you come back to after days: what
+happened last, what waits on you and what's next. That stays on top until the session gets another
+message. The same answer sums up what you've discussed, so it also serves a discussion that faded out
+without a block, or a session that started before you turned this on. It's sent as a message of
+yours: it starts a paused session and costs a turn that reads the whole conversation. It isn't sent
+while the session asks for permission or has a question open, and a decision it waits on is asked
+again at the end.
 
 Turn it on in the settings, under Experimental. Sessions are told the shape as Claude Code starts
 for them: new ones, and those already open from when they next start. A [coordinator](#coordinator)'s
@@ -1108,7 +1119,7 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
   you turn it on.
 - **The journey** adds some more on top of that prompt: the blocks' shapes. The screen reads the
-  session's transcript on your machine, and nothing is sent. Off unless you turn it on.
+  session's transcript on your machine, and nothing is sent unless you ask it for a summary. Off unless you turn it on.
 - **The coordinator**'s lead and its sessions are sessions like the others. What agentlens
   passes between them is the sessions' own replies. Off unless you turn it on.
 - **Goals, not sessions** adds a few paragraphs to what a goal's lead is told, on top of

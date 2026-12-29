@@ -5,7 +5,10 @@ setting on, each session agentlens runs is told in its system prompt (INSTRUCTIO
 shape:
 - the how, before any code: which parts it touches and what will happen differently; again, whole, if it changes;
 - a short note after each change to the structure or the flow;
-- the full picture once the whole work is done: before and now, the flow from start to end, what was dropped.
+- the full picture once the whole work is done: before and now, the flow from start to end, what was dropped;
+- a discussion that found or decided something: the question, the path there, the outcome and why.
+A discussion that only fades out is summed up when you ask for it on the screen (SUM_UP), with where you left off, for
+a session you come back to after days.
 
 The journey screen (J) gathers them from one session, the newest work first, with its full picture on top. They're read
 from the session's transcript when the screen opens, since the wall keeps only a long conversation's end; nothing of
@@ -16,17 +19,43 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from agentlens.model import Event
 
-HOW, NOTE, PICTURE = "how", "note", "picture"
-NAMES = {HOW: "How", NOTE: "Note", PICTURE: "Full picture"}  # what each block's heading starts with
+HOW, NOTE, PICTURE, DISCUSSION, LEFT = "how", "note", "picture", "discussion", "left"
+# What each block's heading starts with.
+NAMES = {HOW: "How", NOTE: "Note", PICTURE: "Full picture", DISCUSSION: "Discussion",
+         LEFT: "Left off"}
 
-# The blocks' shapes in a reply, which INSTRUCTION gives and parse() reads: keep the two in step.
+# The blocks' shapes in a reply, which INSTRUCTION and SUM_UP give and parse() reads: keep them in step.
+_DISCUSSED = """## Discussion: the topic, in a few words
+
+**Question**
+What they set out to find out or settle.
+
+**Path**
+1. Each thing that moved it on, in order: an idea, a fact that turned up, an objection. Six steps at most, a short \
+line each, with the number or name that mattered, and which turns were theirs
+
+**Found**
+What turned out to be true, and how it's known.
+
+**Decided**
+What they settled, not what you recommend.
+
+**Why**
+The reasons that decided it.
+
+**Ruled out**
+What was dropped, and why.
+
+**Still open**
+What nobody has settled or checked."""
+
 INSTRUCTION = """The user directs several sessions at once and doesn't follow each change line by line. They know why \
 they asked and what for; what they lose is how the work changed the project: its parts, what connects to what, and \
 what happens in what order. So when your work changes that, show it in blocks they can take in at a glance. agentlens \
@@ -83,15 +112,46 @@ What stayed as it was.
 **Still open**
 What hasn't been tried or decided.
 
+When a discussion or an exploration has found something out or settled something, with or without any code, sum it up \
+once at that point, so they can find their way back to how you got there. If it goes on and the outcome changes, give \
+the whole block again under the same heading:
+
+""" + _DISCUSSED + """
+
 If they told you their how, correct it only where it's wrong or misses a connection that matters. Never ask what they \
-remember or test them on it. Work that leaves the structure and the flow as they were, like a small fix, a question or \
-a review, gets no block. A block holds only its labels: whatever else you have to say, like a question, a decision \
-you need or commands to try, comes after it, below a line with only ---."""
+remember or test them on it. Work that leaves the structure and the flow as they were, like a small fix or a review, \
+and a question you simply answer get no block. A block holds only its labels: whatever else you have to say, like a \
+question, a decision you need or commands to try, comes after it, below a line with only ---."""
+
+# What the screen's own key sends, for a discussion that ended without a block or a session never told of them.
+SUM_UP = """Sum up what we've discussed in this conversation so far, from the start. Change nothing and look nothing \
+up: use what's already here. The user has been away and wants to pick it up again at a glance, so keep it short: under \
+each bold label one or two lines, or three short points at most, and no paragraphs. Leave out a label with \
+nothing under it, and say plainly what wasn't settled.
+
+First, where you left off:
+
+## Left off: what you were on, in a few words
+
+**Last**
+What was done or said last.
+
+**Waiting on you**
+What needs their answer or their hands.
+
+**Next**
+The first step from here.
+
+Then one block for each topic you discussed that went somewhere, closely related ones together. If you gave a topic's \
+block before, use its heading again. Skip work that has a full picture already. If you were waiting for a decision \
+from them, ask for it again last, below a line with only ---, in the same shape as before.
+
+""" + _DISCUSSED
 
 
 @dataclass(frozen=True)
 class Entry:
-    kind: str  # HOW, NOTE or PICTURE
+    kind: str  # HOW, NOTE, PICTURE, DISCUSSION or LEFT
     title: str  # the work or the change, as its heading says
     body: str  # what's under the heading, as markdown
     at: datetime | None = None
@@ -99,7 +159,7 @@ class Entry:
 
 @dataclass
 class Work:
-    """One piece of work: from its first block to its full picture."""
+    """One piece of work, from its first block to its full picture, or a discussion that hasn't led to any."""
 
     entries: list[Entry] = field(default_factory=list)  # as they came
 
@@ -111,8 +171,13 @@ class Work:
         return next(iter(reversed(self.of(PICTURE))), None)
 
     @property
+    def changes(self) -> bool:
+        """Whether it's work on the project, not only talk."""
+        return any(e.kind not in (DISCUSSION, LEFT) for e in self.entries)
+
+    @property
     def title(self) -> str:
-        """What its full picture calls it, else its newest how, else its first note."""
+        """What its full picture calls it, else its newest how, else its first block."""
         hows = self.of(HOW)
         named = self.picture or (hows[-1] if hows else self.entries[0] if self.entries else None)
         return named.title if named else ""
@@ -121,13 +186,15 @@ class Work:
 # Reading blocks out of replies --------------------------------------------------------------------
 
 _HEADING = re.compile(r"^ {0,3}(?P<level>#{1,6})\s+(?P<text>.+?)\s*#*\s*$")
-_KIND = re.compile(r"^(?:\*\*)?(?P<name>how|note|full picture)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(?P<title>.*)$", re.IGNORECASE)
+_KIND = re.compile(r"^(?:\*\*)?(?P<name>how|note|full picture|discussion|left off)(?:\*\*)?\s*:\s*(?:\*\*)?\s*"
+                   r"(?P<title>.*)$", re.IGNORECASE)
 _LABEL = re.compile(r"^\s*\*\*(?:[^*]+\*\*:?\s*$"  # alone on its line, as told; one of ours may have its text beside it
-                    r"|(?:structure|flow|not touched|different from the plan|before|now|dropped|still open)\b)",
+                    r"|(?:structure|flow|not touched|different from the plan|before|now|dropped|still open"
+                    r"|question|path|found|decided|why|ruled out|last|waiting on you|next)\b)",
                     re.IGNORECASE)
 _FENCE = re.compile(r"^ {0,3}(?P<mark>`{3,}|~{3,})")
 _RULE = re.compile(r"^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$")
-# A decision card follows (decisions.parse), or a decision asked for in other words. "Decision: ..." in plain text is prose.
+# A decision card follows (decisions.parse), or a decision asked for in other words. In plain text it's prose.
 _CARD = re.compile(r"^\s*(?:#+\s*)?(?:\*\*|__)Decision\b|^\s*#+\s*Decision\s*:", re.IGNORECASE)
 _KINDS = {name.casefold(): kind for kind, name in NAMES.items()}
 
@@ -176,11 +243,19 @@ def parse(reply: str, at: datetime | None = None) -> list[Entry]:
 
 def works(entries: Iterable[Entry]) -> list[Work]:
     """The entries by piece of work, the newest first: a work's full picture ends it, and what comes after belongs to
-    the next. A full picture given again straight after one is that one corrected."""
+    the next. A full picture given again straight after one is that one corrected. A discussion belongs to the work it's
+    part of or leads to; one on another topic starts afresh, and one given again replaces what it said before."""
     found: list[Work] = []
     for entry in entries:
+        if entry.kind == DISCUSSION:
+            for work in found:
+                if work.picture is None:
+                    work.entries = [e for e in work.entries
+                                    if e.kind != DISCUSSION or e.title.casefold() != entry.title.casefold()]
+            found = [work for work in found if work.entries]
         last = found[-1] if found else None
-        if last is None or last.picture is not None and entry.kind != PICTURE:
+        if last is None or last.picture is not None and entry.kind != PICTURE \
+                or entry.kind == DISCUSSION and not last.changes:
             found.append(last := Work())
         last.entries.append(entry)
     return found[::-1]
@@ -188,7 +263,7 @@ def works(entries: Iterable[Entry]) -> list[Work]:
 
 # Where the replies come from ------------------------------------------------------------------------
 
-_MARKS = tuple(name.encode() for name in ("how", "note", "full picture"))
+_MARKS = tuple(name.encode() for name in ("how", "note", "full picture", "discussion", "left off"))
 
 
 def transcript_replies(path: Path) -> Iterator[tuple[datetime | None, str]]:
@@ -218,10 +293,11 @@ def transcript_replies(path: Path) -> Iterator[tuple[datetime | None, str]]:
                     yield at, block["text"]
 
 
-def read(path: Path | None, feed: Iterable[Event] = ()) -> list[Work]:
+def read(path: Path | None, feed: Sequence[Event] = ()) -> list[Work]:
     """A session's journey: from its transcript, if there's one here, and from its conversation as the wall has it, for
-    a program or a machine whose transcripts aren't here, for a reply that isn't written yet and for what was said before
-    a /clear, which starts a new transcript."""
+    a program or a machine whose transcripts aren't here, for a reply that isn't written yet and for what was said
+    before a /clear, which starts a new transcript. Where you left off comes first, until
+    the session gets another message. `feed` is all it has, tool calls too: it may start after that message."""
     replies: list[tuple[datetime | None, str]] = []
     if path is not None:
         try:
@@ -234,7 +310,12 @@ def read(path: Path | None, feed: Iterable[Event] = ()) -> list[Work]:
             if e.kind == "claude" and (e.detail or e.text).strip() not in known]
     earlier = [reply for reply in rest if first is not None and reply[0] < first]
     later = [reply for reply in rest if first is None or reply[0] >= first]
-    return works(entry for at, text in [*earlier, *replies, *later] for entry in parse(text, at))
+    entries = [entry for at, text in [*earlier, *replies, *later] for entry in parse(text, at)]
+    left = next((e for e in reversed(entries) if e.kind == LEFT), None)
+    since = left is not None and left.at is not None and bool(feed) and (
+        feed[0].at > left.at or any(e.kind == "you" and e.at > left.at for e in feed))
+    now = [Work([left])] if left and not since else []
+    return [*now, *works(e for e in entries if e.kind != LEFT)]
 
 
 def transcript(root: Path, session_id: str) -> Path | None:

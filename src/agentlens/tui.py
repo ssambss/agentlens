@@ -1843,19 +1843,20 @@ class DecisionsScreen(PacedScreen):
 
 
 def journey_parts(works: list[journey_mod.Work], palette: Palette, today: date) -> list[RenderableType]:
-    """A session's journey, the newest work first. In each: its full picture, then the how as it is now, the notes in
-    the order they came, and the hows it had before."""
+    """A session's journey, the newest work first. In each: its full picture, then the how as it is now, the notes and
+    the discussions in the order they came, and the hows it had before."""
     parts: list[RenderableType] = []
     for work in works:
         hows = work.of(journey_mod.HOW)
         shown = [*([("Full picture", work.picture)] if work.picture else []),
                  *([("The how", hows[-1])] if hows else []),
-                 *[("Note", note) for note in work.of(journey_mod.NOTE)],
+                 *[(journey_mod.NAMES[e.kind], e) for e in work.entries
+                   if e.kind in (journey_mod.NOTE, journey_mod.DISCUSSION, journey_mod.LEFT)],
                  *[("An earlier how", how) for how in reversed(hows[:-1])]]
         if parts:
             parts += [Text(), Rule(style="dim"), Text()]
         parts.append(Text(work.title or "(untitled)", style=f"bold {palette.claude}"))
-        if work.picture is None:
+        if work.picture is None and work.changes:
             parts.append(Text("Not finished: its full picture comes at the end.", style="dim"))
         for label, entry in shown:
             head = Text(label, style=f"bold {palette.you}")
@@ -1871,18 +1872,32 @@ def journey_parts(works: list[journey_mod.Work], palette: Palette, today: date) 
 
 class JourneyScreen(QuietFocusScreen):
     """How a session's work changed the project, gathered from its replies (agentlens.journey): the full picture, the
-    how and the notes along the way. It's read as the screen opens, and again as the session goes on."""
+    how, the notes along the way and what its discussions came to. It's read as the screen opens, and
+    again as the session goes on."""
 
     TITLE = "Journey"
     SUB_TITLE = ""
-    BINDINGS = [Binding("escape", "app.pop_screen", "Back")]
+    BINDINGS = [Binding("escape", "app.pop_screen", "Back"),
+                keys_mod.binding("journey-sum-up", "sum_up", "Where did we leave off?")]
     EVERY = 2.0  # seconds between looks at whether the session has said more
+    SENT_WITHIN = 5.0  # seconds a message may take to show the session as working, on another machine too
 
     def __init__(self, key: str) -> None:
         super().__init__()
         self.key = key
         self.works: list[journey_mod.Work] | None = None  # None: not read yet
         self._read_at: tuple | None = None
+        self._asked: float | None = None  # when you asked where you left off, while it answers
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "sum_up":  # only a session you can type to here
+            return self.app.typeable(self.key) is not None  # type: ignore[attr-defined]
+        return True
+
+    def action_sum_up(self) -> None:
+        if self._asked is None and self.app.ask_journey_summary(self.key):  # type: ignore[attr-defined]
+            self._asked = time.monotonic()
+            self.paint()
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -1900,10 +1915,15 @@ class JourneyScreen(QuietFocusScreen):
     def look(self) -> None:
         """Read it again if the session has said something since."""
         app: AgentlensApp = self.app  # type: ignore[assignment]
+        if self._asked is not None and time.monotonic() - self._asked > self.SENT_WITHIN:
+            driven = app.typeable(self.key)
+            if driven is None or driven.state != WORKING:  # answered, or stopped before it did
+                self._asked = None
+                self.paint()
         session = app.sessions.get(self.key)
         if session is None:
             return  # closed: what was read stays
-        feed = [e for e in session.feed if e.kind == "claude"]
+        feed = list(session.feed)
         at = (app.transcript_id(session), len(feed), feed[-1].at if feed else None)
         if at != self._read_at:
             self._read_at = at
@@ -1925,13 +1945,17 @@ class JourneyScreen(QuietFocusScreen):
         session = app.sessions.get(self.key)
         head = Text((session.label if session else "") or "(untitled)", style="bold")
         head.append("\n")
-        if self.works is None:
+        if self._asked is not None:
+            head.append("Asked where you left off. It shows here once the session has answered.", style="dim")
+        elif self.works is None:
             head.append("Reading its conversation…", style="dim")
         elif self.works:
-            head.append("How its work changed the project, the newest work first.", style="dim")
+            head.append("How its work changed the project and what its discussions came to, the newest first.",
+                        style="dim")
         else:
             head.append("Nothing yet. A session agentlens runs says here how it will do the work, what each step changed, "
-                        "and at the end the full picture. Work that leaves the structure and the flow alone has none.",
+                        "at the end the full picture, and what a discussion found or decided. "
+                        f"{keys_mod.name('journey-sum-up')} asks it where you left off and what you've discussed.",
                         style="dim")
         self.query_one("#journey-head", Static).update(head)
         today = datetime.now(timezone.utc).astimezone().date()
@@ -5959,6 +5983,25 @@ class AgentlensApp(App):
         if session is not None and self.config.journey:
             self.push_screen(JourneyScreen(session.session_id))
 
+    def ask_journey_summary(self, key: str) -> bool:
+        """Ask a session where you left off, as a message of yours. Not while it asks for permission or has a question
+        open, which this would be taken for an answer to; a decision card it's told to give again. What's typed or
+        pasted in its box stays there."""
+        driven = self.typeable(key)
+        if driven is None:
+            return False
+        if driven.pending is not None:
+            self.notify("It has a question open. Answer it first, then ask where you left off.", timeout=6)
+            return False
+        if isinstance(driven, RemoteDriven):
+            if not driven.tell("send", text=journey_mod.SUM_UP, images=[]):
+                self._unreachable(driven)
+                return False
+            return True
+        self._submit(driven, journey_mod.SUM_UP, images=[])
+        self._mark_dirty(key)
+        return True
+
     # Goals, not sessions (experimental) --------------------------------------------------------
 
     def goal_mode(self) -> bool:
@@ -6249,7 +6292,7 @@ class AgentlensApp(App):
              "(experimental, in settings)", self.action_autopilot_rules),
             ("Decisions", "What your sessions wait on you to decide, as cards to answer from the list "
              f"({keys_mod.name('decisions')})", self.action_decisions),
-            ("Journey", "How this session's work changed the project: the full picture, the how and the notes "
+            ("Journey", "How this session's work changed the project, and what its discussions came to "
              f"({keys_mod.name('journey')})", self.action_journey),
             ("Profile", "Your derived working style and stated preferences", self.action_profile),
             ("Rules", "Active rules; mute the ones that don't fit you", self.action_rules),
