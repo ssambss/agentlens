@@ -81,12 +81,11 @@ class Provider:
 
 PROVIDERS = {
     CLAUDE: Provider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES)),
-    CODEX: Provider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES}), {
+    CODEX: Provider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES, USAGE}), {
         LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
                     "not that it waits on an approval.",
         CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",
         SUBAGENTS: "agentlens doesn't read the threads a Codex session starts.",
-        USAGE: "agentlens doesn't ask Codex for your plan's usage.",
         START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
         MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
         APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,

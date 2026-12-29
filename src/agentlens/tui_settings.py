@@ -164,6 +164,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                                compact=True, id="set-cli"))
             yield row("Usage meter", Select(usage, value=cfg.usage_minutes, allow_blank=False, compact=True,
                                             id="set-usage"))
+            whose = row("Meter shows", Select(self._meter_choices(), value=cfg.meter_provider(), allow_blank=False,
+                                              compact=True, id="set-usage-provider"), id="set-usage-provider-row")
+            whose.display = len(cfg.providers) > 1
+            yield whose
             yield row("Budget", Select(budgets, value=cfg.budget_dollars, allow_blank=False, compact=True,
                                        id="set-budget"))
             yield Static("A monthly spending limit, shown in the usage meter. What this PC's sessions cost is "
@@ -463,6 +467,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             self._set("providers", list(event.value))  # type: ignore[arg-type]
             self.query_one("#set-codex-own").display = self._app.config.shows(providers.CODEX)
             self.query_one("#set-codex-drive-row").display = self._app.config.shows(providers.CODEX)
+            self.query_one("#set-usage-provider-row").display = len(self._app.config.providers) > 1
+            select = self.query_one("#set-usage-provider", Select)
+            with select.prevent(Select.Changed):  # showing them changes nothing: your pick is kept for when it's back
+                select.set_options(self._meter_choices())
+                select.value = self._app.config.meter_provider()
+
+    def _meter_choices(self) -> list[tuple[str, str]]:
+        """Whose plan the wall's meter can show: only of those whose sessions do."""
+        return [(f"{providers.get(p).name}'s plan, on the wall", p) for p in self._app.config.providers]
+
+    @on(Select.Changed, "#set-usage-provider")
+    def _usage_provider(self, event: Select.Changed) -> None:
+        if event.value in self._app.config.providers and event.value != self._app.config.meter_provider():
+            self._set("usage_provider", str(event.value))
 
     @on(Select.Changed, "#set-codex-drive")
     def _codex_drive(self, event: Select.Changed) -> None:

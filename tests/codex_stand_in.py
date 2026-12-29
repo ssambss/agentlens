@@ -12,7 +12,8 @@ Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says wha
     {"ask": command}              a command it asks to run first, waiting for agentlens's answer
     {"edit": path}                a file it asks to change first, waiting for the answer
     {"question": text, "options": [labels]}   a question for you, waiting for the answer
-    {"hang": true}                the turn goes on until it's interrupted
+    {"limits": snapshot}          how much of the plan's limits is used, as it tells every program
+    {"hang": true}              the turn goes on until it's interrupted
     {"fail": message}             the turn fails
     {"exit": true}                the program stops
 Everything it's sent goes to the log, a JSON line each.
@@ -117,6 +118,8 @@ def play() -> None:
                             "questions": [{"id": "which", "header": "Which", "question": step["question"],
                                            "isOther": True, "isSecret": False,
                                            "options": [{"label": o, "description": ""} for o in step["options"]]}]}})
+        elif "limits" in step:  # about your account, so with no thread's id
+            say({"method": "account/rateLimits/updated", "params": {"rateLimits": step["limits"]}})
         elif "hang" in step:
             steps.insert(0, step)
             return
