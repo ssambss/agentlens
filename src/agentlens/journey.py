@@ -2,9 +2,9 @@
 
 Notes in a conversation get buried: each says what the last step changed, and nothing adds them up. With the
 setting on, each session agentlens runs is told in its system prompt (INSTRUCTION) to say, in blocks of a fixed
-shape:
+shape, for work big enough to lose track of (an errand like making a repository gets none):
 - the how, before any code: which parts it touches and what will happen differently; again, whole, if it changes;
-- a short note after each change to the structure or the flow;
+- a short note after each change to the structure or the flow, unless it's all done in one go;
 - the full picture once the whole work is done: before and now, the flow from start to end, what was dropped;
 - a long discussion, once it has come to something: the question, the path there, the outcome and why. Not a brief one
   or a plain decision, which your own message already says.
@@ -64,8 +64,13 @@ gathers the blocks of a session on one screen, so give each exactly its shape: t
 their line, with one or two short lines or a short list under each, and a blank line between them. No tables and no \
 paragraphs. Leave out a label with nothing under it.
 
-Before any code, the how, whether or not they gave you one. If the plan changes on the way, give the whole new how \
-again, not only the difference:
+Most requests get no block at all. Blocks are for work on a project's code big enough to lose track of: several steps \
+that change what its parts are, how they connect or what happens in what order. An errand or a chore gets none, even \
+when it creates something new: making a repository or a folder, installing or configuring something, running commands, \
+git work, a small fix, a review. Do it and say in a sentence or two what you did. When in doubt, give no block.
+
+For work that is big enough, before any code, the how, whether or not they gave you one. If the plan changes on the \
+way, give the whole new how again, not only the difference:
 
 ## How: the work, in a few words
 
@@ -78,7 +83,8 @@ What will happen, in what order.
 **Not touched**
 What they might expect to change that won't.
 
-After each change to the structure or the flow, a short note, first in your reply:
+After each change to the structure or the flow on the way, a short note, first in your reply. Work done in one go \
+gets no note, since its full picture says the same:
 
 ## Note: the change, in a few words
 
@@ -91,7 +97,7 @@ one step → the next → the last
 **Different from the plan**
 What differs from the how, or: Nothing.
 
-When the whole piece of work is finished, the full picture, once, as well as the notes:
+When the whole piece of work is finished, the full picture, once:
 
 ## Full picture: the work, in a few words
 
@@ -124,9 +130,9 @@ heading:
 """ + _DISCUSSED + """
 
 If they told you their how, correct it only where it's wrong or misses a connection that matters. Never ask what they \
-remember or test them on it. Work that leaves the structure and the flow as they were, like a small fix or a review, \
-and a question you simply answer get no block. A block holds only its labels: whatever else you have to say, like a \
-question, a decision you need or commands to try, comes after it, below a line with only ---."""
+remember or test them on it. A question you simply answer gets no block. A block holds only its labels: \
+whatever else you have to say, like a question, a decision you need or commands to try, comes after it, below a line \
+with only ---."""
 
 # What the screen's own key sends, for a discussion that ended without a block or a session never told of them.
 SUM_UP = """Sum up what we've discussed in this conversation so far, from the start. Change nothing and look nothing \

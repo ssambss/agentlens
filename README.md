@@ -737,7 +737,8 @@ Sharing the cache between workers.
 `J` gathers a session's blocks on one screen, on the wall or zoomed in: the newest work first,
 its full picture on top, then the how as it is now, the notes and discussions in order and the
 hows it had before. A discussion that led to no work stands on its own. Work that leaves the
-structure and the flow alone, like a small fix, has none, nor has a question it simply answered,
+structure and the flow alone, like a small fix, has none, nor has an errand, like making a
+repository or installing something, or a question it simply answered,
 and a session is told never to ask what you remember.
 
 `s` on that screen asks the session where you left off, for one you come back to after days: what
