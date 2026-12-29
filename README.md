@@ -113,6 +113,7 @@ never shows a time.
 | `D` | what [autopilot](#autopilot) answered for you, in every session |
 | `M` | [measures](#measures): whether agentlens takes work off you, the last 7 days next to the 7 before |
 | `b` | what your sessions wait on you to decide, as [decision cards](#decision-cards) to answer from the list, experimental |
+| `J` | the session's [journey](#journey): how its work changed the project, experimental |
 | `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
 Drag to select text and Ctrl+C copies it, over SSH too. Links open on click: web pages in
@@ -187,6 +188,7 @@ Everything else is on the settings screen (`,`), saved as you pick:
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
   [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts),
+  the [journey](#journey) of a session, for how its work changed the project,
   [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
   [Codex's sessions](#codexs-sessions) beside Claude Code's, and
   [tasks from other programs](docs/handoffs.md), such as Codex, with the program that does them, off until you
@@ -693,6 +695,49 @@ already open from when they next start, as they all do when you reopen agentlens
 nothing is told and nothing is listed, and sessions work as before. Only the sessions
 agentlens runs have cards. Sessions in a terminal or an editor stay as they are.
 
+### Journey
+
+When agents work fast you still know why you asked and what for. What you lose is how it changed
+the project, since each reply tells you only the last step. With the journey on, each session
+agentlens runs says it in blocks of a fixed shape:
+
+- **The how**, before any code: which parts it touches and what will happen differently. If the
+  plan changes, the whole new how, not only the difference.
+- **A short note** after each change to the structure or the flow: how it is now, and what
+  differs from the plan.
+- **The full picture** when the whole work is done:
+
+```
+## Full picture: faster parsing
+
+**Before**
+Each file read the schema again.
+
+**Now**
+The schema is read once and kept.
+
+**Flow**
+1. Open the project
+2. Read the schema
+3. Parse each file
+
+**Dropped**
+Sharing the cache between workers.
+```
+
+`J` gathers a session's blocks on one screen, on the wall or zoomed in: the newest work first,
+its full picture on top, then the how as it is now, the notes in order and the hows it had
+before. Work that leaves the structure and the flow alone, like a small fix, has none, and a
+session is told never to ask what you remember.
+
+Turn it on in the settings, under Experimental. Sessions are told the shape as Claude Code starts
+for them: new ones, and those already open from when they next start. A [coordinator](#coordinator)'s
+goal and its sessions aren't told, since they report to the lead, nor are sessions that do a task
+handed over to them. The screen reads the session's whole
+transcript when you open it, so the early notes of a long session are there too, and keeps nothing
+of its own. For a session on another machine, or Codex's, it has what the wall has of the
+conversation. It covers one session: work spread over several has a journey in each.
+
 ### Batched alerts
 
 With decision cards on, each session that starts needing you calls you at once: a bell, and a
@@ -1062,6 +1107,8 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 - **Decision cards** add a few paragraphs to what the sessions agentlens runs are told, on
   top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
   you turn it on.
+- **The journey** adds some more on top of that prompt: the blocks' shapes. The screen reads the
+  session's transcript on your machine, and nothing is sent. Off unless you turn it on.
 - **The coordinator**'s lead and its sessions are sessions like the others. What agentlens
   passes between them is the sessions' own replies. Off unless you turn it on.
 - **Goals, not sessions** adds a few paragraphs to what a goal's lead is told, on top of
@@ -1108,6 +1155,7 @@ preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME
 live.py     open sessions + transcript tails, as live state
 read.py     the sessions needing you that you've already read (~/.agentlens/read.json)
 other_panes.py  other programs' sessions agentlens runs, to bring back (~/.agentlens/other-panes.json)
+journey.py  how a session's work changed the project, gathered from its replies (experimental)
 feed.py     how activity reads: conversation blocks, markdown, folded tool calls, questions and answers
 subagent_map.py  the zoom view's map: subagents in waves, nested under who launched them
 tui.py      the app

@@ -132,6 +132,8 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
                "decision cards in settings)"),
         Action("decision-type", "i", "in Decisions: type your own answer to the card you're on",
                frozenset({"decisions"})),
+        Action("journey", "J", "the selected session's journey: how its work changed the project, with the full picture, "
+               "the how and the notes along the way (experimental, in settings)"),
         Action("jump", "j", "go to a session that needs you: the newest alert first, then each in turn"),
         Fixed("ctrl+p", "search all commands by name"),
         Action("show-keys", "question_mark", "this list"),

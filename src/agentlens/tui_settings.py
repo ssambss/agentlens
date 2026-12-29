@@ -44,7 +44,7 @@ CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": 
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
               "set-decision-cards": "decision_cards", "set-autopilot-learns": "autopilot_learns",
-              "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs"}
+              "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs", "set-journey": "journey"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
 BORDER_SAMPLE = [("selected", "selected"), ("question", "needs you"), ("working", "working"),
@@ -272,6 +272,14 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             times.display = picked == AT_TIMES
             yield times
             yield Static(id="set-batch-note", classes="settings-note")
+            yield row("Changes", Checkbox("Journey", cfg.journey, compact=True, id="set-journey"))
+            yield Static("Each session agentlens runs says how its work changes the project, in short blocks: the how "
+                         "before any code, a note after each change to the structure or the flow, and the full picture "
+                         f"once the work is done. {keys_mod.name('journey')} gathers the selected session's on one "
+                         "screen. It never asks what you remember. Sessions are told the blocks' shape in their system "
+                         "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
+                         "task handed over.",
+                         classes="settings-note")
             yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
                                             id="set-goal-wall", disabled=not cfg.coordinator))
             yield Static("With the coordinator on, a goal shows on the wall as its lead's pane, with a line for each "

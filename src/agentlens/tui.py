@@ -17,13 +17,14 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 from rich.console import Group, RenderableType
 from rich.padding import Padding
+from rich.rule import Rule
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -56,7 +57,7 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import engines as engines_mod, learned as learned_mod
-from agentlens import link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
+from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
 from agentlens.adapters import claude_transcripts
@@ -107,7 +108,7 @@ from agentlens.tui_attention import AttentionScreen
 from agentlens.tui_learned import LearnedScreen
 from agentlens.tui_keys import KeysScreen
 from agentlens.tui_settings import SettingsScreen
-from agentlens.feed import Palette, activity_log, conversation, palette_from
+from agentlens.feed import Palette, activity_log, conversation, markdown, palette_from
 from agentlens.frames import PacedScreen
 from agentlens.live import (
     APPROVAL,
@@ -1841,6 +1842,102 @@ class DecisionsScreen(PacedScreen):
         self.app.action_open_session(self.shown[int(event.option.id or 0)].key)  # type: ignore[attr-defined]
 
 
+def journey_parts(works: list[journey_mod.Work], palette: Palette, today: date) -> list[RenderableType]:
+    """A session's journey, the newest work first. In each: its full picture, then the how as it is now, the notes in
+    the order they came, and the hows it had before."""
+    parts: list[RenderableType] = []
+    for work in works:
+        hows = work.of(journey_mod.HOW)
+        shown = [*([("Full picture", work.picture)] if work.picture else []),
+                 *([("The how", hows[-1])] if hows else []),
+                 *[("Note", note) for note in work.of(journey_mod.NOTE)],
+                 *[("An earlier how", how) for how in reversed(hows[:-1])]]
+        if parts:
+            parts += [Text(), Rule(style="dim"), Text()]
+        parts.append(Text(work.title or "(untitled)", style=f"bold {palette.claude}"))
+        if work.picture is None:
+            parts.append(Text("Not finished: its full picture comes at the end.", style="dim"))
+        for label, entry in shown:
+            head = Text(label, style=f"bold {palette.you}")
+            if entry.title and entry.title != work.title:
+                head.append(f"  {entry.title}", style="bold")
+            if entry.at is not None:
+                local = entry.at.astimezone()
+                head.append(f"  {local:%H:%M}" if local.date() == today else f"  {local:%b %d %H:%M}", style="dim")
+            body = re.sub(r"(?<=\S)[ \t]*$", "  ", entry.body, flags=re.M)  # its lines as written: a label has its own
+            parts += [Text(), head, Text(), Padding(markdown(body, palette.code_theme), (0, 0, 0, CARD_INDENT))]
+    return parts
+
+
+class JourneyScreen(QuietFocusScreen):
+    """How a session's work changed the project, gathered from its replies (agentlens.journey): the full picture, the
+    how and the notes along the way. It's read as the screen opens, and again as the session goes on."""
+
+    TITLE = "Journey"
+    SUB_TITLE = ""
+    BINDINGS = [Binding("escape", "app.pop_screen", "Back")]
+    EVERY = 2.0  # seconds between looks at whether the session has said more
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self.key = key
+        self.works: list[journey_mod.Work] | None = None  # None: not read yet
+        self._read_at: tuple | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield Static(id="journey-head")
+        with VerticalScroll(classes="reading", id="journey-scroll"):
+            yield Selectable(id="journey-body", classes="reading-body")
+        yield KeyFooter()
+
+    def on_mount(self) -> None:
+        self.query_one("#journey-scroll").focus()
+        self.paint()
+        self.look()
+        self.set_interval(self.EVERY, self.look)
+
+    def look(self) -> None:
+        """Read it again if the session has said something since."""
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        session = app.sessions.get(self.key)
+        if session is None:
+            return  # closed: what was read stays
+        feed = [e for e in session.feed if e.kind == "claude"]
+        at = (app.transcript_id(session), len(feed), feed[-1].at if feed else None)
+        if at != self._read_at:
+            self._read_at = at
+            self._read(app, at[0], feed)
+
+    @work(thread=True, exclusive=True, group="journey")
+    def _read(self, app: AgentlensApp, session_id: str, feed: list[Event]) -> None:
+        found = journey_mod.read(journey_mod.transcript(app.root, session_id), feed)
+        if not get_current_worker().is_cancelled:
+            app.call_from_thread(self.show, found)
+
+    def show(self, works: list[journey_mod.Work]) -> None:
+        if self.is_mounted and works != self.works:
+            self.works = works
+            self.paint()
+
+    def paint(self) -> None:
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        session = app.sessions.get(self.key)
+        head = Text((session.label if session else "") or "(untitled)", style="bold")
+        head.append("\n")
+        if self.works is None:
+            head.append("Reading its conversation…", style="dim")
+        elif self.works:
+            head.append("How its work changed the project, the newest work first.", style="dim")
+        else:
+            head.append("Nothing yet. A session agentlens runs says here how it will do the work, what each step changed, "
+                        "and at the end the full picture. Work that leaves the structure and the flow alone has none.",
+                        style="dim")
+        self.query_one("#journey-head", Static).update(head)
+        today = datetime.now(timezone.utc).astimezone().date()
+        self.query_one("#journey-body", Selectable).show(Group(*journey_parts(self.works or [], app.palette, today)))
+
+
 class UsageScreen(PacedScreen):
     """Your plan's limits as meters, and what Claude Code says is using them (its /usage)."""
 
@@ -2039,6 +2136,7 @@ class AgentlensApp(App):
         #zoom-map { height: 1fr; scrollbar-size-vertical: 1; }
         #zoom-map:focus { background-tint: $foreground 5%; }  /* as the files list shows it has the keys */
         .reading { align-horizontal: center; padding: 1 2; }
+        #journey-head { height: auto; padding: 1 2 0 2; }
         .reading-body { max-width: 110; }
         #loading-text { color: $text-muted; max-width: 110; }
         LoadingIndicator { height: 3; }
@@ -2170,6 +2268,7 @@ class AgentlensApp(App):
         bind("autopilot-log", "autopilot_log", "What autopilot answered", show=False),
         bind("measures", "measures", "Measures", show=False),
         bind("decisions", "decisions", "Decisions", show=False),
+        bind("journey", "journey", "Journey", show=False),
         bind("toggle-sidebar", "toggle_sidebar", "Sidebar", show=False),
         bind("toggle-tools", "toggle_tools", "Tool calls", show=False),
         bind("space-prev", "space(-1)", "Prev space", show=False),
@@ -2429,7 +2528,7 @@ class AgentlensApp(App):
         "bring_here", "choose", "move_to_space", "toggle_filter", "toggle_view", "report", "advise", "history",
         "profile", "rules", "toggle_sidebar", "toggle_tools", "space", "columns", "attach", "refresh", "move",
         "show_keys", "open_folder", "copy_reply", "usage", "jump", "settings", "toggle_working", "new_goal",
-        "decisions",
+        "decisions", "journey",
     }
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -2444,8 +2543,12 @@ class AgentlensApp(App):
             here = self._focused_session(strict=True)
             elsewhere = self._needing - {here.session_id} if here else self._needing
             return bool(elsewhere) and not isinstance(self.screen, ModalScreen)
+        if action == "journey" and isinstance(self.screen, JourneyScreen):
+            return True  # its key closes it too
         on_wall = self.screen is self.screen_stack[0]
         in_zoom = isinstance(self.screen, ZoomScreen)
+        if action == "journey":  # experimental: the settings turn it on
+            return self.config.journey and (on_wall or in_zoom)
         if action in self.WALL_ONLY:
             return on_wall
         if action in self.WALL_OR_ZOOM:
@@ -3013,7 +3116,7 @@ class AgentlensApp(App):
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
         driven.instructions = lambda: [*self._goal_instructions(driven), *self._card_instructions(driven),
-                                       *self._task_instructions(driven)]
+                                       *self._task_instructions(driven), *self._journey_instructions(driven)]
         driven.learned = lambda: learned_mod.for_session(driven.cwd) if self.config.autopilot_learns else []
         self.driven[driven.key] = driven
         if resume and self.coordinator.adopt(driven.key, resume):
@@ -5832,6 +5935,30 @@ class AgentlensApp(App):
             self._drop_batch_toast()  # you've followed it
             self.push_screen(DecisionsScreen())
 
+    # A session's journey (experimental) ----------------------------------------------------------
+
+    def _journey_instructions(self, driven: DrivenSession) -> list[str]:
+        """What a session agentlens runs is told with the journey on, as its Claude Code starts. Not a goal's lead or its
+        sessions, nor one that does a task handed over: those report to the lead, or with a tool of their own."""
+        if not self.config.journey or self._handed_over(driven.key) or self.coordinator.role(driven.key) is not None:
+            return []
+        return [journey_mod.INSTRUCTION]
+
+    def transcript_id(self, session: LiveSession) -> str:
+        """What the session's transcript here is called; "" for one that has none here."""
+        if session.machine or session.provider != providers.CLAUDE:
+            return ""
+        driven = self.driven.get(session.session_id)
+        return (driven.session_id or "") if driven is not None else session.session_id
+
+    def action_journey(self) -> None:
+        if isinstance(self.screen, JourneyScreen):
+            self.pop_screen()
+            return
+        session = self._focused_session()
+        if session is not None and self.config.journey:
+            self.push_screen(JourneyScreen(session.session_id))
+
     # Goals, not sessions (experimental) --------------------------------------------------------
 
     def goal_mode(self) -> bool:
@@ -6122,6 +6249,8 @@ class AgentlensApp(App):
              "(experimental, in settings)", self.action_autopilot_rules),
             ("Decisions", "What your sessions wait on you to decide, as cards to answer from the list "
              f"({keys_mod.name('decisions')})", self.action_decisions),
+            ("Journey", "How this session's work changed the project: the full picture, the how and the notes "
+             f"({keys_mod.name('journey')})", self.action_journey),
             ("Profile", "Your derived working style and stated preferences", self.action_profile),
             ("Rules", "Active rules; mute the ones that don't fit you", self.action_rules),
             ("Go to a session that needs you", f"The newest alert first, then each in turn ({keys_mod.name('jump')})",
@@ -6164,6 +6293,7 @@ class AgentlensApp(App):
         hidden = () if self.config.findings_and_advice else ("Report", "Advise", "Profile", "Rules")
         hidden += () if self.config.coordinator else ("New goal",)
         hidden += () if self.decisions_on() else ("Decisions",)
+        hidden += () if self.config.journey else ("Journey",)
         for title, help_text, callback in commands:
             if title not in hidden:
                 yield SystemCommand(title, help_text, callback)
