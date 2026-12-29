@@ -244,6 +244,8 @@ class DrivenSession:
         # such as a test run it left going, carries on the work and counts as ours.
         self._sent = False
         self._turn_ours = False
+        self._first_waits = False  # start() was given a message, to send once its program runs
+        self._closing = False  # you closed it, maybe while its program was starting
         self._yours_sent = False  # a message of yours, not autopilot's or the coordinator's, since the last turn ended
         self.last_yours: datetime | None = None  # when you last sent it one
         # The coordinator's, for its lead and the sessions it runs: what the session runs with on top of
@@ -297,6 +299,11 @@ class DrivenSession:
         return self.turn_tokens + sum(self._streamed.values()) // 4
 
     @property
+    def message_waits(self) -> bool:
+        """A message is to go once its program has started."""
+        return self._sent or self._first_waits
+
+    @property
     def in_turn(self) -> bool:
         """A turn of the main conversation is under way, until it ends."""
         return self._in_turn
@@ -308,10 +315,14 @@ class DrivenSession:
     async def start(self, first_prompt: str | None = None, images: list[PastedImage] | None = None,
                     note: str = "", by: str = "") -> None:
         """`note` and `by`: as send's, for the first message."""
+        self._first_waits = bool(first_prompt or images)
         try:
             self._client = self.engine.make(self)
             await self.engine.connect(self, self._client)
         except Exception as e:  # noqa: BLE001 - shown in the pane, never fatal to the app
+            if self._closing:
+                self._client = None  # close() shuts it down: a message that waited for it goes nowhere
+                return
             await self._stopped(self._client, f"Couldn't start {self.engine.name}: {e}")
             return
         catalog = await self.engine.commands(self._client)
@@ -482,6 +493,7 @@ class DrivenSession:
                 self._note(f"interrupt failed: {e}", kind="error")
 
     async def close(self) -> None:
+        self._closing = True
         self._stop_waiting()
         for task in (self._reader, self._naming, self._renaming, self._piloting):
             if task is not None:

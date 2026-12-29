@@ -22,7 +22,16 @@ from agentlens.adapters import codex as codex_mod, codex_programs
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
 from agentlens.clipboard import PastedImage
 from agentlens.engines import codex as engine_mod
-from agentlens.engines.codex import CONTINUED, NOT_FOUND, RUNNING_ELSEWHERE, AppServerClient, CodexEngine
+from agentlens.engines.codex import (
+    CONTINUED,
+    GAVE_UP,
+    NOT_FOUND,
+    OPEN_ELSEWHERE,
+    WAITING_FOR_IT,
+    WAITS,
+    AppServerClient,
+    CodexEngine,
+)
 from agentlens.model import AUTOPILOT
 from agentlens.other_panes import OtherPanes
 from agentlens.tui import DrivenPane, ZoomScreen
@@ -359,15 +368,86 @@ def test_one_you_continue_is_resumed_and_the_pane_says_once_what_the_codex_app_s
 
 
 @pytest.mark.parametrize("status", ["inProgress", "interrupted"])
-def test_one_whose_last_turn_has_no_end_saved_isnt_continued_here(tmp_path, status):
+def test_one_whose_last_turn_may_be_running_elsewhere_waits_until_it_cant(tmp_path, monkeypatch, status):
     """Codex may be running it somewhere else right now, as in its app: two programs would write to it at once."""
+    monkeypatch.setattr(engine_mod, "AGAIN_SECONDS", 0.02)
     stand_in = StandIn(tmp_path, last_turn={"id": "turn-9", "status": status, "completedAt": None})
 
     async def go():
         d = session(stand_in, str(tmp_path), resume="codex-thr-busy")
-        await d.start("carry on")
-        await settle(lambda: d.state == PAUSED)
-        assert RUNNING_ELSEWHERE in d.error and not stand_in.asked("thread/resume") and not stand_in.asked("turn/start")
+        starting = asyncio.ensure_future(d.start("carry on"))
+        await settle(lambda: d.detail == WAITING_FOR_IT)
+        await settle(lambda: len(stand_in.asked("thread/turns/list")) > 2)
+        assert not stand_in.asked("thread/resume") and not stand_in.asked("turn/start")
+        monkeypatch.setattr(codex_programs, "may_be_running", lambda began, fresh=False: False)
+        await starting
+        await settle(lambda: replied(d, "You said: carry on"))
+        await d.close()
+    asyncio.run(go())
+
+
+def held(tmp_path, monkeypatch, **kw) -> tuple[StandIn, DrivenSession, Path]:
+    """A paused session another Codex has open, until the file is gone."""
+    monkeypatch.setattr(engine_mod, "AGAIN_SECONDS", 0.02)
+    lock = tmp_path / "held"
+    lock.write_text("", encoding="utf-8")
+    stand_in = StandIn(tmp_path, held=str(lock))
+    d = session(stand_in, str(tmp_path), resume="codex-thr-held", **kw)
+    d.session_id = "codex-thr-held"
+    d.park([])
+    return stand_in, d, lock
+
+
+def test_your_message_waits_while_another_codex_has_the_session_and_goes_once_it_lets_go(tmp_path, monkeypatch):
+    async def go():
+        stand_in, d, lock = held(tmp_path, monkeypatch)
+        sends = [asyncio.ensure_future(d.send("carry on"))]
+        await settle(lambda: d.detail == WAITING_FOR_IT)
+        sends.append(asyncio.ensure_future(d.send("and test it")))  # typed while it waits: it goes too
+        await settle(lambda: len(stand_in.asked("thread/resume")) > 3)
+        assert d.state == WORKING and not stand_in.asked("turn/start") and not d.error
+        assert [e.detail for e in d.events if e.kind == "notice"] == [WAITS]  # said once
+        lock.unlink()
+        await asyncio.gather(*sends)
+        await settle(lambda: d.state == WAITING and sum(e.kind == "claude" for e in d.events) >= 1)
+        assert [t["input"][0]["text"] for t in stand_in.asked("turn/start")] == ["carry on", "and test it"]
+        assert stand_in.runs == 1
+        await d.close()
+    asyncio.run(go())
+
+
+def test_stopping_the_wait_sends_nothing_and_the_next_message_tries_again(tmp_path, monkeypatch):
+    async def go():
+        stand_in, d, lock = held(tmp_path, monkeypatch)
+        sending = asyncio.ensure_future(d.send("carry on"))
+        await settle(lambda: d.detail == WAITING_FOR_IT)
+        await d.interrupt()
+        await sending
+        assert d.state == PAUSED and GAVE_UP in d.error and not stand_in.asked("turn/start")
+        lock.unlink()
+        await d.send("go on")
+        await settle(lambda: replied(d, "You said: go on"))
+        assert [t["input"][0]["text"] for t in stand_in.asked("turn/start")] == ["go on"]
+        await d.close()
+    asyncio.run(go())
+
+
+def test_closing_it_while_it_waits_ends_it(tmp_path, monkeypatch):
+    async def go():
+        stand_in, d, _ = held(tmp_path, monkeypatch)
+        sending = asyncio.ensure_future(d.send("carry on"))
+        await settle(lambda: d.detail == WAITING_FOR_IT)
+        await d.close()
+        await sending
+        assert d.state == "ended" and not d.error and not stand_in.asked("turn/start")
+    asyncio.run(go())
+
+
+def test_started_without_a_message_it_doesnt_wait_and_says_why(tmp_path, monkeypatch):
+    async def go():
+        stand_in, d, _ = held(tmp_path, monkeypatch)
+        await d.wake()
+        assert d.state == PAUSED and OPEN_ELSEWHERE in d.error and len(stand_in.asked("thread/resume")) == 1
         await d.close()
     asyncio.run(go())
 

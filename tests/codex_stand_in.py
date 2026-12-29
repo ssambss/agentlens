@@ -4,6 +4,7 @@
 Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says what it has and does:
   thread: the id thread/start gives (default thr-new)
   last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
+  held: a file: while it's there, another Codex has the session open, and it can't be resumed
   turns: {message text: [steps]}, each step one of
     {"say": text}                 a reply, streamed in two parts
     {"stream": text}              a reply it's still writing: streamed, never finished
@@ -19,6 +20,7 @@ Everything it's sent goes to the log, a JSON line each.
 """
 
 import json
+import os
 import sys
 
 script = json.loads(open(sys.argv[1], encoding="utf-8").read())
@@ -162,6 +164,10 @@ for line in sys.stdin:
     elif method == "thread/start":
         say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in"}})
     elif method == "thread/resume":
+        if script.get("held") and os.path.exists(script["held"]):
+            say({"id": ident, "error": {"code": -32600, "message":
+                                        f"thread {params['threadId']} already has an active writer"}})
+            continue
         thread_id = params["threadId"]
         say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in"}})
     elif method == "thread/turns/list":

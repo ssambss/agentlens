@@ -1073,12 +1073,13 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   you type while it works goes into the turn under way. Its questions come in its reply, and you
   answer by typing: Codex keeps its question tool to programs that take its experimental interface.
   If it waits for your answer instead of ending its turn, the pane says how long it waits.
-- **The Codex app with the same chat.** Codex writes a session to one file, whoever runs it, and
-  doesn't say who has it open. While its last turn has no end saved, something is running it, so
-  agentlens doesn't continue it and says so: continue it once that turn is done. Otherwise
-  agentlens continues it, and says once in the pane that the Codex app shows what happens here
-  only once you open the chat there again, and that typing in both makes two versions of the
-  conversation in one file: use one at a time.
+- **The Codex app with the same chat.** Codex lets one program write to a session at a time, and
+  its app keeps each chat you've opened there until you quit it, its icon by the clock too. If
+  you type into one here meanwhile, the pane says so and your message waits: it goes by itself
+  once the app lets go, and `x` stops waiting, with nothing sent. The same goes for one whose last
+  turn has no end saved, while a Codex that could be running it is open. Once agentlens continues
+  it, the pane says once that the Codex app shows what happens here only once you open the chat
+  there again: use one at a time.
 - **What it doesn't have.** Plans to approve, Codex's own `/` commands, handing it to the
   background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
   it as for Claude Code's.

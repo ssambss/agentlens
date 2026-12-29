@@ -50,11 +50,16 @@ NOT_WANTED = ["item/commandExecution/outputDelta", "item/fileChange/outputDelta"
               "rawResponse/completed"]
 NOT_FOUND = ("Codex isn't installed where agentlens looks (your PATH, and on Windows the desktop app). Its program "
              "can be set under Codex in the settings.")
-RUNNING_ELSEWHERE = ("its last turn hasn't ended, and a Codex that may be running it is open (its app, say). Continue it "
-                     "here once that turn is done, or once you've quit that Codex.")
+OPEN_ELSEWHERE = ("another Codex has this session open (its app, say), and only one can write to it at a time. Quit "
+                  "that Codex, its icon by the clock too, and continue the session here.")
+WAITS = ("Another Codex has this session open (its app, say), and only one can write to it at a time. Quit that Codex, "
+         "its icon by the clock too, and your message goes by itself. Stop the turn here to stop waiting.")
+WAITING_FOR_IT = "waiting for the other Codex to close"
+GAVE_UP = "you stopped waiting for the other Codex to close, so your message wasn't sent."
+HAS_A_WRITER = "already has an active writer"  # Codex 0.179's words for a session another Codex has open
+AGAIN_SECONDS = 2.0  # how often it's asked for again
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
-             "chat there again, and typing in both makes two versions of the conversation in one file: use one at a "
-             "time.")
+             "chat there again. Use one at a time.")
 DENIED = "You didn't allow it"
 
 
@@ -233,6 +238,7 @@ class CodexEngine(Engine):
         self._one_at_a_time = asyncio.Lock()  # a pane asks you one thing at once
         self._output_before: int | None = None  # its output tokens before this turn
         self._told_continued = False
+        self._waits: asyncio.Event | None = None  # while it waits for another Codex to let go: set, it gives up
 
     # Its program ---------------------------------------------------------------------------
 
@@ -251,9 +257,7 @@ class CodexEngine(Engine):
             params["developerInstructions"] = told
         if s.resume:
             thread_id = providers.native_id(providers.CODEX, s.resume)
-            if await self._running_elsewhere(client, thread_id):
-                raise CodexError(RUNNING_ELSEWHERE)
-            result = await client.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **params})
+            result = await self._resume(s, client, {"threadId": thread_id, "excludeTurns": True, **params})
         else:
             result = await client.request("thread/start", params)
         thread = result.get("thread") if isinstance(result.get("thread"), dict) else {}
@@ -274,6 +278,37 @@ class CodexEngine(Engine):
                 at -= 1
             s.events.insert(at, Event(datetime.now(timezone.utc), "notice", CONTINUED[:240], CONTINUED))
             s.on_change(s)
+
+    async def _resume(self, s: DrivenSession, client: Any, params: dict) -> dict:
+        """Resume the session. With another Codex at it, your message waits until that one lets go of it, or you
+        stop the turn; without a message there's nothing to wait with, and it stays paused."""
+        try:
+            while (result := await self._resumed(client, params)) is None:
+                if not s.message_waits:
+                    raise CodexError(OPEN_ELSEWHERE)
+                if self._waits is None:
+                    self._waits = asyncio.Event()
+                    s._note(WAITS)
+                s.doing(WAITING_FOR_IT)
+                try:
+                    await asyncio.wait_for(self._waits.wait(), AGAIN_SECONDS)
+                except asyncio.TimeoutError:
+                    continue
+                raise CodexError(GAVE_UP)
+            return result
+        finally:
+            self._waits = None
+
+    async def _resumed(self, client: Any, params: dict) -> dict | None:
+        """What Codex gives of the session, resumed. None: another Codex has it."""
+        if await self._running_elsewhere(client, params["threadId"]):
+            return None
+        try:
+            return await client.request("thread/resume", params)
+        except Refused as e:
+            if HAS_A_WRITER in str(e):
+                return None
+            raise
 
     @staticmethod
     async def _running_elsewhere(client: Any, thread_id: str) -> bool:
@@ -298,6 +333,9 @@ class CodexEngine(Engine):
         await client.request("turn/start", {"threadId": client.thread_id, "input": content})
 
     async def interrupt(self, client: Any) -> None:
+        if self._waits is not None:
+            self._waits.set()
+            return
         if client.turn_id:
             try:
                 await client.request("turn/interrupt", {"threadId": client.thread_id, "turnId": client.turn_id})
@@ -309,6 +347,8 @@ class CodexEngine(Engine):
         for task in self._asking.values():
             task.cancel()
         self._asking.clear()
+        if self._waits is not None:
+            self._waits.set()
         await client.close()
 
     # What it says ---------------------------------------------------------------------------
