@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -177,6 +178,7 @@ STATE_COLOR = {
 }
 READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
+METER_LEAVES = 16  # columns of its line the usage meter leaves for what else is there, in a narrow terminal
 TASKS_SHOWN = 20  # tasks handed over that the usage screen says what they used of, the newest first
 LEAD_COLORED = ("st-working", "st-background", "st-other")  # a goal's lead takes its own colour in these
 
@@ -609,18 +611,69 @@ class KeyFooter(Footer):
 
 
 class UsageMeter(Static):
-    """Your plan's session and weekly limits, top right of the wall and of a zoomed-in session.
-    Click (or U) for details."""
+    """Your plan's session and weekly limits, top right of the wall and of a zoomed-in session: on the
+    wall the provider's you picked, zoomed in the session's own. Click (or U) for details."""
 
     def on_mount(self) -> None:
-        self.paint()  # a zoom's is new each time; until the first check answers, the last launch's reading
+        # A zoom's is new each time; until the first check answers, the last launch's reading. Once it's laid
+        # out, its line has it painted again, as much of it as there's room for.
+        self.paint()
+
+    @property
+    def provider(self) -> str:
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        return self.screen.provider if isinstance(self.screen, ZoomScreen) else app.config.meter_provider()
+
+    def _room(self) -> int | None:
+        """The columns there are for it in its line, with some left for where you are; None before it's laid out."""
+        line = self.parent.size.width if isinstance(self.parent, Widget) else 0
+        if not line:
+            return None
+        beside = sum(widget.outer_size.width for widget in self.screen.query("#zoom-context") if widget.display)
+        return max(0, line - beside - METER_LEAVES)
 
     def paint(self) -> None:
+        if not self.is_attached:
+            return  # its zoom closed first
         app: AgentlensApp = self.app  # type: ignore[assignment]
-        self.update(usage_mod.meter(app.usage, datetime.now(timezone.utc), app.meter_colors))
+        provider, name = self.provider, app.usage_name(self.provider)
+        if app.config.usage_minutes <= 0 and not app.usages[provider].windows:
+            text = Text()  # the meter is off
+        elif not app.config.shows(provider):  # one agentlens runs still, of a provider you've since turned off
+            text = Text(f"{name} usage off", style="dim")
+        elif providers.get(provider).missing(providers.USAGE):
+            text = Text(f"{name} usage unavailable", style="dim")
+        else:
+            text = usage_mod.meter(app.usages[provider], datetime.now(timezone.utc), app.meter_colors, name=name,
+                                   fit=self._room())
+        self.update(text)
 
     def on_click(self) -> None:
-        self.app.action_usage()  # type: ignore[attr-defined]
+        self.app.action_usage(self.provider)  # type: ignore[attr-defined]
+
+
+class MeterLine(Horizontal):
+    """The line the usage meter is in. The meter goes by this line's width, so it's painted again when that has
+    changed: a resize of the terminal comes before the new layout, and would find the old width."""
+
+    def on_resize(self, event: events.Resize) -> None:
+        for meter in self.query(UsageMeter):
+            meter.paint()
+
+
+class ZoomContext(Static):
+    """A zoomed-in session's model and context window, left of the usage meter, which has the room this leaves."""
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._make_room()
+
+    def on_hide(self, event: events.Hide) -> None:
+        self._make_room()
+
+    def _make_room(self) -> None:
+        if self.is_attached:
+            for meter in self.screen.query(UsageMeter):
+                meter.paint()
 
 
 class Activity(Static):
@@ -812,13 +865,22 @@ class ZoomScreen(QuietFocusScreen):
         self._head_text: tuple[Text, Text] | None = None
         self._context_text: Text | None = None
         self._subs_key: tuple | None = None
+        self._runs_in = ""  # the session's provider, kept for once it's off the wall
+
+    @property
+    def provider(self) -> str:
+        """The program the session runs in, whose plan's usage shows here."""
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        if (session := app.sessions.get(self.session_id)) is not None:
+            self._runs_in = session.provider
+        return self._runs_in or app.config.meter_provider()
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with Vertical(id="zoom-head"):
-            with Horizontal(id="zoom-head-top"):
+            with MeterLine(id="zoom-head-top"):
                 yield Static(id="zoom-where")
-                yield Static(id="zoom-context")
+                yield ZoomContext(id="zoom-context")
                 yield UsageMeter(id="zoom-usage")
             yield Static(id="zoom-title")
         with Horizontal(id="zoom-row"):
@@ -1963,11 +2025,15 @@ class JourneyScreen(QuietFocusScreen):
 
 
 class UsageScreen(PacedScreen):
-    """Your plan's limits as meters, and what Claude Code says is using them (its /usage)."""
+    """One provider's plan limits as meters, and for Claude Code what it says is using them (its /usage)."""
 
     TITLE = "Usage"
     SUB_TITLE = ""
     BINDINGS = [Binding("escape", "app.pop_screen", "Back"), bind("refresh", "check", "Check now")]
+
+    def __init__(self, provider: str = providers.CLAUDE) -> None:
+        super().__init__()
+        self.provider = provider  # the one whose meter you came from, for as long as it's open
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -1978,21 +2044,25 @@ class UsageScreen(PacedScreen):
     def on_mount(self) -> None:
         self.paint()
         app: AgentlensApp = self.app  # type: ignore[assignment]
-        checked = app.usage.checked
-        if checked is None or app.usage.last_run or datetime.now(timezone.utc) - checked > timedelta(minutes=1):
-            app.refresh_usage()
+        usage = app.usages[self.provider]
+        if (usage.checked is None or usage.last_run
+                or datetime.now(timezone.utc) - usage.checked > timedelta(minutes=1)):
+            app.refresh_usage(self.provider)
 
     def action_check(self) -> None:
-        self.app.refresh_usage()  # type: ignore[attr-defined]
+        self.app.refresh_usage(self.provider)  # type: ignore[attr-defined]
         self.paint()
 
     def paint(self) -> None:
         app: AgentlensApp = self.app  # type: ignore[assignment]
-        usage, now = app.usage, datetime.now(timezone.utc)
+        usage, now = app.usages[self.provider], datetime.now(timezone.utc)
+        program, claude = providers.get(self.provider).name, self.provider == providers.CLAUDE
+        checking = self.provider in app.usage_asking
         text = Text()
-        text.append("Plan usage\n", style="bold")
-        if app.usage_checking:
-            text.append("Asking Claude Code…\n", style="italic dim")
+        text.append("Plan usage" + (f" · {name}" if (name := app.usage_name(self.provider)) else "") + "\n",
+                    style="bold")
+        if checking:
+            text.append(f"Asking {program}…\n", style="italic dim")
         windows = usage.ordered()
         width = max((len(w.title) for w in windows), default=0) + 2
         for w in windows:
@@ -2006,23 +2076,25 @@ class UsageScreen(PacedScreen):
             if w.detail:
                 text.append(f"  {w.detail}", style="dim")
             when = usage_mod.resets_text(w, now)
-            if when:
+            if w.expired(now):
+                text.append("  has reset since this was read", style="dim")
+            elif when:
                 text.append(f"  resets {when}", style="dim")
-        if not windows and not app.usage_checking:
+        if not windows and not checking:
             text.append("\nNo plan limits to show." if usage.checked else "\nNot checked yet.", style="dim")
         if usage.error:
-            text.append(f"\n\nCouldn't ask Claude Code: {usage.error}", style=app.palette.error)
+            text.append(f"\n\nCouldn't ask {program}: {usage.error}", style=app.palette.error)
         if usage.notes:
             text.append("\n\n")
             for line in usage.notes:
                 heading = line.strip().endswith("?") or line.startswith("Last ")
                 text.append(line + "\n", style="bold" if heading else "")
-        if app.machines:
+        if app.machines and claude:  # their readings and what they spent are Claude Code's
             text.append("\n\nYour other machines\n", style="bold")
             for machine in app.machines.values():
                 text.append(f"\n{machine.name.ljust(width)}", style="bold")
                 text.append(*self._machine_line(machine, now))
-        on = f" on {app.usage_from}" if app.usage_from else ""
+        on = f" on {app.usage_from}" if app.usage_from and claude else ""
         checked = f"Checked {usage.checked.astimezone():%H:%M}{on}. " if usage.checked else ""
         if usage.checked and usage.last_run:
             checked = f"These are from when agentlens last ran ({usage.checked.astimezone():%b %d, %H:%M}). "
@@ -2035,15 +2107,30 @@ class UsageScreen(PacedScreen):
                  if app.usage_on() else "The meter is off (usage_minutes: 0 in the settings file)"
                  if app.config.usage_minutes <= 0 else "The meter is off: it's Claude Code's, whose sessions you "
                  "don't have on the wall")
-        text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
-                    f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
-                    f"{keys_mod.name('refresh')} checks now.", style="dim")
+        if claude:
+            text.append(f"\n{checked}From your own Claude Code's /usage: no model call, nothing from your sessions "
+                        f"is sent. {every}. Sessions agentlens runs update the session meter as they work. "
+                        f"{keys_mod.name('refresh')} checks now.", style="dim")
+        else:
+            text.append(f"\n\n{checked}{self._about_other(app, program)}", style="dim")
         if app.handoffs is not None:
             self._tasks(text, app.handoffs)
         try:
             self.query_one("#body", Static).update(text)
         except NoMatches:
             pass
+
+    def _about_other(self, app: AgentlensApp, program: str) -> str:
+        """Where a provider's reading besides Claude Code's comes from, and when it's asked again."""
+        if why := providers.get(self.provider).missing(providers.USAGE):
+            return why
+        if not app.config.shows(self.provider):
+            return f"{program}'s sessions aren't picked in the settings, so agentlens doesn't ask it."
+        every = (f"agentlens asks again every {app.config.usage_minutes:g} min" if app.usage_on(self.provider)
+                 else "The meter is off (usage_minutes: 0 in the settings file)")
+        return (f"From your own {program}, which asks for your plan's limits with its own sign-in: no model call, "
+                f"nothing from your sessions is sent, and tokens aren't counted into it. {every}. Its sessions that "
+                f"agentlens runs update it as they work. {keys_mod.name('refresh')} checks now.")
 
     def _tasks(self, text: Text, record: handoffs_mod.Handoffs) -> None:
         """What the tasks handed over used, the newest first, as their programs reported it: apart from your plan's
@@ -2137,7 +2224,8 @@ class AgentlensApp(App):
            Where you are has a widget of its own, so the counts are what gives way. */
         #topbar #summary { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
         #where { width: auto; max-width: 75%; height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
-        #usage-meter { width: auto; height: 1; padding: 0 1; }
+        /* Docked, here and zoomed in: in a narrow terminal the rest of the line gives way, not the meter. */
+        #usage-meter { dock: right; width: auto; max-width: 100%; height: 1; padding: 0 1; }
         #activity { width: auto; max-width: 60%; height: 1; padding: 0 1; display: none; }
         #grid { layout: grid; grid-size: 2; grid-gutter: 0 1; padding: 0 1; }
         SessionPane { border: round $panel-lighten-2; padding: 0 1; height: 1fr; min-height: 8; }
@@ -2151,7 +2239,7 @@ class AgentlensApp(App):
         #zoom-head-top { height: 1; }
         #zoom-where { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
         #zoom-context { width: auto; height: 1; padding-left: 2; }
-        #zoom-usage { width: auto; height: 1; padding-left: 2; }
+        #zoom-usage { dock: right; width: auto; max-width: 100%; height: 1; padding-left: 2; }
         #zoom-title { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
         #zoom-main { width: 2fr; padding: 1 2; align-horizontal: center; border-right: solid $panel-lighten-1; }
         #zoom-main .feed-body { max-width: 104; }
@@ -2382,11 +2470,14 @@ class AgentlensApp(App):
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
-        # Your plan's limits, from /usage and sessions' rate-limit events. Until the first check answers
-        # (seconds, where starting `claude` is slow), the meter shows the last launch's, dimmed.
-        self.usage = (usage_mod.load_cached(datetime.now(timezone.utc)) if self.usage_on()
-                      else usage_mod.Usage())
-        self.usage_checking = False
+        # Your plans' limits, each provider's its own: Claude Code's from /usage and sessions' rate-limit events,
+        # Codex's from its app-server. Until the first check answers (seconds, where starting `claude` is slow),
+        # the meter shows the last launch's, dimmed. `usage` is Claude Code's.
+        self.usages: defaultdict[str, usage_mod.Usage] = defaultdict(usage_mod.Usage)
+        for name in providers.PROVIDERS:
+            if self.usage_on(name):
+                self.usages[name] = usage_mod.load_cached(datetime.now(timezone.utc), usage_mod.cache_path(name))
+        self.usage_asking: set[str] = set()  # the providers being asked right now
         self._usage_timed = False  # the first check's time is in the startup timings
         # When the plan's windows last changed (a check, a session's rate-limit event, or another machine's
         # reading), the machine whose /usage the reading is from ("" for this one), and when another machine
@@ -2483,7 +2574,7 @@ class AgentlensApp(App):
         with Horizontal(id="body-row"):
             yield Sidebar(classes="" if self.config.sidebar else "hidden")
             with Vertical(id="main"):
-                with Horizontal(id="topbar"):
+                with MeterLine(id="topbar"):
                     yield Static(id="summary")
                     yield Static(id="where")  # the space you're in, and what a filter hides
                     yield Activity(id="activity")
@@ -2672,6 +2763,7 @@ class AgentlensApp(App):
         self._batch_changed()  # when the next batch is, as the file says now
         if {"providers", "codex_path", "drive"} & set(names):
             self._providers_changed()
+        self._paint_usage()  # whose plan the wall's meter shows
         self.action_refresh()
         if tell:
             self.notify(f"Took what you changed in it: {', '.join(names)}.", title="Settings file", timeout=4)
@@ -2732,8 +2824,11 @@ class AgentlensApp(App):
             self._forget_old_sessions()
         elif name in ("usage_minutes", "budget_dollars"):
             self._schedule_usage()
-            if self.usage_on():
-                self.refresh_usage()
+            for provider in self.config.providers if name == "usage_minutes" else [providers.CLAUDE]:
+                if self.usage_on(provider):  # the budget is Claude Code's alone
+                    self.refresh_usage(provider)
+        elif name == "usage_provider":
+            self._paint_usage()
         elif name in ("providers", "codex_path", "drive"):
             self._providers_changed()
             self.action_refresh()
@@ -3005,6 +3100,8 @@ class AgentlensApp(App):
         if reader is not self.codex:
             return  # turned off, or its program changed, since
         self._codex_reading = False
+        if self.usage_on(providers.CODEX) and self.usages[providers.CODEX].asked is None:
+            self.refresh_usage(providers.CODEX)  # the first check, once its sessions needn't wait for it
         if error:
             self._codex_retry = time.monotonic() + READ_ONLY_RETRY
             if error != self._codex_error:  # once, not at every try
@@ -3028,12 +3125,15 @@ class AgentlensApp(App):
         if reader is not None:
             self.run_worker(reader.close, thread=True, group="codex-close", exclusive=False)
         self._schedule_usage()
+        # Codex's reading starts over with its reader: an answer still to come is the old one's, and isn't taken.
+        self.usages[providers.CODEX] = usage_mod.Usage()
+        self._usage_asked(providers.CODEX)
         if not self.config.shows(providers.CLAUDE):
             self._monitored = []  # the ones agentlens runs stay: they're yours to close
             self.usage = usage_mod.Usage()
-            self._paint_usage()
         elif self.usage_on() and not self.usage.windows:
             self.refresh_usage()
+        self._paint_usage()
         self._apply(self._monitored, datetime.now(timezone.utc), listed=False)
         self._repaint()  # every pane says whose it is once there are two
 
@@ -3131,7 +3231,8 @@ class AgentlensApp(App):
             return None
         driven = DrivenSession(
             cwd, resume=resume, permission_mode=mode or self.config.default_mode, model=model or None,
-            on_change=self._driven_changed, on_rate_limit=self._rate_limit_seen, cli_path=self.config.cli_path,
+            on_change=self._driven_changed, on_rate_limit=lambda windows: self._rate_limit_seen(windows, provider),
+            cli_path=self.config.cli_path,
             client_factory=self.client_factory, decide=self.decide, on_pilot=self._autopilot_decided,
             autopilot=own_autopilot if own_autopilot in autopilot_mod.LEVELS else self.config.autopilot,
             engine=None if provider == providers.CLAUDE else self._engine(provider),
@@ -3545,7 +3646,8 @@ class AgentlensApp(App):
         if p is None and local is not None:
             # Commands that mean something else here than in a terminal: agentlens does them.
             if local.name == "usage":
-                self.action_usage()
+                # Another machine's sessions are Claude Code's.
+                self.action_usage(providers.CLAUDE if isinstance(driven, RemoteDriven) else driven.provider)
             elif local.name == "exit":
                 self._close_driven(driven)
             return
@@ -5087,8 +5189,8 @@ class AgentlensApp(App):
         for machine in self.machines.values():  # one that isn't connected: its sessions aren't on the wall
             if machine.status == remote_mod.FAILED:
                 text.append("  ·  ")
-                text.append(f"can't reach {machine.name}",
-                            style=Style(color=self.palette.error, meta={"@click": "app.usage"}))
+                text.append(f"can't reach {machine.name}",  # Claude Code's usage lists the machines, and why
+                            style=Style(color=self.palette.error, meta={"@click": "app.usage('claude')"}))
             elif machine.status == remote_mod.CONNECTING:
                 text.append(f"  ·  connecting to {machine.name}…", style="dim")
         where = Text()
@@ -5603,16 +5705,42 @@ class AgentlensApp(App):
 
     # Plan usage ------------------------------------------------------------------------------
 
-    def usage_on(self) -> bool:
-        """Whether the usage meter is: it's Claude Code's, so not while its sessions aren't picked."""
-        return self.config.usage_minutes > 0 and self.config.shows(providers.CLAUDE)
+    @property
+    def usage(self) -> usage_mod.Usage:
+        """Claude Code's, which the budget, your other machines and a goal's limits go by."""
+        return self.usages[providers.CLAUDE]
+
+    @usage.setter
+    def usage(self, usage: usage_mod.Usage) -> None:
+        self.usages[providers.CLAUDE] = usage
+
+    @property
+    def usage_checking(self) -> bool:
+        return providers.CLAUDE in self.usage_asking
+
+    def usage_on(self, provider: str = providers.CLAUDE) -> bool:
+        """Whether a provider's usage is checked: not while its sessions aren't picked."""
+        return (self.config.usage_minutes > 0 and self.config.shows(provider)
+                and not providers.get(provider).missing(providers.USAGE))
+
+    def usage_name(self, provider: str) -> str:
+        """Whose plan a meter says it's of: nothing with Claude Code alone, as there's no other."""
+        return "" if self.config.providers == [providers.CLAUDE] == [provider] else providers.get(provider).name
 
     def _schedule_usage(self) -> None:
         if self._usage_timer is not None:
             self._usage_timer.stop()
         self._usage_timer = None
-        if self.usage_on():
-            self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_tick)
+        if any(self.usage_on(provider) for provider in self.config.providers):
+            self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_due)
+
+    def _usage_due(self) -> None:
+        """The timed checks, each provider's by itself. Asking Codex starts no session, so it's asked each time."""
+        for provider in self.config.providers:
+            if provider == providers.CLAUDE:
+                self._usage_tick()
+            elif self.usage_on(provider):
+                self.refresh_usage(provider)
 
     @work(thread=True, exclusive=True, group="usage-tick")
     def _usage_tick(self) -> None:
@@ -5631,13 +5759,50 @@ class AgentlensApp(App):
         if usage_mod.due(self.usage, now, written):
             self.call_from_thread(self.refresh_usage)
 
-    def refresh_usage(self) -> None:
-        if not self.usage_checking:
-            self.usage_checking = True
-            self.usage.asked = datetime.now(timezone.utc)
-            self.start_job("usage", "checking your plan usage", paced=True)
-            self._ask_budgets()
-            self._check_usage()
+    def refresh_usage(self, provider: str = providers.CLAUDE) -> None:
+        """Ask a provider for its plan's usage now: only one whose sessions you picked, and once at a time."""
+        checks = {providers.CLAUDE: self._check_claude, providers.CODEX: self._check_codex}  # add a provider's here
+        if provider in self.usage_asking or not self.config.shows(provider) or provider not in checks:
+            return
+        self.usage_asking.add(provider)
+        self.usages[provider].asked = datetime.now(timezone.utc)
+        checks[provider]()
+
+    def _usage_asked(self, provider: str) -> None:
+        """A check is over: answered, failed, or not wanted any more."""
+        self.usage_asking.discard(provider)
+        self.finish_job("usage" if provider == providers.CLAUDE else f"usage-{provider}")
+
+    def _check_claude(self) -> None:
+        self.start_job("usage", "checking your plan usage", paced=True)
+        self._ask_budgets()
+        self._check_usage()
+
+    def _check_codex(self) -> None:
+        self.start_job(f"usage-{providers.CODEX}", "checking your Codex plan usage", paced=True)
+        self._read_codex_usage(self._codex(), self.usages[providers.CODEX])
+
+    @work(thread=True, exclusive=True, group="usage-codex")
+    def _read_codex_usage(self, reader: Any, usage: usage_mod.Usage) -> None:
+        windows, notes, error = None, [], ""
+        try:
+            windows, notes = reader.limits()
+        except RuntimeError as e:  # adapters.codex.CodexError
+            error = str(e)
+        if self.is_running and not get_current_worker().is_cancelled:
+            self.call_from_thread(self._codex_usage_ready, usage, windows, notes, error)
+
+    def _codex_usage_ready(self, usage: usage_mod.Usage, windows: list[usage_mod.Window] | None, notes: list[str],
+                           error: str) -> None:
+        if usage is not self.usages[providers.CODEX]:
+            return  # turned off, or its program changed, since: this was the old one's
+        self._usage_asked(providers.CODEX)
+        usage.error = error  # what it said before stays, and is dimmed once it's been failing for a while
+        if windows is not None:
+            usage.windows = {w.key: w for w in windows}
+            usage.checked, usage.notes, usage.last_run = datetime.now(timezone.utc), notes, False
+            usage_mod.save_cached(usage, usage_mod.cache_path(providers.CODEX))
+        self._paint_usage()
 
     @work(thread=True, exclusive=True, group="usage")
     def _check_usage(self) -> None:
@@ -5660,8 +5825,9 @@ class AgentlensApp(App):
     def _usage_ready(self, windows: list[usage_mod.Window] | None, notes: list[str], error: str,
                      now: datetime, spent: float | None = None) -> None:
         """`spent`: what this machine's sessions cost this month, counted for the budget; None with no budget."""
-        self.usage_checking = False
-        self.finish_job("usage")
+        self._usage_asked(providers.CLAUDE)
+        if not self.config.shows(providers.CLAUDE):
+            return  # turned off since it was asked
         self.usage.error = error
         self._local_spent = spent
         budget = self._show_budget(now)
@@ -5679,9 +5845,12 @@ class AgentlensApp(App):
                               if k == budget_mod.KEY or k in {x.key for x in windows}}
         self.usage.merge(windows)
 
-    def _rate_limit_seen(self, windows: list[usage_mod.Window]) -> None:
-        """A session agentlens runs heard from Anthropic how much of a limit is used."""
-        if self.usage.merge(windows):
+    def _rate_limit_seen(self, windows: list[usage_mod.Window], provider: str = providers.CLAUDE) -> None:
+        """A session agentlens runs heard from its provider how much of a limit is used: that provider's alone."""
+        if provider != providers.CLAUDE:
+            if self.usage_on(provider) and self.usages[provider].merge(windows):
+                self._paint_usage()
+        elif self.usage.merge(windows):
             self._usage_at = datetime.now(timezone.utc)
             self._paint_usage()
 
@@ -5740,9 +5909,12 @@ class AgentlensApp(App):
             if isinstance(screen, UsageScreen):
                 screen.paint()
 
-    def action_usage(self) -> None:
+    def action_usage(self, provider: str | None = None) -> None:
+        """A provider's usage in full: the one given, else the one whose meter shows where you are."""
         if not isinstance(self.screen, UsageScreen):
-            self.push_screen(UsageScreen())
+            zoom = next((s for s in reversed(self.screen_stack) if isinstance(s, ZoomScreen)), None)
+            self.push_screen(UsageScreen(provider or (zoom.provider if zoom is not None
+                                                      else self.config.meter_provider())))
 
     # What autopilot answered ----------------------------------------------------------------
 

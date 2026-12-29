@@ -67,6 +67,7 @@ class FakeServer:
         self.commands: list[list[str]] = []  # each program it was "started" as
         self.error: Exception | None = None
         self.refuses: set[str] = set()  # threads it can't give
+        self.limits: dict | Exception | None = None  # what account/rateLimits/read gives; None: it doesn't know it
         self.closed = 0
 
     def __call__(self, command: list[str]) -> FakeServer:  # as Codex's `connect`
@@ -81,10 +82,16 @@ class FakeServer:
     def close(self) -> None:
         self.closed += 1
 
-    def call(self, method: str, params: dict) -> dict:
+    def call(self, method: str, params: dict | None) -> dict:
         self.asked.append((method, params))
         if self.error is not None:
             raise self.error
+        if method == "account/rateLimits/read":
+            if self.limits is None:
+                raise Refused("Codex couldn't do account/rateLimits/read: no such method")
+            if isinstance(self.limits, Exception):
+                raise self.limits
+            return self.limits
         if method == "thread/list":
             rows = sorted((t[0] for t in self.threads.values()), key=lambda t: t.get("updatedAt") or 0, reverse=True)
         elif method == "thread/read":
@@ -141,6 +148,8 @@ PROGRAM = textwrap.dedent('''\
             print(json.dumps({"id": 1, "method": "item/commandExecution/requestApproval", "params": {}}))
             print("not json")
             answer = {"result": {"data": [], "nextCursor": None}}
+        elif asked["method"] == "account/rateLimits/read" and "params" not in asked:  # it takes none
+            answer = {"result": {"rateLimits": {"primary": {"usedPercent": 12, "windowDurationMins": 300}}}}
         else:
             answer = {"error": {"code": -32601, "message": "no such method"}}
         print(json.dumps({"id": asked["id"], **answer}), flush=True)

@@ -392,6 +392,9 @@ class CodexEngine(Engine):
             s.on_change(s)
         elif method == "thread/tokenUsage/updated":
             self._count(s, params.get("tokenUsage"))
+        elif method == "account/rateLimits/updated":
+            if windows := adapter.limits_changed(params.get("rateLimits")):
+                s.on_rate_limit(windows)
         elif method == "model/rerouted" and params.get("toModel"):
             s.running_model = str(params["toModel"])
             s.on_change(s)

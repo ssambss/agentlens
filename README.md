@@ -93,8 +93,10 @@ Enter zooms in: the whole conversation, the files the session changed (Enter ope
 in your editor at the line), and a map of its subagents: which ran, which launched which,
 and which ran at the same time. Top right, on the wall and zoomed in, is your plan's
 usage: the 5-hour and weekly limits and when they reset. At launch it shows the last
-reading, dimmed, until Claude Code answers. Left of it, while agentlens is busy in the
-background for more than a moment, a line says with what: reading your sessions or your
+reading, dimmed, until Claude Code answers. In a narrow terminal it shortens, down to the
+limit you're nearest. With [Codex's sessions](#codexs-sessions) on too, it's one provider's at
+a time: the one you pick on the wall, the session's own zoomed in. Left of it, while
+agentlens is busy in the background for more than a moment, a line says with what: reading your sessions or your
 history (with how many of how many), or checking your plan usage. Its bar fills by count,
 or against how long the same job took last time, kept in `~/.agentlens/durations.json`. It
 never shows a time.
@@ -1009,7 +1011,7 @@ runs](#codex-sessions-agentlens-runs)).
 | What a session waits on you for, as it happens | Yes | No | Yes |
 | How full its context window is | Yes | No | No |
 | The map of its subagents | Yes | No | No |
-| Your plan's usage | Yes | No | No |
+| Your plan's usage | Yes | Yes | Yes |
 | Start or continue a session here | Yes | No | Yes |
 | Type into it, stop its turn | Yes | No | Yes |
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
@@ -1037,8 +1039,16 @@ the session here or answer it for you.
   at it, as after a restart of the computer. **An approval or a question Codex waits on you for
   doesn't show**: Codex keeps that to the window it's asked in, so the session looks like it's
   working. One agentlens runs is the exception: it asks there, and its pane shows it.
-- **What isn't known** is left out rather than guessed: how full the context window is, your
-  Codex plan's usage, and its subagents.
+- **Your plan's usage.** With both picked there's still one meter, and it says whose plan it is. On
+  the wall it's Claude Code's unless you pick Codex under *Meter shows* in the settings; zoomed in,
+  it's that of the program the session runs in, read only or not, and Esc brings back the wall's.
+  A click on it, `U` and *check now* there are for the same one. Each is asked, and goes out of
+  date, by itself. Codex's comes from Codex's own program, which asks OpenAI with its own sign-in:
+  agentlens never sees that, and never works the limits out from tokens. When Codex doesn't give it,
+  the meter says *Codex usage unavailable*, and `U` says why. An old reading is dimmed, with
+  the time it's from. The monthly budget is Claude Code's alone.
+- **What isn't known** is left out rather than guessed: how full the context window is, and its
+  subagents.
 - **Whose it is.** With both picked, every pane's border says *Claude Code* or *Codex*, and the
   zoomed view has the session's id as that program knows it. The program and the model are kept
   apart: a model's name doesn't say which program has the session. Two sessions with the same id
@@ -1049,7 +1059,8 @@ the session here or answer it for you.
 
 agentlens gets them from Codex's own program, through the interface it has for other programs
 (`codex app-server`), which Codex calls experimental. agentlens runs one of those in the background
-while Codex is picked, and only then, and asks it for the list of sessions and what's in them. For
+while Codex is picked, and only then, and asks it for the list of sessions, what's in them and your
+plan's limits. For
 the wall and History it never starts a turn or changes a session, and it never touches `~/.codex`
 itself. It finds `codex` on your PATH, or the desktop app's in Windows; another can be set under
 *Codex*. If Codex can't be read, agentlens tells you once, says so in the top line, and tries again
@@ -1130,8 +1141,9 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 
 [Codex's sessions](#codexs-sessions), if you pick them, are read on your machine, and
 agentlens sends nothing of them anywhere. The `codex` it runs for that is OpenAI's own program, and may
-contact OpenAI by itself. A Codex session agentlens runs is Codex's own: what you type into it goes to
-Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
+contact OpenAI by itself. It does when the usage meter checks, every few minutes: it asks OpenAI how much of
+your plan's limits is used, with nothing of your sessions and no turn started. A Codex session
+agentlens runs is Codex's own: what you type into it goes to Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
 
 [Tasks from other programs](docs/handoffs.md) are kept on your machine. The session that does one sends what any
 of your sessions does, and what the program that handed it over reads of it goes where its own conversation does.
@@ -1196,7 +1208,7 @@ version.py  which agentlens this is, from how many commits it has (hatch_build.p
 keys.py     the keys you can change, their presets, and which key each has now
 tui_keys.py the keys list (?), where Enter on a key changes it
 commands.py Claude Code's slash commands for that menu, from the session's own list
-usage.py    your plan's limits, from Claude Code's /usage and sessions' rate-limit events
+usage.py    your plans' limits, each provider's apart: Claude Code's /usage, Codex's app-server, sessions' events
 config.py   app settings and spaces (~/.agentlens/config.yaml)
 settings_file.py  your settings in one file, to set up agentlens on another PC, and nothing of this one
 editor.py   the editors agentlens knows, and opening a file at its line or a folder in yours

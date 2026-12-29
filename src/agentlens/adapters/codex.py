@@ -3,8 +3,8 @@
 That's the interface Codex documents for other programs (https://learn.chatgpt.com/docs/app-server). Its session
 files under ~/.codex aren't documented, so agentlens leaves them alone. agentlens keeps one app-server
 running while Codex is picked in the settings, and asks it only for what's saved: which sessions there are
-(thread/list), their turns (thread/turns/list) and what was said and done in them (thread/items/list). None
-of these starts a turn, resumes a session or changes one.
+(thread/list), their turns (thread/turns/list) and what was said and done in them (thread/items/list), and for
+your plan's limits (account/rateLimits/read). None of these starts a turn, resumes a session or changes one.
 
 The app-server is a program of its own, beside the Codex you work in. It knows what that one has saved, not
 what it's doing: every session is "not loaded" to it. So a turn with no end saved yet reads as working, unless
@@ -51,6 +51,7 @@ from agentlens.model import (
     Session,
     Span,
 )
+from agentlens.usage import Window
 
 ANSWER_SECONDS = 20  # how long a request may take before Codex counts as not answering
 THREADS = 100  # sessions on the wall at most, the last active first
@@ -58,6 +59,7 @@ PAGE = 100
 WALL_TURNS = 50  # of a session's turns, the newest: for its state, and the times of items without their own
 AWAY_AFTER = timedelta(hours=2)  # as for Claude Code's: waiting longer than this, you weren't there
 STDERR_LINES = 10
+PLAN_LIMIT = "codex"  # what Codex calls the plan's own limit, among those it lists by id
 STOP_SECONDS = 2  # how long it gets to quit by itself
 # The Codex desktop app's package. Its `codex` is in its own folder, which isn't on the PATH.
 WINDOWS_PACKAGE = "OpenAI.Codex_"
@@ -124,7 +126,8 @@ class AppServer:
         self._next = 0
         self._closed = False
 
-    def call(self, method: str, params: dict) -> dict:
+    def call(self, method: str, params: dict | None) -> dict:
+        """`params`: None for a method that takes none, which then has none sent."""
         with self._lock:
             if self._closed:
                 raise CodexError("agentlens stopped reading Codex.")
@@ -210,13 +213,13 @@ class AppServer:
         except (OSError, ValueError) as e:
             raise CodexError("Codex stopped.") from e
 
-    def _ask(self, method: str, params: dict) -> dict:
+    def _ask(self, method: str, params: dict | None) -> dict:
         process = self._process
         if process is None:
             raise CodexError("Codex stopped.")
         self._next += 1
         wanted = self._next
-        self._write(process, {"id": wanted, "method": method, "params": params})
+        self._write(process, {"id": wanted, "method": method, **({} if params is None else {"params": params})})
         with self._arrived:
             self._arrived.wait_for(lambda: wanted in self._answers or process.poll() is not None,
                                    self.answer_seconds)
@@ -292,7 +295,12 @@ class Codex:
             raise Refused("Codex didn't give that session.")
         return self._reading(thread)
 
-    def _call(self, method: str, params: dict) -> dict:
+    def limits(self) -> tuple[list[Window], list[str]]:
+        """Your Codex plan's limits, as Codex has them of OpenAI, and what else it says of your plan. It asks with
+        your own sign-in, which agentlens never sees; no session and no turn is needed for it."""
+        return plan_limits(self._call("account/rateLimits/read", None))
+
+    def _call(self, method: str, params: dict | None) -> dict:
         with self._starting:
             if self._closed:
                 raise CodexError("agentlens stopped reading Codex.")
@@ -355,6 +363,72 @@ def _rows(result: dict) -> list[dict]:
     """What one page of an answer lists."""
     data = result.get("data")
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+# Your plan's limits ----------------------------------------------------------------------------
+
+
+def plan_limits(answer: dict) -> tuple[list[Window], list[str]]:
+    """The limits account/rateLimits/read gives: the plan's own (`rateLimits`), then any beside it, as some models
+    have (`rateLimitsByLimitId`). Refused if it has none agentlens knows the layout of: not known isn't none used."""
+    by_id = answer.get("rateLimitsByLimitId")
+    by_id = {str(k): v for k, v in by_id.items() if isinstance(v, dict)} if isinstance(by_id, dict) else {}
+    main = answer.get("rateLimits")
+    main = main if isinstance(main, dict) else by_id.get(PLAN_LIMIT)
+    if main is None:
+        raise Refused("Codex didn't give your plan's limits in a way agentlens knows.")
+    windows = _limit_windows(main, "")
+    for limit_id, snapshot in by_id.items():
+        if limit_id not in (PLAN_LIMIT, str(main.get("limitId") or PLAN_LIMIT)):
+            windows += _limit_windows(snapshot, limit_id)
+    notes = []
+    if plan := str(main.get("planType") or ""):
+        notes.append(f"Plan: {plan.replace('_', ' ')}")
+    if reached := str(main.get("rateLimitReachedType") or ""):
+        notes.append(f"Codex says: {reached.replace('_', ' ')}")
+    credits = main.get("credits")
+    if isinstance(credits, dict) and credits.get("hasCredits"):
+        notes.append("Credits: " + ("unlimited" if credits.get("unlimited") else str(credits.get("balance") or "some")))
+    return windows, notes
+
+
+def limits_changed(snapshot: Any) -> list[Window]:
+    """The windows an account/rateLimits/updated notification has: those of one limit, and only what changed."""
+    if not isinstance(snapshot, dict):
+        return []
+    limit_id = str(snapshot.get("limitId") or PLAN_LIMIT)
+    return _limit_windows(snapshot, "" if limit_id == PLAN_LIMIT else limit_id)
+
+
+def _limit_windows(snapshot: dict, extra: str) -> list[Window]:
+    """`extra`: the limit's id, for one beside the plan's own. A window without its percentage is left out."""
+    found = []
+    for slot in ("primary", "secondary"):
+        window = snapshot.get(slot)
+        percent = window.get("usedPercent") if isinstance(window, dict) else None
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+            continue
+        key, label = _window_name(window.get("windowDurationMins"), slot)
+        if extra:
+            key, label = f"{extra}:{key}", f"{label} ({snapshot.get('limitName') or extra})"
+        used = max(0.0, min(1.0, percent / 100))
+        found.append(Window(key, used, _seconds(window.get("resetsAt")), status="rejected" if used >= 1 else "allowed",
+                            label=label))
+    return found
+
+
+def _window_name(minutes: Any, slot: str) -> tuple[str, str]:
+    """What a window is called, by how long it is: which of the two Codex lists it as doesn't say."""
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        return slot, "Limit" if slot == "primary" else "Second limit"
+    minutes = round(minutes)
+    if abs(minutes - 5 * 60) <= 5:
+        return "five_hour", "Session"
+    if abs(minutes - 7 * 24 * 60) <= 60:
+        return "seven_day", "Week"
+    long = (f"{minutes // 1440} days" if minutes % 1440 == 0 else f"{minutes // 60} hours" if minutes % 60 == 0
+            else f"{minutes} minutes")
+    return f"minutes_{minutes}", long
 
 
 # Codex's records as agentlens's ----------------------------------------------------------------

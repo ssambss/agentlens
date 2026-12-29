@@ -37,7 +37,12 @@ HEADER = """\
 #   you, claude, tool, error, notice: the conversation; card: behind your messages
 # usage_minutes: how often the usage meter (top right) asks your Claude Code's /usage how much
 #   of your plan's limits is used, while Claude Code is at work on this PC: each ask counts as a
-#   Claude Code session of yours. No model call; 0 turns the meter off.
+#   Claude Code session of yours. No model call; 0 turns the meter off. With Codex among `providers`, how often
+#   it's asked for its plan's limits too, which starts no session.
+# usage_provider: whose plan the wall's meter shows, with more than one of `providers` picked: claude, codex. It's
+#   claude unless you pick another, and in a settings file from before there was a choice, so nothing changes. One that
+#   isn't picked gives way to Claude Code, or to the one that is. Zoomed in, the meter is always the session's own
+#   program's. This PC's alone: it isn't in an export.
 # budget_dollars: a monthly spending limit, shown in the meter beside the plan's. What your sessions
 #   cost is estimated from this PC's transcripts at list prices; 0 shows no budget.
 # budget_since: the budget counts from this date (YYYY-MM-DD) if it falls in the month; empty counts the whole month.
@@ -278,6 +283,7 @@ class Config:
     show_times: bool = True
     refresh_seconds: float = 2.0
     usage_minutes: float = 5.0  # how often the usage meter asks your Claude Code (/usage); 0 turns it off
+    usage_provider: str = providers.CLAUDE  # whose plan the wall's meter shows, of those picked: see meter_provider
     budget_dollars: float = 0.0  # the month's spending limit shown in the meter; 0: none, as it is unless you set one
     budget_since: str = "2026-11-22"  # counted from this day, as the old usage model ran until before it
     # How far back History goes, in days: reading every transcript whole took long. 0: all of it.
@@ -328,6 +334,12 @@ class Config:
 
     def shows(self, provider: str) -> bool:
         return provider in self.providers
+
+    def meter_provider(self) -> str:
+        """Whose plan the wall's usage meter shows: your pick while its sessions show, else Claude Code's while
+        they do, else that of the first that does."""
+        wanted = (self.usage_provider, providers.CLAUDE, *self.providers)
+        return next((p for p in wanted if p in self.providers), providers.CLAUDE)
 
     def drives(self, provider: str) -> bool:
         """Whether agentlens runs the provider's sessions: Claude Code's, while they show, and the others you've had
@@ -432,6 +444,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         show_times=bool(data.get("show_times", defaults.show_times)),
         refresh_seconds=float(data.get("refresh_seconds", defaults.refresh_seconds)),
         usage_minutes=_minutes(data.get("usage_minutes"), defaults.usage_minutes),
+        usage_provider=_program(data.get("usage_provider")) or defaults.usage_provider,
         budget_dollars=_dollars(data.get("budget_dollars"), defaults.budget_dollars),
         budget_since=str(data["budget_since"]) if "budget_since" in data else defaults.budget_since,
         history_days=_days(data.get("history_days"), defaults.history_days),

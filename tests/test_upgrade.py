@@ -38,7 +38,7 @@ GOAL = "a1b2c3d4"
 # and the attention log.
 PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
-       "drive": [], "journey": False}  # and nothing else
+       "drive": [], "journey": False, "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
 
 
 @pytest.fixture
@@ -248,5 +248,7 @@ def test_the_prior_versions_files_are_as_that_version_wrote_them():
     assert prior["coordinator"] is True and prior["handoffs"] is False and not set(NEW) & set(prior)
     loaded = config_mod.load(PRIOR / "config.yaml")
     assert (loaded.handoffs, loaded.handoff_projects, loaded.handoff_turns) == (False, [], 0)
+    assert loaded.usage_provider == loaded.meter_provider() == "claude"  # as it was with no such setting
+    assert loaded.usage_minutes == prior["usage_minutes"] == 0  # and a meter turned off stays off
     assert list(coordinator_mod.load(PRIOR / "goals.json")) == [GOAL]
     assert OWN in json.loads((PRIOR / "read.json").read_text(encoding="utf-8"))

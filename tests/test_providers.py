@@ -378,7 +378,7 @@ def test_codex_alone_needs_nothing_of_claude_code(projects, monkeypatch):
     app = AgentlensApp(provider=asked, root=projects, interval=60, config=config_mod.Config(
         providers=[providers.CODEX], usage_minutes=5, driven_sessions=list(driven), history_days=0))
     app.codex_factory = lambda program: Codex("codex", connect=server)
-    monkeypatch.setattr(AgentlensApp, "refresh_usage", lambda self, *a, **k: asked())
+    monkeypatch.setattr(AgentlensApp, "_check_claude", lambda self: asked())  # its /usage; Codex's own is asked
 
     async def steps(app, pilot):
         notes = noted(app)

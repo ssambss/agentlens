@@ -11,6 +11,9 @@ Both sources are your own Claude Code; agentlens never reads or passes credentia
 
 What /usage prints is Claude Code's own wording and can change. Lines that aren't a usage
 window are kept as text and shown as they are, never treated as an error.
+
+Another provider's plan (Codex's, agentlens.adapters.codex) has a Usage of its own, in the same
+windows: each is asked, dated, kept and drawn by itself, and none stands in for another's.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from pathlib import Path
 
 from rich.text import Text
 
+from agentlens import providers
 from agentlens.preferences import home
 from agentlens.terminal import claude_env
 
@@ -58,10 +62,20 @@ class Window:
     def title(self) -> str:
         return self.label or label_for(self.key)
 
+    @property
+    def extra(self) -> bool:
+        """A limit beside the plan's own, as Codex has for some models ("<limit>:<window>"): the meter has it only
+        once it's nearly used, the details always."""
+        return ":" in self.key
+
+    def expired(self, now: datetime) -> bool:
+        """It has reset since it was read, so what was used then isn't what's used now."""
+        return self.resets_at is not None and self.resets_at <= now
+
 
 @dataclass
 class Usage:
-    """What agentlens knows about your plan usage right now."""
+    """What agentlens knows about one provider's plan usage right now."""
 
     windows: dict[str, Window] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)  # the rest of /usage: what's contributing to your limits
@@ -86,8 +100,9 @@ class Usage:
                       key=lambda w: (w.key == "budget", w.key != "five_hour", w.key != "seven_day", w.key))
 
 
-def cache_path() -> Path:
-    return home() / "usage.json"
+def cache_path(provider: str = providers.CLAUDE) -> Path:
+    """Each provider's reading is in a file of its own: Claude Code's where it has always been."""
+    return home() / ("usage.json" if provider == providers.CLAUDE else f"usage-{provider}.json")
 
 
 def save_cached(usage: Usage, path: Path | None = None) -> None:
@@ -279,26 +294,64 @@ def resets_text(w: Window, now: datetime, short: bool = False) -> str:
     return f"{local:%a %H:%M}" if left < timedelta(days=6) else f"{local:%b} {local.day}"
 
 
-def meter(usage: Usage, now: datetime, colors: tuple[str, str, str], width: int = 8) -> Text:
-    """One line for the top of the wall: `Session ████▌░░░ 57% in 2h 10m   Week ▍░░░░░░░ 5% Mon 08:00`."""
+def is_stale(usage: Usage) -> bool:
+    """The last launch's reading, or checks that have failed for a while. An old reading while nothing
+    ran on this PC isn't: the check didn't ask, as nothing here moved the numbers."""
+    return usage.last_run or (usage.checked is not None and usage.asked is not None
+                              and usage.asked - usage.checked > timedelta(minutes=20))
+
+
+def meter(usage: Usage, now: datetime, colors: tuple[str, str, str], width: int = 8, name: str = "",
+          fit: int | None = None) -> Text:
+    """One line for the top of the wall: `Session ████▌░░░ 57% in 2h 10m   Week ▍░░░░░░░ 5% Mon 08:00`.
+    `name`: whose plan it is, said first where that isn't plain; then it also says when there's nothing to show,
+    and how old a stale reading is. `fit`: the columns there are for it. Without room for all of it, it does with
+    shorter bars, then without the reset times, then the bars, and last with only the limit nearest its end."""
+    windows = [w for w in usage.ordered() if not w.extra or w.used >= WARN_AT]
+    if not windows:
+        if not name:
+            return Text(no_wrap=True, overflow="ellipsis")
+        said = ("usage unavailable" if usage.error else "no plan limits" if usage.checked is not None
+                else "usage not known yet")
+        return Text(f"{name} {said}", style="dim", no_wrap=True, overflow="ellipsis")
+    line = _meter_line(usage, windows, now, colors, width, True, name)
+    if fit is None:
+        return line
+    nearest = max(windows, key=lambda w: (w.status == "rejected", w.used))
+    for shown, bars, times in ((windows, width // 2, True), (windows, width // 2, False), (windows, 0, False),
+                               ([nearest], 0, False)):
+        if line.cell_len <= fit:
+            break
+        line = _meter_line(usage, shown, now, colors, bars, times, name)
+    return line
+
+
+def _meter_line(usage: Usage, windows: list[Window], now: datetime, colors: tuple[str, str, str], width: int,
+                times: bool, name: str) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
-    # Dimmed: the last launch's reading, or checks that have failed for a while. An old reading
-    # while nothing ran on this PC isn't: the check didn't ask, as nothing here moved the numbers.
-    stale = usage.last_run or (usage.checked is not None and usage.asked is not None
-                               and usage.asked - usage.checked > timedelta(minutes=20))
-    for i, w in enumerate(usage.ordered()):
+    old = is_stale(usage)
+    if name:
+        text.append(f"{name}  ", style="dim")
+    for i, w in enumerate(windows):
         if i:
             text.append("   ")
+        stale = old or w.expired(now)  # dimmed
         color = level_color(w, colors)
-        filled, empty = bar(w.used, width)
         text.append(f"{w.title} ", style="dim" if stale else "")
-        text.append(filled, style=f"dim {color}" if stale else color)
-        text.append(empty, style="dim")
+        if width:
+            filled, empty = bar(w.used, width)
+            text.append(filled, style=f"dim {color}" if stale else color)
+            text.append(empty, style="dim")
+            text.append(" ")
         pct = "limit reached" if w.status == "rejected" else f"{w.used:.0%}"
-        text.append(f" {pct}", style=f"bold {color}" if w.used >= WARN_AT and not stale else "dim" if stale else "bold")
+        text.append(pct, style=f"bold {color}" if w.used >= WARN_AT and not stale else "dim" if stale else "bold")
         if w.detail:
             text.append(f" {w.detail}", style="dim")
-        when = resets_text(w, now, short=True)
+        when = resets_text(w, now, short=True) if times else ""
         if when:
             text.append(f" {when}", style="dim")
+    if name and old and usage.checked is not None:
+        at = usage.checked.astimezone()
+        text.append(f"  as of {at:%H:%M}" if now - usage.checked < timedelta(hours=20) else f"  as of {at:%b} {at.day}",
+                    style="dim")
     return text
