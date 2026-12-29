@@ -6,8 +6,9 @@ shape:
 - the how, before any code: which parts it touches and what will happen differently; again, whole, if it changes;
 - a short note after each change to the structure or the flow;
 - the full picture once the whole work is done: before and now, the flow from start to end, what was dropped;
-- a discussion that found or decided something: the question, the path there, the outcome and why.
-A discussion that only fades out is summed up when you ask for it on the screen (SUM_UP), with where you left off, for
+- a long discussion, once it has come to something: the question, the path there, the outcome and why. Not a brief one
+  or a plain decision, which your own message already says.
+Any other discussion is summed up when you ask for it on the screen (SUM_UP), with where you left off, for
 a session you come back to after days.
 
 The journey screen (J) gathers them from one session, the newest work first, with its full picture on top. They're read
@@ -112,9 +113,13 @@ What stayed as it was.
 **Still open**
 What hasn't been tried or decided.
 
-When a discussion or an exploration has found something out or settled something, with or without any code, sum it up \
-once at that point, so they can find their way back to how you got there. If it goes on and the outcome changes, give \
-the whole block again under the same heading:
+When a long discussion or exploration has come to its outcome, with or without any code, sum it up once, so they can \
+find their way back to how you got there. It's for a path that would be hard to retrace: several exchanges, or a long \
+investigation, where facts, options or objections changed where it was heading. A brief conversation gets none, nor \
+does a decision they simply state or a proposal they accept or turn down, however important it is: their own message \
+already says it, so just act on it. While the topic is still moving, wait, and when in doubt, leave it out: they can \
+ask for a summary at any time. If you've given one and the outcome changes, give the whole block again under the same \
+heading:
 
 """ + _DISCUSSED + """
 

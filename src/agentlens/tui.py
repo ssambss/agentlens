@@ -2017,7 +2017,7 @@ class JourneyScreen(QuietFocusScreen):
                         style="dim")
         else:
             head.append("Nothing yet. A session agentlens runs says here how it will do the work, what each step changed, "
-                        "at the end the full picture, and what a discussion found or decided. "
+                        "at the end the full picture, and what a long discussion came to. "
                         f"{keys_mod.name('journey-sum-up')} asks it where you left off and what you've discussed.",
                         style="dim")
         self.query_one("#journey-head", Static).update(head)

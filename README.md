@@ -711,8 +711,9 @@ agentlens runs says it in blocks of a fixed shape:
   plan changes, the whole new how, not only the difference.
 - **A short note** after each change to the structure or the flow: how it is now, and what
   differs from the plan.
-- **A discussion** that found something out or settled something, with or without code: the
-  question, the path there, what was found or decided and why, and what was ruled out.
+- **A long discussion** that came to something, with or without code: the question, the path
+  there, what was found or decided and why, and what was ruled out. A brief one, or a decision
+  you simply state, gets none.
 - **The full picture** when the whole work is done:
 
 ```
