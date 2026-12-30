@@ -45,6 +45,7 @@ class Engine:
     the session keeps it, so one that stopped and another started since are told apart."""
 
     provider = providers.CLAUDE
+    program: str | None = None  # the one your settings name for it, if they do and it isn't Claude Code
 
     @property
     def name(self) -> str:

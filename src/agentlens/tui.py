@@ -6097,18 +6097,20 @@ class AgentlensApp(App):
             self.push_screen(LearnedScreen())
 
     def learn_from(self, entry: autopilot_mod.Entry, why: str) -> None:
-        """An answer of autopilot's you marked wrong, with your line on what made it yours: Claude turns it
-        into a rule, merged with the others (agentlens.learned)."""
+        """An answer of autopilot's you marked wrong, with your line on what made it yours: the program its session
+        runs in turns it into a rule, merged with the others (agentlens.learned)."""
         self._learnings += 1
         key = f"learn-{self._learnings}"
         self.start_job(key, "autopilot is learning a rule", paced=True)
-        case = learned_mod.Case(entry.asked, entry.said, why, entry.title, learned_mod.repo_of_where(entry.where))
+        case = learned_mod.Case(entry.asked, entry.said, why, entry.title, learned_mod.repo_of_where(entry.where),
+                                entry.provider)
         self._learn(key, case)
 
     @work(thread=True, group="learn")
     def _learn(self, key: str, case: learned_mod.Case) -> None:
         try:
-            done, failed = learned_mod.learn(case, self._claude()), ""
+            program = self._claude() if case.provider == providers.CLAUDE else self.config.codex_path
+            done, failed = learned_mod.learn(case, program), ""
         except (RuntimeError, OSError, ValueError) as e:
             done, failed = None, str(e) or type(e).__name__
         self.call_from_thread(self._learned, key, done, failed)

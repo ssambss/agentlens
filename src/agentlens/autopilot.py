@@ -1,10 +1,12 @@
-"""Experimental: autopilot, for the sessions agentlens runs. When one finishes a turn, Sonnet reads
+"""Experimental: autopilot, for the sessions agentlens runs. When one finishes a turn, a model reads
 Claude's reply with the session before it and says what you would. Balanced only gives the
 go-aheads. Autonomous runs the session for you, through checking and delivering the work, and leaves
 you the big decisions. Anything it doesn't answer it leaves for you, with a line on what it needs.
 
-Through your own `claude`, with no tools, so it can't read or change anything: it only answers. It
+Through your own `claude` (Sonnet), with no tools, so it can't read or change anything: it only answers. It
 runs in an empty folder of its own, so no project's CLAUDE.md or memory comes with what it reads.
+A Codex session is read by your own `codex` instead, never by Claude (agentlens.asking): the same question,
+with Codex where it says Claude.
 When Claude is only waiting on work it started in the session, such as a test run in the
 background, it answers nothing and the session doesn't call you: the work brings Claude back by
 itself. The session checks that some of that work is still going (agentlens.background): with none,
@@ -36,7 +38,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from agentlens import decisions
+from agentlens import asking, decisions, providers
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, SENT_BACK, Event
 from agentlens.preferences import home, write_whole
 from agentlens.terminal import claude_env
@@ -52,6 +54,7 @@ SESSION_NAME = "agentlens autopilot"  # how its runs show in `claude agents`, so
 # the slowest 5 against 39), and steadier in what it said.
 MODEL = "sonnet"
 EFFORT = "medium"
+CODEX_EFFORT = "low"  # a Codex session's check, on Codex's own default model
 # Its answers in a row before one is yours anyway, in case a session is going round in circles.
 # Autonomous runs whole tasks, which can take many turns.
 IN_A_ROW = {"balanced": 5, "autonomous": 12}
@@ -224,6 +227,7 @@ class Entry:
     where: str  # its folder, and its worktree
     asked: str  # what Claude asked, or where it stopped; in one it left you, what it needs from you
     said: str = ""  # what it sent for you; empty, it left the turn to you
+    provider: str = providers.CLAUDE  # the program the session runs in, which is also who read it
 
 
 def log_path() -> Path:
@@ -270,7 +274,9 @@ def load(path: Path | None = None) -> list[Entry]:
             data = json.loads(line)
             entries.append(Entry(datetime.fromisoformat(data["at"]), str(data.get("session_id") or ""),
                                  str(data.get("title") or ""), str(data.get("where") or ""),
-                                 str(data.get("asked") or ""), str(data.get("said") or "")))
+                                 str(data.get("asked") or ""), str(data.get("said") or ""),
+                                 # One from before it was kept: by what the session goes by.
+                                 str(data.get("provider") or providers.of(str(data.get("session_id") or "")))))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return entries
@@ -323,12 +329,17 @@ def _you(e: Event) -> str:
     return ("You (autopilot): " if e.tag == AUTOPILOT else "You: ") + _clip(e.detail or e.text, CHARS)
 
 
-def _ran(turn: list[Event]) -> str:
+def called(text: str, speaker: str) -> str:
+    """Our own words for a check, with whoever replies in the session where they say Claude."""
+    return text if speaker == "Claude" else text.replace("Claude Code", speaker).replace("Claude", speaker)
+
+
+def _ran(turn: list[Event], speaker: str) -> str:
     tools = [e.text[:TOOL_CHARS] for e in turn if e.kind == "tool"]
     if not tools:
         return ""
     before = f"({len(tools) - TOOLS} more before) " if len(tools) > TOOLS else ""
-    return "Claude ran: " + before + "; ".join(tools[-TOOLS:])
+    return f"{speaker} ran: " + before + "; ".join(tools[-TOOLS:])
 
 
 def _answered(e: Event) -> str:
@@ -342,29 +353,29 @@ def _answered(e: Event) -> str:
     return f"You answered: {said}"
 
 
-def _turn(turn: list[Event]) -> str:
+def _turn(turn: list[Event], speaker: str) -> str:
     """An earlier turn as autopilot reads it: your message, the tools Claude ran, what it asked you and
     what you answered, and what it said."""
     lines = [_you(turn[0])] if turn[0].kind == "you" else []
-    if ran := _ran(turn):
+    if ran := _ran(turn, speaker):
         lines.append(ran)
     for e in turn:
         if e.kind == "question":
-            lines.append("Claude asked you: " + _clip(e.detail or e.text, 600))
+            lines.append(f"{speaker} asked you: " + _clip(e.detail or e.text, 600))
         elif e.kind == "plan":
-            lines.append("Claude's plan: " + _clip(e.detail or e.text, 1000))
+            lines.append(f"{speaker}'s plan: " + _clip(e.detail or e.text, 1000))
         elif e.kind == "answer":
             lines.append(_answered(e))
     said = "\n\n".join(e.detail or e.text for e in turn if e.kind == "claude" and e.tag != "command")
     if said.strip():
-        lines.append("Claude: " + _clip(said, EARLIER_REPLY_CHARS))
+        lines.append(f"{speaker}: " + _clip(said, EARLIER_REPLY_CHARS))
     return "\n".join(lines)
 
 
-def earlier(events: list[Event]) -> str:
+def earlier(events: list[Event], speaker: str = "Claude") -> str:
     """The session before this turn, oldest first: its first turn, then as many of the newest as fit in
     EARLIER_CHARS, saying how many were left out between."""
-    turns = [text for text in map(_turn, _turns(events)) if text]
+    turns = [text for turn in _turns(events) if (text := _turn(turn, speaker))]
     if not turns:
         return ""
     first, rest = turns[0], turns[1:]
@@ -380,12 +391,14 @@ def earlier(events: list[Event]) -> str:
 
 
 def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False,
-           learned: Sequence[str] = (), done: bool = False) -> str:
+           learned: Sequence[str] = (), done: bool = False, speaker: str = "Claude") -> str:
     """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it. `card`:
     ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned that apply
-    to this session; none, the prompt is as it was before it learned any. `done`: ask whether anything waits on you."""
-    return "".join([_prompt(level, title, events, reply), _learned(learned), f"\n\n{CARD_ASK}" if card else "",
-                    f" {RULES_CARD}" if card and learned else "", f"\n\n{DONE_ASK}" if done else ""])
+    to this session; none, the prompt is as it was before it learned any. `done`: ask whether anything waits on you.
+    `speaker`: who replies in the session, if not Claude."""
+    asks = "".join([f"\n\n{CARD_ASK}" if card else "", f" {RULES_CARD}" if card and learned else "",
+                    f"\n\n{DONE_ASK}" if done else ""])
+    return _prompt(level, title, events, reply, speaker) + _learned(learned) + called(asks, speaker)
 
 
 def _learned(rules: Sequence[str]) -> str:
@@ -395,18 +408,18 @@ def _learned(rules: Sequence[str]) -> str:
     return f"\n\n{LEARNED}\n{listed}\n\n{RULES_ASK}"
 
 
-def _prompt(level: str, title: str, events: list[Event], reply: str) -> str:
+def _prompt(level: str, title: str, events: list[Event], reply: str, speaker: str) -> str:
     last = max((i for i, e in enumerate(events) if e.kind == "you"), default=len(events))
     this_turn = events[last:]
-    ran = _ran(this_turn)
+    ran = _ran(this_turn, speaker)
     # The rules come after the session, which can be long, so they're what it reads last: the ones it learned
     # (prompt) after these, as they only say whether a go-ahead is yours instead.
     return f"""Session: {title or "(untitled)"}
 
 The session before this turn, oldest first. "You" is the developer, "You (autopilot)" a message you sent \
-for them, and "Claude ran" the tools Claude used:
+for them, and "{speaker} ran" the tools {speaker} used:
 ---
-{earlier(events[:last]) or "(none: this is its first turn)"}
+{earlier(events[:last], speaker) or "(none: this is its first turn)"}
 ---
 
 This turn, the developer's message:
@@ -414,13 +427,18 @@ This turn, the developer's message:
 {_you(this_turn[0]) if this_turn else "(none)"}
 ---
 {ran + chr(10) if ran else ""}
-Claude's reply this turn:
+{speaker}'s reply this turn:
 ---
 {reply[-REPLY_CHARS:] or "(no text)"}
 ---
 
-Decide on this turn with the whole session in mind: what the developer came to it for, and what Claude has \
-done in it.
+{called(_how(level), speaker)}"""
+
+
+def _how(level: str) -> str:
+    """How to decide and what to answer with: nothing of the session's own is in it."""
+    return f"""Decide on this turn with the whole session in mind: what the developer came to it for, and what \
+Claude has done in it.
 
 {RULES[level]}
 
@@ -484,8 +502,7 @@ def held(said: object, learned: Sequence[str]) -> tuple[str, bool]:
 
 
 def parse(output: str, learned: Sequence[str] = ()) -> Decision:
-    """Its answer. With the rules it learned, `learned`: a go-ahead one of them holds for, or that it can't tell,
-    is yours. Nothing they say turns a turn it leaves you, or one it waits on, into a go-ahead."""
+    """Its answer, as `claude -p` prints it (read)."""
     result = json.loads(output)
     if not isinstance(result, dict) or result.get("is_error") or result.get("subtype") != "success":
         detail = result.get("result") if isinstance(result, dict) else None
@@ -493,6 +510,12 @@ def parse(output: str, learned: Sequence[str] = ()) -> Decision:
     answer = result.get("structured_output")
     if not isinstance(answer, dict):
         raise RuntimeError("claude's answer wasn't the shape asked for")
+    return read(answer, learned)
+
+
+def read(answer: dict, learned: Sequence[str] = ()) -> Decision:
+    """What it answered. With the rules it learned, `learned`: a go-ahead one of them holds for, or that it can't
+    tell, is yours. Nothing they say turns a turn it leaves you, or one it waits on, into a go-ahead."""
     action = answer.get("action")
     reason = " ".join(str(answer.get("reason") or "").split())
     message = str(answer.get("message") or "").strip() if action == "continue" else ""
@@ -506,10 +529,23 @@ def parse(output: str, learned: Sequence[str] = ()) -> Decision:
 
 
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
-           timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = (), done: bool = False) -> Decision:
-    """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread.
+           timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = (), done: bool = False,
+           provider: str = providers.CLAUDE) -> Decision:
+    """Ask the program the session runs in (`provider`), your own `claude` (Sonnet) or `codex`, with no tools, what
+    you'd say to this reply. Never another: with that one missing, it raises. Blocking: run it in a thread.
+    `cli_path`: that program, if not the one found.
     `card`: ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned
     that apply to this session, which can only leave it more to you. `done`: ask whether anything waits on you."""
+    if provider == providers.CODEX:
+        speaker = providers.get(provider).speaker
+        answer = asking.codex(prompt(level, title, events, reply, card, list(learned), done, speaker),
+                              schema(card, bool(learned), done), system=called(SYSTEM, speaker), program=cli_path,
+                              effort=CODEX_EFFORT, timeout=timeout, cwd=workdir())
+        if not isinstance(answer, dict):
+            raise RuntimeError("codex's answer wasn't the shape asked for")
+        return read(answer, list(learned))
+    if provider != providers.CLAUDE:
+        raise RuntimeError(f"it can't ask {providers.get(provider).name} yet")
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")

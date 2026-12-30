@@ -19,7 +19,9 @@ prompt is as it was and nothing is learned. Only answers you mark wrong with a l
 turns you stop, nor messages you write while one runs. Taking a mark back leaves the rule.
 
 Learning sends the case to Claude, through your own `claude` (Sonnet, no tools), and the rules go
-with every autopilot check: what you mark in one session shapes its answers in others.
+with every autopilot check: what you mark in one session shapes its answers in others. A case from a Codex
+session goes to your `codex` instead, with only its own repository's rules and every session's, and the rule
+is for that repository alone, so it doesn't go with the checks of Claude Code sessions elsewhere.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentlens import attention, autopilot
+from agentlens import asking, attention, autopilot, providers
 from agentlens.config import repo_name
 from agentlens.preferences import home, write_whole
 from agentlens.terminal import claude_env
@@ -92,6 +94,7 @@ class Case:
     why: str  # your line: what made this one yours
     title: str = ""  # the session's
     repo: str = ""  # its repository's folder name
+    provider: str = providers.CLAUDE  # the program the session runs in, which writes the rule
 
 
 @dataclass(frozen=True)
@@ -161,9 +164,11 @@ def for_session(cwd: str, file: Path | None = None) -> list[str]:
 
 
 def prompt(case: Case, rules: list[Rule]) -> str:
+    speaker = providers.get(case.provider).speaker
     listed = "\n".join(f"{i}. {r.text}" + ("" if not r.repo else f"  (only in {r.repo})")
                        for i, r in enumerate(rules, 1)) or "(none yet)"
-    return f"""Autopilot answers the turns of the developer's Claude Code sessions for them when it can, and leaves \
+    return f"""Autopilot answers the turns of the developer's {providers.get(case.provider).name} sessions for them \
+when it can, and leaves \
 them the rest. It answered one they wanted to decide themselves, so they marked that answer wrong, with a line on \
 what made this one theirs. Turn that into one short rule for next time, in the developer's own words and voice \
 ("I", "me", "mine").
@@ -180,7 +185,7 @@ when to leave it to them.
 
 The answer they marked wrong:
 Session: {case.title or "(untitled)"}, in the repository {case.repo or "(unknown)"}
-What Claude asked, or where it stopped: {autopilot._clip(case.asked, CASE_CHARS) or "(not recorded)"}
+What {speaker} asked, or where it stopped: {autopilot._clip(case.asked, CASE_CHARS) or "(not recorded)"}
 What autopilot answered for them: {autopilot._clip(case.said, CASE_CHARS)}
 What made this one the developer's, in their words: {autopilot._clip(case.why, CASE_CHARS) or "(they didn't say)"}
 
@@ -215,9 +220,13 @@ def parse(output: str, rules: list[Rule], repo: str) -> tuple[Rule, list[Rule]]:
     answer = result.get("structured_output")
     if not isinstance(answer, dict):
         raise RuntimeError("claude's answer wasn't the shape asked for")
+    return read(answer, rules, repo)
+
+
+def read(answer: dict, rules: list[Rule], repo: str) -> tuple[Rule, list[Rule]]:
     text = " ".join(str(answer.get("rule") or "").split())[:RULE_CHARS]
     if not text:
-        raise RuntimeError("claude gave no rule")
+        raise RuntimeError("it gave no rule")
     rule = Rule(text, repo if answer.get("scope") == "repo" and repo else "")
     numbers = answer.get("replaces") if isinstance(answer.get("replaces"), list) else []
     replaced = [rules[n - 1] for n in dict.fromkeys(numbers) if isinstance(n, int) and 1 <= n <= len(rules)]
@@ -234,13 +243,36 @@ def merge(now: list[Rule], rule: Rule, replaced: list[Rule]) -> Learned:
 _learning = threading.Lock()  # one at a time, so two cases marked together both land
 
 
+def _from_codex(case: Case, program: str | None, timeout: int, rules: list[Rule]) -> tuple[Rule, list[Rule]]:
+    """The rule from a case in a Codex session, by your `codex`, and those it takes the place of. It's kept to its
+    repository, whatever the scope it gave, and takes the place of that repository's rules alone."""
+    if not case.repo:
+        raise RuntimeError("which repository it was in isn't known, and it would go to every session's checks")
+    answer = asking.codex(prompt(case, rules), SCHEMA, system=autopilot.called(SYSTEM, "Codex"), program=program,
+                          effort=autopilot.CODEX_EFFORT, timeout=timeout, cwd=autopilot.workdir())
+    if not isinstance(answer, dict):
+        raise RuntimeError("codex's answer wasn't the shape asked for")
+    rule, replaced = read({**answer, "scope": "repo"}, rules, case.repo)
+    return rule, [r for r in replaced if r.repo]
+
+
 def learn(case: Case, cli_path: str | None = None, timeout: int = TIMEOUT, file: Path | None = None) -> Learned:
-    """Turn a case into a rule, merged with the ones there are, and save them. Blocking: run it in a thread."""
+    """Turn a case into a rule, merged with the ones there are, and save them. `cli_path`: the program its session
+    runs in, if not the one found. It's given the rules for that session only. Blocking: run it in a thread."""
+    if case.provider == providers.CODEX:
+        with _learning:
+            rules = [r for r in load(file) if r.applies(case.repo)]
+            rule, replaced = _from_codex(case, cli_path, timeout, rules)
+            learned = merge(load(file), rule, replaced)
+            save(learned.rules, file)
+            return learned
+    if case.provider != providers.CLAUDE:
+        raise RuntimeError(f"it can't ask {providers.get(case.provider).name} yet")
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")
     with _learning:
-        rules = load(file)
+        rules = [r for r in load(file) if r.applies(case.repo)]
         try:
             done = subprocess.run(command(claude), input=prompt(case, rules), capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=timeout, env=claude_env(),

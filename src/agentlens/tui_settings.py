@@ -227,22 +227,24 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
             yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
                                           allow_blank=False, compact=True, id="set-autopilot"))
-            yield Static("For every session agentlens runs, from its next turn. When a turn ends, Sonnet reads "
-                         "Claude's reply with the session before it and answers it the way you would, or leaves it "
+            yield Static("For every session agentlens runs, from its next turn. When a turn ends, a model reads "
+                         "the reply with the session before it and answers it the way you would, or leaves it "
                          "for you, saying what it needs. Questions, permission prompts and plans are always yours. "
                          f"{keys_mod.name('autopilot')} gives the session you're on its own, and its border says so. "
-                         "Each check sends that reply and the session to Claude, through your own claude.",
+                         "Each check sends that reply and the session to the program the session runs in: your own "
+                         "claude, on Sonnet, or your own codex.",
                          classes="settings-note")
             yield row("", Checkbox("Learn from answers you mark wrong", cfg.autopilot_learns, compact=True,
                                    id="set-autopilot-learns"))
             yield Static(f"In what autopilot answered ({keys_mod.name('autopilot-log')}), {keys_mod.name('mark')} on "
-                         "an answer asks for a line on what made it yours. Claude turns it into a short rule that "
-                         "keeps that condition, merged with the others, for that repository or every session, and each "
+                         "an answer asks for a line on what made it yours. The session's program turns it into a short "
+                         "rule that keeps that condition, merged with the others, for that repository or every session, and each "
                          "check gets them. They only ever leave more to you, and when a check can't tell whether one "
                          "holds, the turn is yours. "
                          f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
-                         "~/.agentlens/autopilot-rules.txt too. The answer and your line go to Claude, through your own "
-                         "claude, and the rules go with every check, so a mark in one session shapes answers in others.",
+                         "~/.agentlens/autopilot-rules.txt too. The answer and your line go to your own claude, or "
+                         "your codex for a Codex session, whose rule is for its repository alone. The rules go with "
+                         "every check they're for, so a mark in one session shapes answers in others.",
                          classes="settings-note")
             new_key, goal_key = keys_mod.name("new-session"), keys_mod.name("new-goal")
             yield row("Goals", Checkbox("Coordinator", cfg.coordinator, compact=True, id="set-coordinator"),

@@ -178,13 +178,13 @@ def test_codexs_conversations_are_read_whole_through_codex():
 def test_each_provider_is_asked_through_its_own_program(monkeypatch, isolated_home):
     ran = []
 
-    def run(command, text, env=None):
+    def run(command, text, **_):
         ran.append(command)
         if "-o" in command:
             open(command[command.index("-o") + 1], "w").write('{"found": []}')
         return json.dumps({"structured_output": {"found": []}})
 
-    monkeypatch.setattr(noticing, "_run", run)
+    monkeypatch.setattr(noticing.asking, "run", run)
     assert noticing.ask_claude("x", {"a": 1}, "my-claude") == noticing.ask_codex("x", {"a": 1}, "my-codex") == {"found": []}
     claude, codex = ran
     assert claude[claude.index("--json-schema") + 1] == '{"a": 1}'

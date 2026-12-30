@@ -23,7 +23,6 @@ import argparse
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
@@ -32,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import adaptations, autopilot, coordinator, journey, providers
+from agentlens import adaptations, asking, autopilot, coordinator, journey, providers
 from agentlens.model import Event
 from agentlens.preferences import home, write_whole
 from agentlens.terminal import claude_env
@@ -445,15 +444,7 @@ def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[
 
 
 def _run(command: list[str], text: str, env: dict[str, str] | None = None) -> str:
-    try:
-        done = subprocess.run(command, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=TIMEOUT, env=env, cwd=autopilot.workdir(),
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"no answer in {TIMEOUT // 60} minutes") from None
-    if not done.stdout.strip():
-        raise RuntimeError(done.stderr.strip()[-300:] or f"it exited with {done.returncode}")
-    return done.stdout
+    return asking.run(command, text, timeout=TIMEOUT, cwd=autopilot.workdir(), env=env)
 
 
 def ask_claude(text: str, schema: dict, program: str | None) -> Any:
@@ -470,34 +461,8 @@ def ask_claude(text: str, schema: dict, program: str | None) -> Any:
 
 
 def ask_codex(text: str, schema: dict, program: str | None) -> Any:
-    from agentlens.adapters.codex import find_codex
-
-    codex = program or find_codex()
-    if not codex:
-        raise RuntimeError("Codex isn't installed where agentlens looks")
-    with tempfile.TemporaryDirectory() as folder:
-        shape, answer = Path(folder) / "schema.json", Path(folder) / "answer.json"
-        shape.write_text(json.dumps(schema), encoding="utf-8")
-        # Nothing kept, nothing run, and none of your MCP servers or hooks: it only reads what it's given.
-        printed = _run([codex, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "-s", "read-only",
-                        "--disable", "shell_tool", "--web-search", "disabled", "--no-subagents", "--effort", EFFORT,
-                        "--output-schema", str(shape), "-o", str(answer), "--json", "-"], f"{SYSTEM}\n\n{text}")
-        try:
-            return json.loads(answer.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise RuntimeError(_codex_error(printed) or "codex didn't answer") from None
-
-
-def _codex_error(printed: str) -> str:
-    said = ""
-    for line in printed.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get("type") in ("error", "turn.failed"):
-            said = str(event.get("message") or (event.get("error") or {}).get("message") or said)
-    return said[-300:]
+    return asking.codex(text, schema, system=SYSTEM, program=program, effort=EFFORT, timeout=TIMEOUT,
+                        cwd=autopilot.workdir())
 
 
 def look(provider: str, said: Callable[[datetime], list[Said]], ask: Callable[[str, dict], Any],

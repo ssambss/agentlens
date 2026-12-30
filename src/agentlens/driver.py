@@ -626,8 +626,11 @@ class DrivenSession:
     async def _decide(self, level: str, title: str, events: list[Event], reply: str):
         # With decision cards on, a reply that has none gets one from the same call, should it be yours.
         card = self.decision_cards and self.card is None
-        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path, card=card,
-                                       learned=self.learned(), done=card and self.quiet_alerts)
+        # By the program the session runs in, never another: a Codex session's conversation doesn't go to Claude.
+        program = self.cli_path if self.provider == providers.CLAUDE else self.engine.program
+        return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, program, card=card,
+                                       learned=self.learned(), done=card and self.quiet_alerts,
+                                       provider=self.provider)
 
     async def _pilot(self) -> None:
         """Have autopilot answer the turn that has just ended, or leave it for you saying why. It reads the
@@ -720,7 +723,8 @@ class DrivenSession:
         # As its pane says it: the worktree, then the repository ("linux-build · Tubeless"), not the
         # worktree's folder twice.
         where = " · ".join(dict.fromkeys(part for part in (self.worktree, repo_name(self.cwd)) if part))
-        return autopilot_mod.Entry(datetime.now(timezone.utc), self.session_id or "", self.title, where, asked, said)
+        return autopilot_mod.Entry(datetime.now(timezone.utc), self.session_id or "", self.title, where, asked, said,
+                                   self.provider)
 
     # Internals --------------------------------------------------------------------------
 

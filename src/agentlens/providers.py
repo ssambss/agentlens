@@ -132,6 +132,11 @@ def key(provider: str, native_id: str) -> str:
     return native_id if provider == CLAUDE else f"{provider}-{native_id}"
 
 
+def of(key: str) -> str:
+    """Whose session goes by this (key, the other way)."""
+    return next((p for p in PROVIDERS if p != CLAUDE and key.startswith(f"{p}-")), CLAUDE)
+
+
 def native_id(provider: str, key: str) -> str:
     """The id the provider itself knows the session by."""
     return key if provider == CLAUDE else key.removeprefix(f"{provider}-")

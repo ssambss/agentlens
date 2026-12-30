@@ -441,7 +441,9 @@ and `x` stops it. A turn you wrote to while Claude worked is yours, so it doesn'
 one at all. It's off unless you turn it on. Each check is a short `claude -p` on
 Sonnet at medium effort, with no tools, in an empty folder of its own, so no project's
 CLAUDE.md or memory comes into it. It counts against your plan: a few seconds,
-once for each turn that ends in a session it's on for.
+once for each turn that ends in a session it's on for. A [Codex session](#codexs-sessions) is read
+by your own `codex` instead, on its default model, and counts against that plan: its conversation
+never goes to Claude, and if `codex` can't answer, the turn is yours.
 
 The setting is for every session agentlens runs. Changed, it reaches the open ones from their
 next turn, not the turn already waiting on you, so they aren't all read at once. `p` gives
@@ -528,7 +530,8 @@ answers you mark wrong with a line: not from turns you stop, or from what you wr
 session while a turn runs.
 
 Learning is one short `claude -p` for each line you give, on Sonnet with no tools, like
-autopilot's checks. Turned off, autopilot's checks are as they were and nothing is learned;
+autopilot's checks. For an answer in a Codex session it's your `codex`, and that rule is for its
+repository alone, so it doesn't go to Claude with the checks of sessions elsewhere. Turned off, autopilot's checks are as they were and nothing is learned;
 the rules stay in their file for when you turn it on again.
 
 ### Coordinator
@@ -1171,7 +1174,7 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   there again: use one at a time.
 - **What it doesn't have.** Plans to approve, Codex's own `/` commands, handing it to the
   background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
-  it as for Claude Code's.
+  it as for Claude Code's, through your `codex`.
 
 Each pane runs its own `codex app-server`, in the session's folder, and it stops when the pane
 closes or agentlens quits. If it stops by itself, the pane pauses, and your next message starts it
@@ -1200,12 +1203,16 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   as much of its end as fits in about 24,000 characters. That's conversation text, the
   session's own, which it sent when it ran. Off unless you turn it on. With
   [decision cards](#decision-cards) on, the same check is also asked to write a card for a
-  turn it leaves you: nothing more is sent for it.
+  turn it leaves you: nothing more is sent for it. A Codex session's goes to OpenAI instead,
+  through your own `codex`, and never to Claude.
 - **Autopilot learning from the answers you mark wrong** sends, for each answer you mark
   wrong with a line, what Claude asked (autopilot's one-line summary), what autopilot said,
   your line, the session's title and its repository's name, with the rules you have, to Sonnet,
   to write a rule. The rules then go with every autopilot check, in every session they apply
-  to, so a mark in one session shapes the answers in others. Off unless you turn it on.
+  to, so a mark in one session shapes the answers in others. An answer in a Codex session is sent
+  through your own `codex` instead, with that repository's rules and every session's, and the rule is
+  kept to that repository: Claude gets it only with checks of Claude Code sessions there. Off unless
+  you turn it on.
 - **Decision cards** add a few paragraphs to what the sessions agentlens runs are told, on
   top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
   you turn it on.
@@ -1218,7 +1225,8 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   else is sent. Off unless you turn it on.
 
 [Codex's sessions](#codexs-sessions), if you pick them, are read on your machine, and
-agentlens sends nothing of them anywhere. The `codex` it runs for that is OpenAI's own program, and may
+agentlens sends nothing of them to Claude or anywhere else, but for what autopilot and the
+weekly look ask your own `codex`, if you turn those on. The `codex` it runs for that is OpenAI's own program, and may
 contact OpenAI by itself. It does when the usage meter checks, every few minutes: it asks OpenAI how much of
 your plan's limits is used, with nothing of your sessions and no turn started. A Codex session
 agentlens runs is Codex's own: what you type into it goes to Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
@@ -1266,7 +1274,8 @@ driver.py   sessions agentlens runs itself, whichever program runs them
 engines/    what runs one: the same few steps for each program    (add a program here)
             claude.py   Claude Code, through its Agent SDK
             codex.py    Codex, through its own app-server (experimental)
-autopilot.py  Sonnet answering a turn that has ended for you, or leaving it to you (experimental)
+autopilot.py  a model answering a turn that has ended for you, or leaving it to you (experimental)
+asking.py     one question to your own codex, for what only a Codex session's program may read
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
 workers.py  who does such a task, the tools its session asks and reports with, and what always stops for you
