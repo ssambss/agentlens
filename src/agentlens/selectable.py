@@ -165,6 +165,11 @@ class Selectable(Widget):
             self._rewrap_seconds = max(self._rewrap_seconds, monotonic() - start)
         taller = len(lines) != len(self._lines)
         self._lines, self._width, self._fitted = lines, width, self._source
+        if taller and self._layout_required:
+            # Textual keeps a widget's size by this count, and refresh() doesn't raise it while an earlier
+            # request for a layout is pending. A layout done since that one has kept the size of the old
+            # lines: at launch that was none, and the pane stayed empty.
+            self._layout_updates += 1
         self.refresh(layout=taller)  # the same number of lines: no need to lay out the screen again
         if following:
             parent.call_after_refresh(parent.scroll_end, animate=False)
