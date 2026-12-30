@@ -119,10 +119,27 @@ class AdaptationsScreen(PacedScreen):
     def _suggestion(n: Noticed) -> Text:
         text = Text("[suggested]  ", style="bold")
         text.append(n.insight)
+        if n.cases:
+            return AdaptationsScreen._lesson(text, n)
         text.append(f"\n      You could: {n.tip}\n      Sessions would be told: {n.adaptation}", style="not bold")
         text.append(f"\n      From what you wrote in {providers.get(n.provider).name}:", style="not bold dim")
         for quote in n.quotes:
             text.append(f"\n        {quote.at}  “{quote.text}”", style="not bold dim")
+        text.append("\n")
+        return text
+
+    @staticmethod
+    def _lesson(text: Text, n: Noticed) -> Text:
+        """One on how you frame things: your first wording, the one that got it moving, and a better first one."""
+        text.append(f"\n      Before you send, ask yourself: {n.tip}", style="bold")
+        text.append(f"\n      Sessions would be told: {n.adaptation}", style="not bold")
+        text.append(f"\n      From what you wrote in {providers.get(n.provider).name}:", style="not bold dim")
+        for case in n.cases:
+            text.append(f"\n        {case.at}  You began: “{case.first}”", style="not bold dim")
+            text.append(f"\n          What got it moving: “{case.turn}”", style="not bold dim")
+            text.append(f"\n          It could have begun: {case.better}", style="not bold")
+        for quote in n.quotes:
+            text.append(f"\n        {quote.at}  Worked at once: “{quote.text}”", style="not bold dim")
         text.append("\n")
         return text
 

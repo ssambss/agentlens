@@ -13,7 +13,7 @@ from agentlens import adaptations, autopilot, config, coordinator, journey, noti
 from agentlens.adaptations import Adaptation
 from agentlens.adapters.codex import Codex
 from agentlens.model import AUTOPILOT, Event
-from agentlens.noticing import Noticed, Quote, Said
+from agentlens.noticing import Case, Noticed, Quote, Said
 from agentlens.tui import AdaptationsScreen
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
@@ -29,6 +29,13 @@ def messages(count, sessions=2):
 def answer(*numbers, quote="No, I meant thing {}"):
     return {"found": [{"insight": "You say it late.", "tip": "Say it first.", "adaptation": "Ask first.",
                        "evidence": [{"message": n, "quote": quote.format(n - 1)} for n in numbers]}]}
+
+
+def framed(*pairs):
+    return {"stuck": [{"first": a, "first_quote": f"I meant thing {a - 1}", "turn": b, "turn_quote": f"I meant thing {b - 1}",
+                       "better": "Say the goal."} for a, b in pairs],
+            "straight": [{"message": 5, "quote": "thing 4"}, {"message": 5, "quote": "never said"}],
+            "learning": "You start from a fix.", "ask_yourself": "What do I want?", "adaptation": "Ask for the goal."}
 
 
 def keep(*noticed):
@@ -64,18 +71,42 @@ def test_a_pattern_needs_quotes_that_are_really_yours_from_more_than_one_session
     assert kept(answer(1, 2, 99)) == [] and kept({}) == [] and kept(None) == []
 
 
+def test_a_lesson_on_framing_needs_two_turns_of_your_own_you_havent_been_shown(isolated_home):
+    said = messages(6)
+
+    def kept(found, before=()):
+        return noticing.lesson(found, said, "claude", NOW, before)
+
+    (found,) = kept(framed((1, 3), (2, 4)))
+    assert [(c.first, c.turn) for c in found.cases] == [("I meant thing 0", "I meant thing 2"),
+                                                       ("I meant thing 1", "I meant thing 3")]
+    assert [q.text for q in found.quotes] == ["thing 4"] and found.tip == "What do I want?" and found.shared
+    assert kept(framed((1, 3))) == []  # once
+    assert kept(framed((1, 3), (3, 1))) == []  # it got moving before it was asked
+    assert kept(framed((1, 3), (2, 3))) == []  # in another session
+    assert kept(framed((1, 3), (2, 99))) == [] and kept({}) == [] and kept(None) == []
+    assert kept(framed((1, 3), (2, 4)), [found]) == []  # a month is read each week: the same cases aren't news
+    keep(found)
+    assert noticing.load().noticed == [found]
+
+
 def test_a_look_waits_until_youve_written_enough_and_says_what_it_knows(isolated_home):
     asked = []
 
+    def ask(text, schema):
+        asked.append(text)
+        return answer(1, 2, 3) if schema is noticing.SCHEMA else framed((1, 3), (2, 4))
+
     def look(said, now=NOW, provider="claude"):
-        return noticing.look(provider, lambda since: said, lambda text: asked.append(text) or answer(1, 2, 3), now)
+        return noticing.look(provider, lambda since: said, ask, now)
 
     assert look(messages(noticing.ENOUGH - 1)) == [] and not asked
     assert not noticing.due("claude", NOW + timedelta(hours=1)) and noticing.due("claude", NOW + timedelta(days=1))
     adaptations.change(None, Adaptation("Be brief."))
     keep(Noticed("claude", "Dismissed before", "t", "a", state=noticing.DISMISSED), Noticed("codex", "Codex's insight", "Codex's tip", "Codex's rule", [Quote("2026-12-29", "Codex's quote")], shared=True),
          Noticed("codex", "i", "t", "Held back"))
-    (found,) = look(messages(noticing.ENOUGH))
+    framing, found = look(messages(noticing.ENOUGH))
+    assert len(framing.cases) == 2 and "Ask for the goal." in asked[1] and "Be brief." in asked[1]  # it knows the first's
     assert "Be brief." in asked[0] and "Dismissed before" in asked[0]
     # Of what the other provider's program found, only the instruction, and not one that names a project.
     assert "Codex's rule" in asked[0] and "Held back" not in asked[0]
@@ -83,7 +114,7 @@ def test_a_look_waits_until_youve_written_enough_and_says_what_it_knows(isolated
     assert found in noticing.waiting()
     assert not noticing.due("claude", NOW + timedelta(days=6)) and noticing.due("claude", NOW + timedelta(days=7))
     assert noticing.due("codex", NOW)
-    assert look(messages(noticing.ENOUGH), NOW + timedelta(days=7)) == [] and len(asked) == 1  # nothing new since
+    assert look(messages(noticing.ENOUGH), NOW + timedelta(days=7)) == [] and len(asked) == 2  # nothing new since
 
 
 def test_an_instruction_that_names_a_project_isnt_shared():
@@ -99,7 +130,7 @@ def test_an_instruction_that_names_a_project_isnt_shared():
 
 
 def test_a_look_that_fails_says_why_and_is_tried_again_the_next_day(isolated_home):
-    def broken(text):
+    def broken(text, schema):
         raise RuntimeError("no answer")
 
     with pytest.raises(RuntimeError):
@@ -128,8 +159,9 @@ def test_each_provider_is_asked_through_its_own_program(monkeypatch, isolated_ho
         return json.dumps({"structured_output": {"found": []}})
 
     monkeypatch.setattr(noticing, "_run", run)
-    assert noticing.ask_claude("x", "my-claude") == noticing.ask_codex("x", "my-codex") == {"found": []}
+    assert noticing.ask_claude("x", {"a": 1}, "my-claude") == noticing.ask_codex("x", {"a": 1}, "my-codex") == {"found": []}
     claude, codex = ran
+    assert claude[claude.index("--json-schema") + 1] == '{"a": 1}'
     assert claude[0] == "my-claude" and claude[claude.index("--tools") + 1] == "" and "--no-session-persistence" in claude
     assert codex[0] == "my-codex" and "--ephemeral" in codex and codex[codex.index("-s") + 1] == "read-only"
 
@@ -157,6 +189,24 @@ def test_it_looks_only_when_its_on_and_only_at_the_providers_you_show(projects, 
             await until(pilot, lambda: not app._noticing)
             await app._notice().wait()
             assert looks == [providers.CLAUDE, providers.CODEX]
+
+    asyncio.run(go())
+
+
+def test_a_lesson_shows_both_wordings_and_is_accepted_as_any_suggestion(projects, tmp_path, isolated_home):
+    app, _, _ = app_with_session(projects, tmp_path, {})
+    keep(Noticed("claude", "You start from a fix.", "What do I want?", "Ask for the goal.", [Quote("2026-12-29", "how is")],
+                 NOW.isoformat(), cases=[Case("2026-12-28", "which cars", "no shifter", "How do I drive these?")]))
+
+    async def go():
+        async with app.run_test(size=(140, 50)) as pilot:
+            app.push_screen(AdaptationsScreen())
+            await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
+            shown = str(app.screen.query_one("#adaptations-list").get_option_at_index(0).prompt)
+            assert all(part in shown for part in ("ask yourself: What do I want?", "began: “which cars”",
+                                                  "moving: “no shifter”", "How do I drive these?", "at once: “how is”"))
+            await pilot.press("space")
+            await until(pilot, lambda: adaptations.load() == [Adaptation("Ask for the goal.", "You start from a fix.")])
 
     asyncio.run(go())
 

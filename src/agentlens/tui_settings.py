@@ -294,7 +294,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "switch, change or delete. They're yours alone, on this PC, and none is there until you add or accept it. "
                          "With noticing on, about once a week what you typed in the last month is read for ways to "
                          "work with agents better, and what's found is suggested there with the messages that show "
-                         "it: your Claude Code sessions by your claude, your Codex ones by your codex, never the "
+                         "it: habits that cost you time, and how you frame a question, with your first wording "
+                         "beside the one that got it moving. Your Claude Code sessions are read by your claude, your Codex ones by your codex, never the "
                          "other way round. It counts towards your plans.",
                          classes="settings-note")
             yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,

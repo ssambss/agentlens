@@ -781,7 +781,13 @@ wrote, and a pattern without at least three, from two sessions, is dropped. Your
 are read by your `claude` and your Codex ones by your `codex`, never the other way round, and both
 count towards your plans. They do share what's been suggested, so a pattern comes up once and one you
 dismissed stays dismissed in both: only the instruction itself, never your messages, and not one that
-names a folder you work in. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
+names a folder you work in.
+
+It also looks at how you frame a problem, since that can decide between going in circles and an easy
+answer. When at least two times your first wording led the agent the long way and a later message of
+yours got it moving, you get one suggestion with both side by side, how you could have begun, and a
+question to ask yourself before you send. It can only learn from times you found the better wording
+yourself. A look asks your program twice, once for each. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
 
 ### Batched alerts
 
