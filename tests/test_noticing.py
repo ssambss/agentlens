@@ -185,7 +185,7 @@ def test_each_provider_is_asked_through_its_own_program(monkeypatch, isolated_ho
         return json.dumps({"structured_output": {"found": []}})
 
     monkeypatch.setattr(noticing.asking, "run", run)
-    assert noticing.ask_claude("x", {"a": 1}, "my-claude") == noticing.ask_codex("x", {"a": 1}, "my-codex") == {"found": []}
+    assert noticing.ask("claude", "x", {"a": 1}, "my-claude") == noticing.ask("codex", "x", {"a": 1}, "my-codex") == {"found": []}
     claude, codex = ran
     assert claude[claude.index("--json-schema") + 1] == '{"a": 1}'
     assert claude[0] == "my-claude" and claude[claude.index("--tools") + 1] == "" and "--no-session-persistence" in claude

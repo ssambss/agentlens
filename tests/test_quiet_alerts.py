@@ -51,8 +51,7 @@ def test_autopilot_says_whether_anything_waits_on_you_only_when_asked():
     assert autopilot.prompt("balanced", "", [], DONE, card=True, done=True).endswith(autopilot.DONE_ASK)
 
     def parsed(**answer):
-        return autopilot.parse(json.dumps({"subtype": "success", "structured_output": {
-            "action": "ask", "message": "", "reason": "It's done", **answer}}))
+        return autopilot.read({"action": "ask", "message": "", "reason": "It's done", **answer})
 
     assert parsed(done=True).done and not parsed(done=False).done and not parsed().done
     assert not parsed(done=True, action="continue", message="go on").done

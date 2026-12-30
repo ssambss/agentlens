@@ -1,0 +1,54 @@
+"""Claude Code: the one agentlens does everything with."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from agentlens import asking
+from agentlens.providers.base import CAPABILITIES, CLAUDE, Provider
+
+if TYPE_CHECKING:
+    from agentlens.engines import Engine
+
+
+@dataclass(frozen=True)
+class ClaudeProvider(Provider):
+    def engine(self, **given: Any) -> Engine:
+        from agentlens.engines.claude import ClaudeEngine
+
+        return ClaudeEngine(**given)
+
+    def ask(self, question: asking.Question, program: str | None = None) -> dict:
+        from agentlens.terminal import claude_env
+
+        claude = program or shutil.which("claude")
+        if not claude:
+            raise RuntimeError("`claude` CLI not found on PATH")
+        return answer(asking.run(command(claude, question), question.text, timeout=question.timeout, cwd=question.cwd,
+                                 env=claude_env()))
+
+
+def command(claude: str, question: asking.Question) -> list[str]:
+    # Sonnet at medium effort for the quick ones: on sample turns of autopilot's it was faster than Haiku (3 seconds a
+    # check against 8, the slowest 5 against 39), and steadier in what it said.
+    return [claude, "-p", "--no-session-persistence", "-n", asking.SESSION_NAME,
+            "--model", "opus" if question.thorough else "sonnet", "--effort", "medium", "--tools", "",
+            "--strict-mcp-config", "--system-prompt", question.system, "--output-format", "json",
+            "--json-schema", json.dumps(question.schema)]
+
+
+def answer(printed: str) -> dict:
+    """Its answer, as `claude -p` prints it."""
+    result = json.loads(printed)
+    if not isinstance(result, dict) or result.get("is_error") or result.get("subtype", "success") != "success":
+        detail = result.get("result") if isinstance(result, dict) else None
+        raise RuntimeError(str(detail or "claude didn't answer"))
+    if not isinstance(result.get("structured_output"), dict):
+        raise RuntimeError("claude's answer wasn't the shape asked for")
+    return result["structured_output"]
+
+
+PROVIDER = ClaudeProvider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES))

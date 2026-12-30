@@ -27,10 +27,7 @@ repository stays with that repository, as its name says what you work on there.
 
 from __future__ import annotations
 
-import json
 import re
-import shutil
-import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +35,6 @@ from pathlib import Path
 from agentlens import asking, attention, autopilot, providers
 from agentlens.config import repo_name
 from agentlens.preferences import home, write_whole
-from agentlens.terminal import claude_env
 
 MOST = 20  # rules kept: past this, the oldest go
 RULE_CHARS = 300  # of each: one with its condition, merged with others, can take a couple of lines
@@ -205,25 +201,6 @@ Keep the list short: with {MOST} rules there already, merge yours with the close
 about the same thing."""
 
 
-def command(claude: str) -> list[str]:
-    # Autopilot's session name, so the wall leaves these runs off too.
-    return [claude, "-p", "--no-session-persistence", "-n", autopilot.SESSION_NAME, "--model", autopilot.MODEL,
-            "--effort", autopilot.EFFORT, "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM,
-            "--output-format", "json", "--json-schema", json.dumps(SCHEMA)]
-
-
-def parse(output: str, rules: list[Rule], repo: str) -> tuple[Rule, list[Rule]]:
-    """Claude's answer: the new rule, and the rules of `rules` it takes the place of."""
-    result = json.loads(output)
-    if not isinstance(result, dict) or result.get("is_error") or result.get("subtype") != "success":
-        detail = result.get("result") if isinstance(result, dict) else None
-        raise RuntimeError(str(detail or "claude didn't answer"))
-    answer = result.get("structured_output")
-    if not isinstance(answer, dict):
-        raise RuntimeError("claude's answer wasn't the shape asked for")
-    return read(answer, rules, repo)
-
-
 def read(answer: dict, rules: list[Rule], repo: str) -> tuple[Rule, list[Rule]]:
     text = " ".join(str(answer.get("rule") or "").split())[:RULE_CHARS]
     if not text:
@@ -244,47 +221,24 @@ def merge(now: list[Rule], rule: Rule, replaced: list[Rule]) -> Learned:
 _learning = threading.Lock()  # one at a time, so two cases marked together both land
 
 
-def _from_codex(case: Case, program: str | None, timeout: int, rules: list[Rule]) -> tuple[Rule, list[Rule]]:
-    """The rule from a case in a Codex session, by your `codex`, and those it takes the place of. For every session if
-    it says so, Claude Code's too, unless it names the repository: then it's for that one alone."""
-    from agentlens.noticing import names_a_project
-
-    answer = asking.codex(prompt(case, rules), SCHEMA, system=autopilot.called(SYSTEM, "Codex"), program=program,
-                          effort=autopilot.CODEX_EFFORT, timeout=timeout, cwd=autopilot.workdir())
-    if not isinstance(answer, dict):
-        raise RuntimeError("codex's answer wasn't the shape asked for")
-    rule, replaced = read(answer, rules, case.repo)
-    if not rule.repo and case.repo and names_a_project(rule.text, [case.repo]):
-        return Rule(rule.text, case.repo), [r for r in replaced if r.repo]  # every session's stay for the others
-    return rule, replaced
-
-
 def learn(case: Case, cli_path: str | None = None, timeout: int = TIMEOUT, file: Path | None = None) -> Learned:
     """Turn a case into a rule, merged with the ones there are, and save them. `cli_path`: the program its session
-    runs in, if not the one found. It's given the rules for that session only. Blocking: run it in a thread."""
-    if case.provider == providers.CODEX:
-        with _learning:
-            rules = [r for r in load(file) if r.applies(case.repo)]
-            rule, replaced = _from_codex(case, cli_path, timeout, rules)
-            learned = merge(load(file), rule, replaced)
-            save(learned.rules, file)
-            return learned
-    if case.provider != providers.CLAUDE:
-        raise RuntimeError(f"it can't ask {providers.get(case.provider).name} yet")
-    claude = cli_path or shutil.which("claude")
-    if not claude:
-        raise RuntimeError("`claude` CLI not found on PATH")
+    runs in, if not the one found: that one writes the rule, never another. It's given the rules for that session
+    only. Blocking: run it in a thread.
+
+    One for every session holds in every provider's, unless it's from another than Claude Code's and names its
+    repository: then it's for that one alone."""
+    from agentlens.noticing import names_a_project
+
+    asks = providers.get(case.provider)
     with _learning:
         rules = [r for r in load(file) if r.applies(case.repo)]
-        try:
-            done = subprocess.run(command(claude), input=prompt(case, rules), capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=timeout, env=claude_env(),
-                                  cwd=autopilot.workdir())
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"no answer in {timeout} seconds") from None
-        if not done.stdout.strip():
-            raise RuntimeError(done.stderr.strip()[-300:] or f"claude exited with {done.returncode}")
-        rule, replaced = parse(done.stdout, rules, case.repo)
+        answer = asks.ask(asking.Question(prompt(case, rules), SCHEMA, autopilot.called(SYSTEM, asks.speaker), timeout,
+                                          autopilot.workdir()), cli_path)
+        rule, replaced = read(answer, rules, case.repo)
+        if (case.provider != providers.CLAUDE and not rule.repo and case.repo
+                and names_a_project(rule.text, [case.repo])):
+            rule, replaced = Rule(rule.text, case.repo), [r for r in replaced if r.repo]  # every session's stay
         learned = merge(load(file), rule, replaced)
         save(learned.rules, file)
         return learned

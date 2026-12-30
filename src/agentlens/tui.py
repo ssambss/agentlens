@@ -4171,7 +4171,7 @@ class AgentlensApp(App):
 
     def _runs_others(self) -> list[str]:
         """The programs besides Claude Code whose sessions agentlens runs, as your settings have it."""
-        return [p for p in providers.DRIVABLE if self.config.drives(p)]
+        return [p for p in providers.drivable() if self.config.drives(p)]
 
     def _viewed_machine(self) -> str:
         """The other machine whose space you're in, by name; empty in any other space, This PC's too."""

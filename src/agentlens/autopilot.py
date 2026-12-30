@@ -31,8 +31,6 @@ tell, is yours; nothing it says of them turns a turn it leaves you into a go-ahe
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -41,7 +39,6 @@ from pathlib import Path
 from agentlens import asking, decisions, providers
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, SENT_BACK, Event
 from agentlens.preferences import home, write_whole
-from agentlens.terminal import claude_env
 
 # off, then what each level answers for you, as the settings and the p key say it.
 LEVELS = {
@@ -49,12 +46,7 @@ LEVELS = {
     "balanced": "Balanced: it gives the go-aheads",
     "autonomous": "Autonomous: all but the big decisions",
 }
-SESSION_NAME = "agentlens autopilot"  # how its runs show in `claude agents`, so the wall leaves them off
-# Sonnet at medium effort: on sample turns it was faster than Haiku (3 seconds a check against 8,
-# the slowest 5 against 39), and steadier in what it said.
-MODEL = "sonnet"
-EFFORT = "medium"
-CODEX_EFFORT = "low"  # a Codex session's check, on Codex's own default model
+SESSION_NAME = asking.SESSION_NAME
 # Its answers in a row before one is yours anyway, in case a session is going round in circles.
 # Autonomous runs whole tasks, which can take many turns.
 IN_A_ROW = {"balanced": 5, "autonomous": 12}
@@ -483,12 +475,6 @@ def schema(card: bool = False, learned: bool = False, done: bool = False) -> dic
             "required": [*shape["required"], "rules"]}
 
 
-def command(claude: str, card: bool = False, learned: bool = False, done: bool = False) -> list[str]:
-    return [claude, "-p", "--no-session-persistence", "-n", SESSION_NAME, "--model", MODEL, "--effort", EFFORT,
-            "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(schema(card, learned, done))]
-
-
 def held(said: object, learned: Sequence[str]) -> tuple[str, bool]:
     """The rule of `learned` its answer says leaves a go-ahead to you, and whether that's because it couldn't tell
     if it holds; ("", False) for none. One that holds goes before one it's unsure of."""
@@ -499,18 +485,6 @@ def held(said: object, learned: Sequence[str]) -> tuple[str, bool]:
             if e.get("holds") == holds and isinstance(number, int) and 1 <= number <= len(learned):
                 return learned[number - 1], holds == "unsure"
     return "", False
-
-
-def parse(output: str, learned: Sequence[str] = ()) -> Decision:
-    """Its answer, as `claude -p` prints it (read)."""
-    result = json.loads(output)
-    if not isinstance(result, dict) or result.get("is_error") or result.get("subtype") != "success":
-        detail = result.get("result") if isinstance(result, dict) else None
-        raise RuntimeError(str(detail or "claude didn't answer"))
-    answer = result.get("structured_output")
-    if not isinstance(answer, dict):
-        raise RuntimeError("claude's answer wasn't the shape asked for")
-    return read(answer, learned)
 
 
 def read(answer: dict, learned: Sequence[str] = ()) -> Decision:
@@ -531,32 +505,12 @@ def read(answer: dict, learned: Sequence[str] = ()) -> Decision:
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
            timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = (), done: bool = False,
            provider: str = providers.CLAUDE) -> Decision:
-    """Ask the program the session runs in (`provider`), your own `claude` (Sonnet) or `codex`, with no tools, what
+    """Ask the program the session runs in (`provider`), your own `claude` (Sonnet) or `codex` say, with no tools, what
     you'd say to this reply. Never another: with that one missing, it raises. Blocking: run it in a thread.
     `cli_path`: that program, if not the one found.
     `card`: ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned
     that apply to this session, which can only leave it more to you. `done`: ask whether anything waits on you."""
-    if provider == providers.CODEX:
-        speaker = providers.get(provider).speaker
-        answer = asking.codex(prompt(level, title, events, reply, card, list(learned), done, speaker),
-                              schema(card, bool(learned), done), system=called(SYSTEM, speaker), program=cli_path,
-                              effort=CODEX_EFFORT, timeout=timeout, cwd=workdir())
-        if not isinstance(answer, dict):
-            raise RuntimeError("codex's answer wasn't the shape asked for")
-        return read(answer, list(learned))
-    if provider != providers.CLAUDE:
-        raise RuntimeError(f"it can't ask {providers.get(provider).name} yet")
-    claude = cli_path or shutil.which("claude")
-    if not claude:
-        raise RuntimeError("`claude` CLI not found on PATH")
-    learned = list(learned)
-    try:
-        ran = subprocess.run(command(claude, card, bool(learned), done),
-                             input=prompt(level, title, events, reply, card, learned, done),
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                             env=claude_env(), cwd=workdir())
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"no answer in {timeout} seconds") from None
-    if not ran.stdout.strip():
-        raise RuntimeError(ran.stderr.strip()[-300:] or f"claude exited with {ran.returncode}")
-    return parse(ran.stdout, learned)
+    asks, speaker = providers.get(provider), providers.get(provider).speaker
+    return read(asks.ask(asking.Question(
+        prompt(level, title, events, reply, card, list(learned), done, speaker), schema(card, bool(learned), done),
+        called(SYSTEM, speaker), timeout, workdir()), cli_path), list(learned))

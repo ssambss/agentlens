@@ -1,0 +1,80 @@
+"""Codex: read only, unless you have agentlens run its sessions too (experimental)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from agentlens import asking
+from agentlens.providers.base import (
+    APPROVE, BACKGROUND, CHANGES, CONTEXT, HISTORY, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, RUN_IT, START,
+    SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
+)
+
+if TYPE_CHECKING:
+    from agentlens.engines import Engine
+
+CODEX = "codex"
+
+_IN_CODEX = "agentlens only reads Codex's sessions. {what} in Codex."
+
+
+@dataclass(frozen=True)
+class CodexProvider(Provider):
+    def engine(self, **given: Any) -> Engine:
+        from agentlens.engines.codex import CodexEngine
+
+        return CodexEngine(**given)
+
+    def ask(self, question: asking.Question, program: str | None = None) -> dict:
+        """On its own default model."""
+        from agentlens.adapters.codex import find_codex
+
+        found = program or find_codex()
+        if not found:
+            raise RuntimeError("Codex isn't installed where agentlens looks")
+        with tempfile.TemporaryDirectory() as folder:
+            shape, answer = Path(folder) / "schema.json", Path(folder) / "answer.json"
+            shape.write_text(json.dumps(asking.strict(question.schema)), encoding="utf-8")
+            printed = asking.run(
+                [found, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "-s", "read-only",
+                 "--disable", "shell_tool", "--web-search", "disabled", "--no-subagents",
+                 "--effort", "medium" if question.thorough else "low",
+                 "--output-schema", str(shape), "-o", str(answer), "--json", "-"],
+                f"{question.system}\n\n{question.text}", timeout=question.timeout, cwd=question.cwd)
+            try:
+                got = asking.without_nulls(json.loads(answer.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                raise RuntimeError(_error(printed) or "codex didn't answer") from None
+        if not isinstance(got, dict):
+            raise RuntimeError("codex's answer wasn't the shape asked for")
+        return got
+
+
+def _error(printed: str) -> str:
+    said = ""
+    for line in printed.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") in ("error", "turn.failed"):
+            said = str(event.get("message") or (event.get("error") or {}).get("message") or said)
+    return said[-300:]
+
+
+PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, USAGE}), {
+    LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
+                "not that it waits on an approval.",
+    CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",
+    SUBAGENTS: "agentlens doesn't read the threads a Codex session starts.",
+    START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
+    MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
+    APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
+    BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
+    TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
+    MACHINES: "Only Claude Code's sessions come from your other machines.",
+}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE}))

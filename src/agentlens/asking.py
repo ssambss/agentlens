@@ -5,17 +5,29 @@ What a session said goes only to the program it runs in: a Codex session's to yo
 your `claude`. Which subscription reads a conversation is yours to choose, by where you hold it, so nothing here falls
 back to another program: one that can't be asked is an error, and whoever asked goes without.
 
-Codex's is here. Claude Code's is still with those who ask it (autopilot, learned, noticing), as each wants it its way.
+How each program is asked is its provider's (Provider.ask in agentlens.providers); what they share is here.
 """
 
 from __future__ import annotations
 
-import json
 import subprocess
-import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+
+SESSION_NAME = "agentlens autopilot"  # how a `claude` asked shows in `claude agents`, so the wall leaves it off
+
+
+@dataclass(frozen=True)
+class Question:
+    text: str
+    schema: dict  # the answer's shape, as a JSON schema
+    system: str
+    timeout: int
+    cwd: Path  # where the program runs: a folder with nothing in it, so no project's notes come with it
+    thorough: bool = False  # worth the provider's better model, or more thought: asked rarely, and nobody waits
 
 
 def run(command: list[str], text: str, *, timeout: int, cwd: Path, env: Mapping[str, str] | None = None) -> str:
@@ -27,7 +39,7 @@ def run(command: list[str], text: str, *, timeout: int, cwd: Path, env: Mapping[
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"no answer in {timeout} seconds") from None
     if not ran.stdout.strip():
-        raise RuntimeError(ran.stderr.strip()[-300:] or f"it exited with {ran.returncode}")
+        raise RuntimeError(ran.stderr.strip()[-300:] or f"{Path(command[0]).stem} exited with {ran.returncode}")
     return ran.stdout
 
 
@@ -50,36 +62,3 @@ def without_nulls(answer: Any) -> Any:
     if isinstance(answer, dict):
         return {name: without_nulls(value) for name, value in answer.items() if value is not None}
     return [without_nulls(value) for value in answer] if isinstance(answer, list) else answer
-
-
-def codex(text: str, schema: dict, *, system: str, program: str | None, effort: str, timeout: int, cwd: Path) -> Any:
-    """Your `codex`'s answer, on its own default model. `program`: the one your settings name, if not the one found.
-    Blocking: run it in a thread."""
-    from agentlens.adapters.codex import find_codex
-
-    found = program or find_codex()
-    if not found:
-        raise RuntimeError("Codex isn't installed where agentlens looks")
-    with tempfile.TemporaryDirectory() as folder:
-        shape, answer = Path(folder) / "schema.json", Path(folder) / "answer.json"
-        shape.write_text(json.dumps(strict(schema)), encoding="utf-8")
-        printed = run([found, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "-s", "read-only",
-                       "--disable", "shell_tool", "--web-search", "disabled", "--no-subagents", "--effort", effort,
-                       "--output-schema", str(shape), "-o", str(answer), "--json", "-"], f"{system}\n\n{text}",
-                      timeout=timeout, cwd=cwd)
-        try:
-            return without_nulls(json.loads(answer.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            raise RuntimeError(_error(printed) or "codex didn't answer") from None
-
-
-def _error(printed: str) -> str:
-    said = ""
-    for line in printed.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get("type") in ("error", "turn.failed"):
-            said = str(event.get("message") or (event.get("error") or {}).get("message") or said)
-    return said[-300:]

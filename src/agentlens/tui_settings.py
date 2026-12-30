@@ -203,7 +203,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 widget.add_class("findings-switch")
                 widget.display = cfg.findings_and_advice
                 yield widget
-            yield row("Sessions from", Select([(label, picked) for picked, label in providers.CHOICES.items()],
+            yield row("Sessions from", Select([(label, picked) for picked, label in providers.choices().items()],
                                               value=tuple(cfg.providers), allow_blank=False, compact=True,
                                               id="set-providers"))
             codex = row("Codex", TextInput(cfg.codex_path or "", placeholder="empty: codex on your PATH, or the "

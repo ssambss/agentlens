@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
@@ -34,7 +33,6 @@ from typing import Any
 from agentlens import adaptations, asking, autopilot, coordinator, journey, providers
 from agentlens.model import Event
 from agentlens.preferences import home, write_whole
-from agentlens.terminal import claude_env
 
 EVERY = timedelta(days=7)  # between looks at a provider's conversations
 AGAIN = timedelta(days=1)  # after one that failed, or found you hadn't written enough yet
@@ -48,8 +46,6 @@ MOST_FOUND = 3  # suggestions a look
 OCCASIONS, SESSIONS = 3, 2  # the messages that must show a pattern, and the sessions they're from
 CASES = 2  # the times your framing must have cost you something, for a lesson
 TIMEOUT = 600
-MODEL = "opus"  # one call a week: worth the better reader
-EFFORT = "medium"
 
 NEW, ACCEPTED, DISMISSED = "new", "accepted", "dismissed"
 
@@ -443,26 +439,9 @@ def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[
     return found[:MOST_FOUND]
 
 
-def _run(command: list[str], text: str, env: dict[str, str] | None = None) -> str:
-    return asking.run(command, text, timeout=TIMEOUT, cwd=autopilot.workdir(), env=env)
-
-
-def ask_claude(text: str, schema: dict, program: str | None) -> Any:
-    claude = program or shutil.which("claude")
-    if not claude:
-        raise RuntimeError("`claude` CLI not found on PATH")
-    # Autopilot's session name, so the wall leaves these runs off too.
-    result = json.loads(_run([claude, "-p", "--no-session-persistence", "-n", autopilot.SESSION_NAME, "--model", MODEL,
-                              "--effort", EFFORT, "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM,
-                              "--output-format", "json", "--json-schema", json.dumps(schema)], text, claude_env()))
-    if not isinstance(result, dict) or result.get("is_error") or not isinstance(result.get("structured_output"), dict):
-        raise RuntimeError(str((result.get("result") if isinstance(result, dict) else "") or "claude didn't answer"))
-    return result["structured_output"]
-
-
-def ask_codex(text: str, schema: dict, program: str | None) -> Any:
-    return asking.codex(text, schema, system=SYSTEM, program=program, effort=EFFORT, timeout=TIMEOUT,
-                        cwd=autopilot.workdir())
+def ask(provider: str, text: str, schema: dict, program: str | None) -> dict:
+    return providers.get(provider).ask(
+        asking.Question(text, schema, SYSTEM, TIMEOUT, autopilot.workdir(), thorough=True), program)
 
 
 def look(provider: str, said: Callable[[datetime], list[Said]], ask: Callable[[str, dict], Any],
@@ -528,26 +507,27 @@ def command(provider: str, root: Path, program: str | None, names: bool = False)
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m agentlens.noticing", description="Read what you typed to your "
                                      "agents for ways to work with them better, as agentlens does weekly.")
-    parser.add_argument("provider", choices=[providers.CLAUDE, providers.CODEX])
+    parser.add_argument("provider", choices=list(providers.PROVIDERS))
     parser.add_argument("--root", type=Path, required=True, help="Claude Code's transcripts")
-    parser.add_argument("--program", help="the claude or codex to run, if not the one found")
+    parser.add_argument("--program", help="the provider's program to run, if not the one found")
     parser.add_argument("--names", action="store_true", help="only put earlier suggestions in a few words")
     given = parser.parse_args(argv)
+
+    def asks(text: str, schema: dict) -> dict:
+        return ask(given.provider, text, schema, given.program)
+
     try:
         if given.names:
-            asks = ask_claude if given.provider == providers.CLAUDE else ask_codex
-            name(given.provider, lambda text, schema: asks(text, schema, given.program))
+            name(given.provider, asks)
             return 0
         if given.provider == providers.CLAUDE:
-            found = look(given.provider, lambda since: from_claude(given.root, since),
-                         lambda text, schema: ask_claude(text, schema, given.program))
+            found = look(given.provider, lambda since: from_claude(given.root, since), asks)
         else:
             from agentlens.adapters.codex import Codex
 
             reader = Codex(given.program)
             try:
-                found = look(given.provider, lambda since: from_codex(reader, since),
-                             lambda text, schema: ask_codex(text, schema, given.program))
+                found = look(given.provider, lambda since: from_codex(reader, since), asks)
             finally:
                 reader.close()
     except (OSError, ValueError, RuntimeError) as e:

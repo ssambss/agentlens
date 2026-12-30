@@ -342,7 +342,7 @@ class Config:
     # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code unless `drive` has it.
     providers: list[str] = field(default_factory=lambda: [providers.CLAUDE])
     codex_path: str | None = None  # the codex to run; empty finds it (adapters.codex.find_codex)
-    # Experimental: whose sessions agentlens runs besides Claude Code's (providers.DRIVABLE), of those that show.
+    # Experimental: whose sessions agentlens runs besides Claude Code's (providers.drivable()), of those that show.
     drive: list[str] = field(default_factory=list)
     path: Path | None = None
 

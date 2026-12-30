@@ -12,12 +12,13 @@ from conftest import at, common, human, text as said, write_jsonl
 from test_driver import (app_with_session, background_command, background_subagent, done, make, notified, partial,
                          settle, started, subagent_called, task_done, text, until)
 
-from agentlens import autopilot, config as config_mod, driver as driver_mod, tui as tui_mod
+from agentlens import asking, autopilot, config as config_mod, driver as driver_mod, tui as tui_mod
 from agentlens.adapters.claude_transcripts import load_tail
 from agentlens.autopilot import NOTE, Decision
 from agentlens.driver import BACKGROUND, WAITING, WORKING
 from agentlens.feed import Palette, conversation
 from agentlens.model import AUTOPILOT, MODEL, WAITING_ON_YOU, Event
+from agentlens.providers import claude
 from agentlens.tui_driven import placeholder
 
 
@@ -119,7 +120,7 @@ def test_it_waits_only_on_work_the_session_started_itself():
 
 
 def test_it_runs_your_claude_on_sonnet_at_medium_effort_with_no_tools_and_leaves_no_session():
-    cmd = autopilot.command("claude")
+    cmd = command(autopilot.schema())
     assert cmd[:2] == ["claude", "-p"] and "--no-session-persistence" in cmd
     assert cmd[cmd.index("--tools") + 1] == "" and cmd[cmd.index("--model") + 1] == "sonnet"
     assert cmd[cmd.index("--effort") + 1] == "medium"
@@ -127,19 +128,29 @@ def test_it_runs_your_claude_on_sonnet_at_medium_effort_with_no_tools_and_leaves
     assert json.loads(cmd[cmd.index("--json-schema") + 1]) == autopilot.SCHEMA
 
 
+def command(schema):
+    """How your `claude` is run for one of autopilot's checks, with an answer of this shape."""
+    return claude.command("claude", asking.Question("", schema, autopilot.SYSTEM, 1, autopilot.workdir()))
+
+
+def parsed(printed, learned=()):
+    """What autopilot takes from what `claude -p` prints."""
+    return autopilot.read(claude.answer(printed), learned)
+
+
 def result(answer, **over):
     return json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": answer, **over})
 
 
 def test_its_answer_is_a_message_to_send_or_a_line_for_you():
-    go = autopilot.parse(result({"action": "continue", "message": " go ahead ", "reason": "in scope"}))
+    go = parsed(result({"action": "continue", "message": " go ahead ", "reason": "in scope"}))
     assert go == Decision("go ahead", "in scope")
-    yours = autopilot.parse(result({"action": "ask", "message": "Redis", "reason": "wants a pick:\n Redis or not"}))
+    yours = parsed(result({"action": "ask", "message": "Redis", "reason": "wants a pick:\n Redis or not"}))
     assert yours == Decision("", "wants a pick: Redis or not")  # asking sends nothing, whatever it wrote
     with pytest.raises(RuntimeError, match="out of credit"):
-        autopilot.parse(result(None, is_error=True, result="out of credit"))
+        parsed(result(None, is_error=True, result="out of credit"))
     with pytest.raises(RuntimeError, match="shape"):
-        autopilot.parse(result(None))
+        parsed(result(None))
 
 
 def test_its_own_runs_are_left_off_the_wall(monkeypatch):
@@ -606,7 +617,7 @@ def test_it_runs_in_a_folder_of_its_own_so_no_projects_notes_come_with_it(isolat
         ran.update(kwargs)
         return Done()
 
-    monkeypatch.setattr(autopilot.subprocess, "run", run)
+    monkeypatch.setattr(asking.subprocess, "run", run)
     decision = autopilot.decide("autonomous", "Build", [ev("you", "build it")], "Building…", cli_path="claude")
     assert decision == Decision("", "Claude is waiting on the build", waiting=True)
     assert ran["cwd"] == isolated_home / "autopilot" and ran["cwd"].is_dir() and not any(ran["cwd"].iterdir())

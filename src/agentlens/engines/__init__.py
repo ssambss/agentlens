@@ -106,12 +106,4 @@ class Engine:
 def make(provider: str, **given: Any) -> Engine:
     """The engine for a provider's sessions. `given`: what that engine takes (Claude Code's client_factory, Codex's
     program)."""
-    if provider == providers.CLAUDE:
-        from agentlens.engines.claude import ClaudeEngine
-
-        return ClaudeEngine(**given)
-    if provider == providers.CODEX:
-        from agentlens.engines.codex import CodexEngine
-
-        return CodexEngine(**given)
-    raise ValueError(f"agentlens can't run {providers.get(provider).name}'s sessions")
+    return providers.get(provider).engine(**given)

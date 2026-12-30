@@ -1,0 +1,84 @@
+"""What a provider is: the class each one fills in (agentlens.providers has the list of them)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from agentlens.asking import Question
+    from agentlens.engines import Engine
+
+CLAUDE = "claude"  # the one agentlens is made for: some things only it can do, and its sessions keep their own ids
+
+# What agentlens can do with a provider's sessions, and what each is called in the README's table.
+WALL = "wall"
+HISTORY = "history"
+CHANGES = "changes"
+LIVE_STATE = "live_state"
+MODEL_AND_EFFORT = "model"
+CONTEXT = "context"
+SUBAGENTS = "subagents"
+USAGE = "usage"
+START = "start"
+MESSAGE = "message"
+APPROVE = "approve"
+BACKGROUND = "background"
+TERMINAL = "terminal"
+MACHINES = "machines"
+CAPABILITIES = {
+    WALL: "Sessions on the wall",
+    HISTORY: "Past sessions in History",
+    CHANGES: "The files a session changed",
+    LIVE_STATE: "What a session waits on you for, as it happens",
+    MODEL_AND_EFFORT: "The model it runs on, and its thinking effort",
+    CONTEXT: "How full its context window is",
+    SUBAGENTS: "The map of its subagents",
+    USAGE: "Your plan's usage",
+    START: "Start or continue a session here",
+    MESSAGE: "Type into it, stop its turn",
+    APPROVE: "Answer its questions, permission prompts and plans",
+    BACKGROUND: "Hand it to the background and back",
+    TERMINAL: "Open it in its own program, in this terminal",
+    MACHINES: "Sessions from your other machines",
+}
+
+RUN_IT = " Or have agentlens run them, under Experimental in the settings."
+
+
+@dataclass(frozen=True)
+class Provider:
+    id: str
+    name: str  # the program: "Claude Code"
+    speaker: str  # who replies in its conversations: "Claude"
+    can: frozenset[str] = frozenset()
+    why_not: dict[str, str] = field(default_factory=dict, hash=False)  # for what it can't: why, and what to do
+    # What it can besides, while agentlens runs its sessions (`drive` in the settings): those it runs, that is.
+    runs: frozenset[str] = frozenset()
+
+    @property
+    def read_only(self) -> bool:
+        return MESSAGE not in self.can
+
+    def running(self) -> Provider:
+        """As it is while agentlens runs its sessions."""
+        return replace(self, can=self.can | self.runs, why_not={c: why for c, why in self.why_not.items()
+                                                                 if c not in self.runs})
+
+    def missing(self, capability: str) -> str:
+        """Why it can't, in a sentence; empty if it can."""
+        if capability in self.can:
+            return ""
+        return self.why_not.get(capability) or f"agentlens can't do that with {self.name}'s sessions."
+
+    # Its own code, each part loaded only once it's needed. What a provider leaves out, agentlens can't do with it.
+
+    def engine(self, **given: Any) -> Engine:
+        """What runs one of its sessions in a pane. `given`: what that engine takes."""
+        raise ValueError(f"agentlens can't run {self.name}'s sessions")
+
+    def ask(self, question: Question, program: str | None = None) -> dict:
+        """Your own program's answer to one question, in the shape asked for. `program`: the one your settings name,
+        if not the one found. Raises RuntimeError without an answer: a session's conversation goes to the program it
+        runs in, so nothing here falls back to another. Blocking: run it in a thread."""
+        raise RuntimeError(f"it can't ask {self.name} yet")

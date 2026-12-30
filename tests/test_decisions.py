@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from conftest import plain
 from rich.console import Console
-from test_autopilot import fake_check, result
+from test_autopilot import command, fake_check, parsed, result
 from test_coordinator import Panes, Prefixes, said
 from test_driver import app_with_session, done, make, settle, started, text, until
 from textual.widgets import Checkbox
@@ -176,7 +176,7 @@ def test_autopilot_is_asked_for_a_card_only_when_it_may_leave_you_a_turn_without
     assert autopilot.CARD_ASK not in plain_prompt
     assert autopilot.prompt("balanced", "Parser", events, "Redis or in-memory?", card=True) == (
         plain_prompt + "\n\n" + autopilot.CARD_ASK)  # the same session and reply: nothing more is sent
-    cmd = autopilot.command("claude", card=True)
+    cmd = command(autopilot.schema(card=True))
     schema = json.loads(cmd[cmd.index("--json-schema") + 1])
     assert schema == autopilot.CARD_SCHEMA and schema["required"] == autopilot.SCHEMA["required"]  # card optional
     assert set(schema["properties"]["card"]["properties"]) == {"question", *decisions.FIELDS}
@@ -192,11 +192,11 @@ def test_autopilots_card_comes_with_a_turn_it_leaves_you_only():
     card = {"question": "Redis or in-memory?", "goal": "Faster parsing", "happened": "Profiled it",
             "options": [{"label": "Redis", "leads_to": "shared"}, {"label": "In-memory", "leads_to": "no setup"}],
             "recommended": 2, "why": "One worker in CI", "undo": "Easy", "urgent": False, "urgent_why": ""}
-    left = autopilot.parse(result({"action": "ask", "message": "", "reason": "Claude wants you to pick", "card": card}))
+    left = parsed(result({"action": "ask", "message": "", "reason": "Claude wants you to pick", "card": card}))
     assert left.card.question == "Redis or in-memory?" and left.card.by == AUTOPILOT and left.card.recommended == 2
-    went_on = autopilot.parse(result({"action": "continue", "message": "go on", "reason": "x", "card": card}))
+    went_on = parsed(result({"action": "continue", "message": "go on", "reason": "x", "card": card}))
     assert went_on.card is None
-    assert autopilot.parse(result({"action": "ask", "message": "", "reason": "x"})).card is None
+    assert parsed(result({"action": "ask", "message": "", "reason": "x"})).card is None
 
 
 def test_a_session_asks_autopilot_for_a_card_when_its_reply_has_none(monkeypatch):

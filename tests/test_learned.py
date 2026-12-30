@@ -5,13 +5,14 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
-from test_autopilot import by_autopilot, ev, fake_check
+from test_autopilot import by_autopilot, command, ev, fake_check, parsed
 from test_driver import app_with_session, done, make, settle, started, text, until
 
-from agentlens import attention, autopilot, learned, tui as tui_mod
+from agentlens import asking, attention, autopilot, learned, tui as tui_mod
 from agentlens.autopilot import Decision
 from agentlens.driver import WAITING, DrivenSession
 from agentlens.learned import Case, Rule
+from agentlens.providers import claude
 from agentlens.tui_learned import LearnedScreen
 from agentlens.tui_settings import SettingsScreen
 
@@ -24,8 +25,8 @@ def answers(rule, scope="repo", replaces=()):
                        "structured_output": {"rule": rule, "scope": scope, "replaces": list(replaces)}})
 
 
-def fake_claude(monkeypatch, module, *outputs, meanwhile=lambda: None):
-    """`claude -p` run by `module`, answering `outputs` in turn; `meanwhile` happens while it runs, as you might
+def fake_claude(monkeypatch, *outputs, meanwhile=lambda: None):
+    """`claude -p`, answering `outputs` in turn; `meanwhile` happens while it runs, as you might
     change a rule then. Returns what each run was given: its command, its prompt and where it ran."""
     runs = []
 
@@ -39,7 +40,7 @@ def fake_claude(monkeypatch, module, *outputs, meanwhile=lambda: None):
         done.stdout = outputs[min(len(runs), len(outputs)) - 1]
         return done
 
-    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(asking.subprocess, "run", run)
     return runs
 
 
@@ -55,7 +56,7 @@ def test_without_rules_autopilots_prompt_is_as_before_and_with_them_they_come_la
     before = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?")
     assert autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", learned=[]) == before
     assert autopilot.LEARNED not in before and autopilot.RULES_ASK not in before
-    assert autopilot.command("claude") == autopilot.command("claude", learned=False)  # and its answer's shape
+    assert autopilot.schema() == autopilot.schema(learned=False) == autopilot.SCHEMA  # and its answer's shape
     rules = ["pushes in this repo are always mine", "never pick between libraries for me"]
     asked = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", learned=rules)
     shown = (f"{autopilot.LEARNED}\n1. pushes in this repo are always mine\n2. never pick between libraries for me"
@@ -64,14 +65,14 @@ def test_without_rules_autopilots_prompt_is_as_before_and_with_them_they_come_la
     assert asked == before + "\n\n" + shown
     with_card = autopilot.prompt("autonomous", "Parser", events, "Fixed it. Shall I push?", card=True, learned=rules)
     assert with_card == f"{asked}\n\n{autopilot.CARD_ASK} {autopilot.RULES_CARD}"  # a turn they leave you gets one
-    cmd = autopilot.command("claude", card=True, learned=True)
+    cmd = command(autopilot.schema(card=True, learned=True))
     shape = json.loads(cmd[cmd.index("--json-schema") + 1])
     assert shape["properties"]["rules"] == autopilot.RULES_SCHEMA and "rules" in shape["required"]
     assert {**shape["properties"]} == {**autopilot.CARD_SCHEMA["properties"], "rules": autopilot.RULES_SCHEMA}
 
 
 def test_a_session_passes_the_rules_it_gets_to_autopilots_check(monkeypatch, tmp_path):
-    runs = fake_claude(monkeypatch, autopilot, json.dumps({
+    runs = fake_claude(monkeypatch, json.dumps({
         "type": "result", "subtype": "success", "is_error": False,
         "structured_output": {"action": "ask", "message": "", "reason": "Claude asks whether to push"}}))
     d = DrivenSession(str(tmp_path), cli_path="claude")
@@ -106,17 +107,17 @@ def test_a_rule_that_would_loosen_what_autopilot_leaves_you_has_no_effect():
     # waits: they only ever turn a go-ahead into a turn of yours.
     for holds in ("yes", "no", "unsure"):
         rules = [{"number": 1, "holds": holds}]
-        left = autopilot.parse(check_says({"action": "ask", "message": "yes, force-push", "reason": "Claude asks",
+        left = parsed(check_says({"action": "ask", "message": "yes, force-push", "reason": "Claude asks",
                                            "rules": rules}), [LOOSER])
         assert left.send == "" and not left.waiting
-        waits = autopilot.parse(check_says({"action": "wait", "message": "", "reason": "on the build",
+        waits = parsed(check_says({"action": "wait", "message": "", "reason": "on the build",
                                             "rules": rules}), [LOOSER])
         assert waits == Decision("", "on the build", waiting=True)
     # One it says doesn't hold leaves a go-ahead as it was, as do numbers that aren't your rules'.
     go = {"action": "continue", "message": "go on", "reason": "Claude asked whether to go on"}
     for rules in ([{"number": 1, "holds": "no"}], [{"number": 2, "holds": "yes"}], [{"number": 0, "holds": "yes"}],
                   "yes", [{"number": "1", "holds": "yes"}], []):
-        assert autopilot.parse(check_says({**go, "rules": rules}), [LOOSER]) == Decision("go on", go["reason"])
+        assert parsed(check_says({**go, "rules": rules}), [LOOSER]) == Decision("go on", go["reason"])
 
 
 def test_a_session_leaves_a_go_ahead_to_you_when_your_rule_holds_or_autopilot_cant_tell(monkeypatch):
@@ -130,7 +131,7 @@ def test_a_session_leaves_a_go_ahead_to_you_when_your_rule_holds_or_autopilot_ca
             "undo": "Revertable", "urgent": False, "urgent_why": ""}
     for holds, says in (("unsure", "Autopilot couldn't tell whether your rule holds here, so this one is yours"),
                         ("yes", "Your rule leaves this one to you")):
-        runs = fake_claude(monkeypatch, autopilot, check_says({**go, "rules": [{"number": 1, "holds": holds}],
+        runs = fake_claude(monkeypatch, check_says({**go, "rules": [{"number": 1, "holds": holds}],
                                                                "card": card}))
 
         async def go_on():
@@ -148,7 +149,7 @@ def test_a_session_leaves_a_go_ahead_to_you_when_your_rule_holds_or_autopilot_ca
         assert "When unsure, ask" in runs[-1]["prompt"] and f"1. {rule}" in runs[-1]["prompt"]
         assert autopilot.RULES_CARD in runs[-1]["prompt"]
     # Where it says the rule doesn't hold, the go-ahead goes as it would have.
-    fake_claude(monkeypatch, autopilot, check_says({**go, "rules": [{"number": 1, "holds": "no"}]}))
+    fake_claude(monkeypatch, check_says({**go, "rules": [{"number": 1, "holds": "no"}]}))
 
     async def small_fix():
         d, fakes = make({"fix it": [text("Fixed a typo. Shall I deliver it?"), done()],
@@ -183,7 +184,7 @@ def test_a_session_gets_the_rules_only_while_learning_is_on_and_only_its_reposit
 def test_a_marked_case_turns_into_a_rule_in_place_of_those_it_merges(monkeypatch, isolated_home):
     learned.save([Rule("always run the tests before pushing"), Rule("pushes are mine", "agentlens"),
                   Rule("never pick between libraries for me")])
-    runs = fake_claude(monkeypatch, learned, answers("pushes in this repo are always mine", "repo", [2]))
+    runs = fake_claude(monkeypatch, answers("pushes in this repo are always mine", "repo", [2]))
     got = learned.learn(CASE, cli_path="claude")
     assert got.rule == Rule("pushes in this repo are always mine", "agentlens")
     assert got.replaced == [Rule("pushes are mine", "agentlens")] and got.dropped == []
@@ -204,7 +205,7 @@ def test_a_marked_case_turns_into_a_rule_in_place_of_those_it_merges(monkeypatch
     assert json.loads(cmd[cmd.index("--json-schema") + 1]) == learned.SCHEMA
     assert run["cwd"] == autopilot.workdir()
     # One for every session, given the same as one there is: it merges, and stays one.
-    fake_claude(monkeypatch, learned, answers("never pick between libraries for me", "everywhere", [2]))
+    fake_claude(monkeypatch, answers("never pick between libraries for me", "everywhere", [2]))
     assert learned.learn(CASE, cli_path="claude").rule == Rule("never pick between libraries for me")
     assert learned.load()[-1] == Rule("never pick between libraries for me") and len(learned.load()) == 3
 
@@ -214,7 +215,7 @@ def test_a_marked_case_becomes_a_rule_that_keeps_its_condition(monkeypatch, isol
     case = Case("Claude asked whether to deliver the config loader change", "Yes, deliver it.",
                 "it changed what's stored", "Config loader", "agentlens")
     rule = "delivering is fine for small fixes; leave it to me when it changes what's stored or a data format"
-    runs = fake_claude(monkeypatch, learned, answers(rule, "repo"))
+    runs = fake_claude(monkeypatch, answers(rule, "repo"))
     got = learned.learn(case, cli_path="claude")
     # Asked to keep what made it yours as the rule's condition, not to ban delivering outright, and never
     # to write one that leaves you less.
@@ -231,7 +232,7 @@ def test_a_marked_case_becomes_a_rule_that_keeps_its_condition(monkeypatch, isol
     # Kept whole, condition and all, and each check in that repository gets it, numbered with the others.
     merged = ("delivering is fine for small fixes; leave it to me when it changes what's stored, a data format, an "
               "interface others rely on, or is a big change I haven't seen yet")
-    fake_claude(monkeypatch, learned, answers(merged, "repo", [2]))
+    fake_claude(monkeypatch, answers(merged, "repo", [2]))
     learned.learn(case, cli_path="claude")
     assert learned.load()[-1] == Rule(merged, "agentlens") and len(merged) < learned.RULE_CHARS
     agentlens = isolated_home / "agentlens"
@@ -244,7 +245,7 @@ def test_a_marked_case_becomes_a_rule_that_keeps_its_condition(monkeypatch, isol
 
 def test_a_rule_you_change_while_it_learns_stays_as_you_left_it(monkeypatch, isolated_home):
     learned.save([Rule("always run the tests first"), Rule("pushes are mine", "agentlens")])
-    fake_claude(monkeypatch, learned, answers("pushes in this repo are always mine", "repo", [2]),
+    fake_claude(monkeypatch, answers("pushes in this repo are always mine", "repo", [2]),
                 meanwhile=lambda: learned.change(Rule("always run the tests first"), Rule("run the tests first")))
     learned.learn(CASE, cli_path="claude")
     assert learned.load() == [Rule("run the tests first"), Rule("pushes in this repo are always mine", "agentlens")]
@@ -254,7 +255,7 @@ def test_what_it_cant_use_from_claude_changes_nothing(monkeypatch, isolated_home
     learned.save([Rule("pushes are mine")])
     for output in (json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "out of credit"}),
                    answers("   "), json.dumps({"type": "result", "subtype": "success", "structured_output": None})):
-        fake_claude(monkeypatch, learned, output)
+        fake_claude(monkeypatch, output)
         try:
             learned.learn(CASE, cli_path="claude")
         except RuntimeError:
@@ -263,13 +264,13 @@ def test_what_it_cant_use_from_claude_changes_nothing(monkeypatch, isolated_home
             raise AssertionError(f"learned from {output}")
     assert learned.load() == [Rule("pushes are mine")]
     # Numbers that aren't rules' are left out; a rule too long is cut short.
-    rule, replaced = learned.parse(answers("x" * 500, "repo", [0, 1, 7, "2"]), [Rule("pushes are mine")], "")
+    rule, replaced = learned.read(claude.answer(answers("x" * 500, "repo", [0, 1, 7, "2"])), [Rule("pushes are mine")], "")
     assert rule == Rule("x" * learned.RULE_CHARS) and replaced == [Rule("pushes are mine")]
 
 
 def test_the_list_stays_short(monkeypatch, isolated_home):
     learned.save([Rule(f"rule {n}") for n in range(learned.MOST)])
-    fake_claude(monkeypatch, learned, answers("one more", "everywhere"))
+    fake_claude(monkeypatch, answers("one more", "everywhere"))
     got = learned.learn(CASE, cli_path="claude")
     assert got.dropped == [Rule("rule 0")]  # the oldest
     assert learned.load() == [*(Rule(f"rule {n}") for n in range(1, learned.MOST)), Rule("one more")]
@@ -317,7 +318,7 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
         by_autopilot("Yes, push it."): [text("Pushed."), done()]})
     app.decide, _ = fake_check(Decision("Yes, push it.", "Claude asked whether to push the fix"),
                                Decision("", "Claude pushed the fix"))
-    runs = fake_claude(monkeypatch, learned, answers("pushes in this repo are always mine", "repo"))
+    runs = fake_claude(monkeypatch, answers("pushes in this repo are always mine", "repo"))
 
     def answer():
         return app.screen.query_one("#pilot-answers").get_option_at_index(0).prompt.plain
@@ -419,7 +420,7 @@ def test_with_learning_off_x_marks_at_once_and_the_rules_say_its_off(projects, t
     app, folder, _ = app_with_session(projects, tmp_path, {
         "go": [text("Should I go on?"), done()], by_autopilot("Yes."): [text("Done."), done()]})
     app.decide, _ = fake_check(Decision("Yes.", "Claude asked whether to go on"), Decision("", "Claude is done"))
-    runs = fake_claude(monkeypatch, learned, answers("never"))
+    runs = fake_claude(monkeypatch, answers("never"))
 
     async def go():
         async with app.run_test(size=(160, 50)) as pilot:
