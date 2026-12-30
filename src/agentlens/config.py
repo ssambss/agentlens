@@ -323,7 +323,7 @@ class Config:
     spaces: list[Space] = field(default_factory=list)
     # Sessions agentlens runs, restored (paused) on the next launch until you end or detach them.
     driven_sessions: list[dict] = field(default_factory=list)
-    hidden_sessions: list[str] = field(default_factory=list)  # panes you closed that a terminal or an editor has
+    hidden_sessions: list[str] = field(default_factory=list)  # closed here, but still open or saved elsewhere
     machines: list[Machine] = field(default_factory=list)  # your other machines, whose sessions show here too
     # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code unless `drive` has it.
     providers: list[str] = field(default_factory=lambda: [providers.CLAUDE])

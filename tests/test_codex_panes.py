@@ -648,6 +648,31 @@ def test_last_times_codex_panes_come_back_paused_and_start_when_you_type(project
     run_app(app, steps)
 
 
+def test_closing_a_codex_pane_once_takes_it_off_the_wall_until_you_continue_it(projects, tmp_path):
+    server = FakeServer()
+    conversation(server, "thr-kept", now() - timedelta(hours=5), reply="Kept it.", cwd=str(tmp_path))
+    stand_in = StandIn(tmp_path, last_turn={"id": "turn-1", "status": "completed", "completedAt": 100})
+    OtherPanes().remember("codex-thr-kept", str(tmp_path), "Keep it", "default", "", "", providers.CODEX)
+    app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[])
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: len(app.driven) == 1 and app._codex_sessions)
+        (driven,) = app.driven.values()
+        await app._end_driven(driven)
+        for _ in range(3):  # Codex still lists it, and once a fresh listing is in, only being hidden keeps it off
+            app.action_refresh()
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+        assert [s.session_id for s in app._codex_sessions] == ["codex-thr-kept"]
+        assert not app._closing_sessions and not app.sessions
+        # Continued from History, it's no longer hidden.
+        app.open_driven(str(tmp_path), resume="codex-thr-kept", provider=providers.CODEX, start=False)
+        assert app.config.hidden_sessions == [] and len(app.sessions) == 1
+        await closed(app)
+
+    run_app(app, steps)
+
+
 def test_with_codex_read_only_its_saved_panes_wait_and_n_starts_claude_codes(projects, tmp_path):
     OtherPanes().remember("codex-thr-kept", str(tmp_path), "Keep it", "default", "", "", providers.CODEX)
     saved = OtherPanes().entries

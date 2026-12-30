@@ -3245,6 +3245,8 @@ class AgentlensApp(App):
                                        *self._task_instructions(driven), *self._journey_instructions(driven)]
         driven.learned = lambda: learned_mod.for_session(driven.cwd) if self.config.autopilot_learns else []
         self.driven[driven.key] = driven
+        if resume in self.config.hidden_sessions:  # closed before, and wanted again
+            self.config.hidden_sessions.remove(resume)
         if resume and self.coordinator.adopt(driven.key, resume):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
         if prepare is not None:
@@ -3992,6 +3994,11 @@ class AgentlensApp(App):
         self._painted.pop(driven.key, None)
         if driven.provider != providers.CLAUDE:
             self.other_panes.forget(driven.session_id)
+            # Its program still has it saved, and the wall reads what's saved there: without this it would come
+            # straight back as a read-only pane, to be closed a second time.
+            if driven.session_id and driven.session_id not in self.config.hidden_sessions:
+                self.config.hidden_sessions.append(driven.session_id)
+                self._save_config()
         else:
             self.config.forget_driven(driven.session_id)
             self._save_config()
@@ -6478,7 +6485,7 @@ class AgentlensApp(App):
              self.action_detach),
             ("Close this session", "Done with it, like closing a chat in your editor; it stays in History",
              self.action_end_session),
-            ("Show hidden sessions", "Bring back terminal and editor sessions you closed from the wall",
+            ("Show hidden sessions", "Bring back sessions you closed here that are still open or saved elsewhere",
              self.action_show_hidden),
             ("Stop the current turn", "Interrupt what Claude is doing right now", self.action_interrupt),
             ("Bring this session here", "Take a background session back into agentlens", self.action_bring_here),
