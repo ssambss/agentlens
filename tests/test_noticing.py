@@ -1,0 +1,177 @@
+"""What agentlens notices about how you work with agents: what it reads, what it keeps, and what you do with it."""
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from codex_records import FakeServer, said as replied, thread, turn, you as typed
+from test_driver import app_with_session, until
+from textual.widgets import Checkbox, Input, Static
+
+from agentlens import adaptations, autopilot, config, coordinator, journey, noticing, providers
+from agentlens.adaptations import Adaptation
+from agentlens.adapters.codex import Codex
+from agentlens.model import AUTOPILOT, Event
+from agentlens.noticing import Noticed, Quote, Said
+from agentlens.tui import AdaptationsScreen
+
+NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+FOUND = Noticed("claude", "You say it late.", "Say it first.", "Ask the user first.", [Quote("2026-12-29", "no, I meant")],
+                NOW.isoformat())
+
+
+def messages(count, sessions=2):
+    return [Said(NOW - timedelta(hours=count - n), f"No, I meant thing {n}", "Done.", f"s{n % sessions}")
+            for n in range(count)]
+
+
+def answer(*numbers, quote="No, I meant thing {}"):
+    return {"found": [{"insight": "You say it late.", "tip": "Say it first.", "adaptation": "Ask first.",
+                       "evidence": [{"message": n, "quote": quote.format(n - 1)} for n in numbers]}]}
+
+
+def keep(*noticed):
+    noticing.save(noticing.Record(list(noticed)))
+
+
+def test_only_what_you_typed_is_read():
+    def you(text, tag=""):
+        return Event(NOW, "you", text.splitlines()[0], text, tag=tag)
+
+    said = noticing.typed([
+        Event(NOW, "claude", "Which one?", "Which one?"), you("the second"), you("go on", AUTOPILOT),
+        you(f"do it\n\n{autopilot.NOTE}"), you(f"do it\n\n{coordinator.NOTE}"), you(journey.SUM_UP), you("/model"),
+        you("[Request interrupted by user]"), you('look:\n<pasted_content id="1">secret log</pasted_content id="1">'),
+        you("and this", "queued")], "s")
+    assert [s.text for s in said] == ["the second", "look:\n[pasted]", "and this"] and said[0].before == "Which one?"
+    script = "Build it.\n\n(Sent by another Claude Code session, not by the user. If something needs them, stop.)"
+    assert noticing.typed([you("hello"), you(script)], "s") == []  # a session somebody's script talks to
+
+
+def test_a_pattern_needs_quotes_that_are_really_yours_from_more_than_one_session():
+    said = messages(6)
+
+    def kept(found):
+        return noticing.proven(found, said, "claude", NOW)
+
+    (found,) = kept(answer(1, 2, 3))
+    assert [q.text for q in found.quotes] == [f"No, I meant thing {n}" for n in range(3)] and found.state == noticing.NEW
+    assert kept(answer(1, 2)) == []  # too few
+    assert kept(answer(1, 1, 1)) == []  # one message, three times
+    assert kept(answer(1, 3, 5)) == []  # one session
+    assert kept(answer(1, 2, 3, quote="I never wrote this {}")) == []
+    assert kept(answer(1, 2, 99)) == [] and kept({}) == [] and kept(None) == []
+
+
+def test_a_look_waits_until_youve_written_enough_and_says_what_it_knows(isolated_home):
+    asked = []
+
+    def look(said, now=NOW, provider="claude"):
+        return noticing.look(provider, lambda since: said, lambda text: asked.append(text) or answer(1, 2, 3), now)
+
+    assert look(messages(noticing.ENOUGH - 1)) == [] and not asked
+    assert not noticing.due("claude", NOW + timedelta(hours=1)) and noticing.due("claude", NOW + timedelta(days=1))
+    adaptations.change(None, Adaptation("Be brief."))
+    keep(Noticed("claude", "Dismissed before", "t", "a", state=noticing.DISMISSED), Noticed("codex", "Codex's own", "t", "a"))
+    (found,) = look(messages(noticing.ENOUGH))
+    assert "Be brief." in asked[0] and "Dismissed before" in asked[0]
+    assert "Codex's own" not in asked[0]  # what one provider's program found never goes to the other's
+    assert found in noticing.waiting()
+    assert not noticing.due("claude", NOW + timedelta(days=6)) and noticing.due("claude", NOW + timedelta(days=7))
+    assert noticing.due("codex", NOW)
+    assert look(messages(noticing.ENOUGH), NOW + timedelta(days=7)) == [] and len(asked) == 1  # nothing new since
+
+
+def test_a_look_that_fails_says_why_and_is_tried_again_the_next_day(isolated_home):
+    def broken(text):
+        raise RuntimeError("no answer")
+
+    with pytest.raises(RuntimeError):
+        noticing.look("codex", lambda since: messages(noticing.ENOUGH), broken, NOW)
+    record = noticing.load()
+    assert record.failed == {"codex": "no answer"} and not record.looked
+    assert noticing.due("codex", NOW + timedelta(days=1))
+
+
+def test_codexs_conversations_are_read_whole_through_codex():
+    server, now = FakeServer(), datetime.now(timezone.utc)
+    items = [item for n in range(400) for item in (typed(f"thing {n}"), replied("Done."))]  # more than the wall shows
+    server.add(thread("t-1", now, now), [turn("a", now, now) | {"items": items}])
+    said = noticing.from_codex(Codex("codex", connect=server), now - timedelta(days=1))
+    assert len(said) == 400 and {s.session for s in said} == {"codex-t-1"} and said[1].before == "Done."
+    assert {method for method, _ in server.asked} == {"thread/list", "thread/turns/list"}
+
+
+def test_each_provider_is_asked_through_its_own_program(monkeypatch, isolated_home):
+    ran = []
+
+    def run(command, text, env=None):
+        ran.append(command)
+        if "-o" in command:
+            open(command[command.index("-o") + 1], "w").write('{"found": []}')
+        return json.dumps({"structured_output": {"found": []}})
+
+    monkeypatch.setattr(noticing, "_run", run)
+    assert noticing.ask_claude("x", "my-claude") == noticing.ask_codex("x", "my-codex") == {"found": []}
+    claude, codex = ran
+    assert claude[0] == "my-claude" and claude[claude.index("--tools") + 1] == "" and "--no-session-persistence" in claude
+    assert codex[0] == "my-codex" and "--ephemeral" in codex and codex[codex.index("-s") + 1] == "read-only"
+
+
+def test_it_looks_only_when_its_on_and_only_at_the_providers_you_show(projects, tmp_path, isolated_home):
+    app, _, _ = app_with_session(projects, tmp_path, {})
+    looks = []
+
+    async def look(command):
+        looks.append(command[3])
+        noticing.save(noticing.Record([FOUND], tried={p: datetime.now(timezone.utc).isoformat() for p in looks}))
+        return 1
+
+    app._look = look
+
+    async def go():
+        async with app.run_test(size=(140, 40)) as pilot:
+            await app._notice().wait()
+            assert looks == [] and not config.Config().notice and "notice" not in config.PORTABLE
+            await pilot.press("comma")
+            await until(pilot, lambda: app.screen.query("#set-notice"))
+            app.screen.query_one("#set-notice", Checkbox).value = True  # ticking it looks at once
+            await until(pilot, lambda: looks == [providers.CLAUDE])
+            app.config.providers = [providers.CLAUDE, providers.CODEX]
+            await until(pilot, lambda: not app._noticing)
+            await app._notice().wait()
+            assert looks == [providers.CLAUDE, providers.CODEX]
+
+    asyncio.run(go())
+
+
+def test_a_suggestion_is_accepted_changed_first_or_dismissed_for_good(projects, tmp_path, isolated_home):
+    app, _, _ = app_with_session(projects, tmp_path, {})
+    second, third = (Noticed("codex", f"You {n}.", "Tip.", f"Do {n}.", [], NOW.isoformat()) for n in ("two", "three"))
+    keep(FOUND, second, third)
+    adaptations.change(None, Adaptation("Be brief."))
+
+    async def go():
+        async with app.run_test(size=(140, 50)) as pilot:
+            app.push_screen(AdaptationsScreen())
+            await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
+            shown = str(app.screen.query_one("#adaptations-list").get_option_at_index(0).prompt)
+            assert all(part in shown for part in (FOUND.insight, FOUND.tip, FOUND.adaptation, "no, I meant", "Claude Code"))
+            assert "isn't looking" in str(app.screen.query_one("#adaptations-head", Static).render())
+            assert "Ask the user" not in adaptations.instruction()  # nobody is told until you accept it
+            await pilot.press("space")
+            await until(pilot, lambda: adaptations.load()[1:] == [Adaptation(FOUND.adaptation, FOUND.insight)])
+            await pilot.press("enter")
+            await until(pilot, lambda: app.screen.editing)
+            app.screen.query_one("#adaptations-text", Input).value = "Do it my way."
+            await pilot.press("enter", "enter")
+            await until(pilot, lambda: adaptations.load()[2:] == [Adaptation("Do it my way.", second.insight)])
+            await pilot.press("x")
+            await until(pilot, lambda: not noticing.waiting())
+            assert len(adaptations.load()) == 3
+            assert [n.state for n in noticing.load().noticed] == ["accepted", "accepted", "dismissed"]
+            await pilot.press("space")  # with no suggestions left, the keys are the list's again
+            await until(pilot, lambda: not adaptations.load()[0].on)
+
+    asyncio.run(go())

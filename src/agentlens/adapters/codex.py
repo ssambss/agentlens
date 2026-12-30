@@ -289,6 +289,16 @@ class Codex:
             except Refused:
                 continue  # this one can't be read; the others can
 
+    def whole(self, since: datetime) -> Iterator[Reading]:
+        """The sessions active since then, each with its whole conversation, not just the end the wall shows."""
+        for thread in self._threads(since, None):
+            try:
+                turns = self._pages("thread/turns/list", {"threadId": thread["id"], "itemsView": "full",
+                                                          "sortDirection": "asc"})
+                yield reading(thread, turns, most=None)
+            except (Refused, TypeError, ValueError, KeyError, AttributeError):
+                continue  # this one can't be read, or is laid out in a way agentlens doesn't know
+
     def conversation(self, thread_id: str) -> Reading:
         """One session as the wall shows it, by Codex's id: what a pane that continues it shows to begin with."""
         thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
@@ -436,10 +446,11 @@ def _window_name(minutes: Any, slot: str) -> tuple[str, str]:
 
 
 def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None,
-            may_be_running: Callable[[datetime | None], bool] = lambda began: True) -> Reading:
+            may_be_running: Callable[[datetime | None], bool] = lambda began: True,
+            most: int | None = EVENT_LIMIT) -> Reading:
     """A session from what Codex gives of it: the thread, its turns, oldest first, and its items with their
     times (thread/items/list), or none to take them from the turns. `may_be_running`: whether a turn that began
-    then, with no end saved, could still be under way."""
+    then, with no end saved, could still be under way. `most`: how much of the conversation's end, None for all."""
     created = _seconds(thread.get("createdAt")) or datetime.fromtimestamp(0, timezone.utc)
     updated = _seconds(thread.get("updatedAt")) or created
     turns = [t for t in turns if isinstance(t, dict)]
@@ -468,7 +479,7 @@ def reading(thread: dict, turns: list[dict], entries: list[dict] | None = None,
         _take(item, at, session, feed)
     _spend(main, turns)
     turn, turn_at, error = _turn(thread.get("status"), turns, updated, may_be_running)
-    return Reading(session, feed[-EVENT_LIMIT:], turn, turn_at, error, place=CHATS if chat else "")
+    return Reading(session, feed[-most:] if most else feed, turn, turn_at, error, place=CHATS if chat else "")
 
 
 def chat_folder(cwd: str) -> bool:

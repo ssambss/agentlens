@@ -3,11 +3,12 @@
 Each one comes from how you work with agents ("you tend to say late what the end result should be"), and tells the
 sessions agentlens runs what to do about it ("say first what they'll be able to do when it's done"). They're personal:
 agentlens comes with none, they're kept on this computer only, and an export of the settings leaves them out. Nothing
-is added by itself: you write one, or ask a session to. Each keeps why it's there, so you can tell when it has done its
-job and take it out.
+is added without you: you write one, ask a session to, or accept one agentlens suggests (agentlens.noticing). Each keeps
+why it's there, so you can tell when it has done its job and take it out.
 
 They're in ~/.agentlens/adaptations.yaml, and in the settings under Adaptations. A session is told the ones that are on
-as its program next starts, but not a goal's sessions or one doing a task handed over.
+as its program next starts, a coordinator's lead too, but not the sessions that do its tasks or a task handed over: what
+they do comes to you through the one that gave it to them.
 """
 
 from __future__ import annotations

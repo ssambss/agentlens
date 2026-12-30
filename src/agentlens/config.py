@@ -73,6 +73,9 @@ HEADER = """\
 #   answer without opening the session. Experimental.
 # journey: the sessions agentlens runs say how their work changes the project, in blocks that J gathers for a session:
 #   the how before any code, a note after each change, and the full picture at the end. Experimental.
+# notice: about once a week, what you typed to your sessions is read for ways to work with agents better, and what's
+#   found is suggested under Adaptations: Claude Code's by your claude, Codex's by your codex, on your plans.
+#   Experimental. This PC's alone: it isn't in an export.
 # batch_minutes, batch_times: with decision cards on, a session agentlens runs that starts needing you
 #   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
 #   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
@@ -242,6 +245,7 @@ PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
             "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "new_offers_goal", "decision_cards",
             "batch_minutes", "batch_times", "journey")
+# `notice` isn't among them either: it has your conversations read, so it's turned on where they are.
 
 
 @dataclass
@@ -316,6 +320,9 @@ class Config:
     goals_not_sessions: bool = False
     decision_cards: bool = False  # experimental: questions to you as cards, which b lists (agentlens.decisions)
     journey: bool = False  # experimental: how each session's work changed the project, on a screen (agentlens.journey)
+    # Experimental: agentlens looks for ways you could work with your agents better, about weekly, in what you typed to
+    # them, and suggests adaptations (agentlens.noticing). It has your claude and codex read it, on your plans.
+    notice: bool = False
     # Experimental, with decision cards on: alerts batched every so many minutes on the clock, or at times of day
     # ("9:00"), which go first. 0 and none: at once (agentlens.batching).
     batch_minutes: int = 0
@@ -470,6 +477,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         journey=bool(data.get("journey", defaults.journey)),
+        notice=bool(data.get("notice", defaults.notice)),
         batch_minutes=_days(data.get("batch_minutes"), defaults.batch_minutes),
         batch_times=[t for v in (data.get("batch_times") or []) if (t := batching.from_yaml(v)) is not None]
         if isinstance(data.get("batch_times"), list) else [],

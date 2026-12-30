@@ -38,7 +38,7 @@ GOAL = "a1b2c3d4"
 # and the attention log.
 PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
-       "drive": [], "journey": False, "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
+       "drive": [], "journey": False, "notice": False, "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
 
 
 @pytest.fixture

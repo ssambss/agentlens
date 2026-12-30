@@ -6,7 +6,7 @@ import pytest
 from test_driver import app_with_session, done, started, text, until
 from textual.widgets import Input
 
-from agentlens import adaptations, config, journey
+from agentlens import adaptations, config, coordinator, journey
 from agentlens.adaptations import Adaptation
 from agentlens.tui import AdaptationsScreen
 
@@ -42,7 +42,7 @@ def test_there_is_a_limit_and_an_export_of_the_settings_leaves_them_out(isolated
     assert len(adaptations.load()) == adaptations.MOST and "adaptations" not in config.PORTABLE
 
 
-def test_a_session_is_told_them_last_and_a_goals_sessions_arent(projects, tmp_path, isolated_home):
+def test_a_session_is_told_them_last_a_coordinator_too_but_not_its_tasks(projects, tmp_path, isolated_home):
     app, folder, fakes = app_with_session(projects, tmp_path, {"hi": [text("Hello."), done()]})
     app.config.journey = True
     adaptations.change(None, SAY_FIRST)
@@ -54,7 +54,10 @@ def test_a_session_is_told_them_last_and_a_goals_sessions_arent(projects, tmp_pa
             assert SAY_FIRST.text in fakes[0].options.system_prompt["append"]
             app.config.journey = False  # they don't need the journey
             assert driven.instructions() == [adaptations.instruction()]
-            app.coordinator.role = lambda key: (None, None)
+            goal = coordinator.Goal("g", str(folder), "", "default")
+            app.coordinator.role = lambda key: (goal, None)  # a coordinator talks to you
+            assert app._adaptation_instructions(driven) == [adaptations.instruction()]
+            app.coordinator.role = lambda key: (goal, "task")  # what does its tasks talks to it
             assert app._adaptation_instructions(driven) == []
 
     asyncio.run(go())

@@ -128,10 +128,10 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
         Action("autopilot-rule-delete", "delete,x", "in autopilot's rules: delete the one you're on",
                frozenset({"autopilot-rules"})),
         Fixed("enter", "in your adaptations (settings): change the one you're on"),
-        Action("adaptation-switch", "space", "in your adaptations: switch the one you're on on or off",
+        Action("adaptation-switch", "space", "in your adaptations: switch the one you're on on or off, or accept a suggestion",
                frozenset({"adaptations"})),
         Action("adaptation-add", "n", "in your adaptations: write one", frozenset({"adaptations"})),
-        Action("adaptation-delete", "delete,x", "in your adaptations: delete the one you're on",
+        Action("adaptation-delete", "delete,x", "in your adaptations: delete the one you're on, or dismiss a suggestion",
                frozenset({"adaptations"})),
         Action("decisions", "b", "decisions: what your sessions wait on you to decide, as cards, oldest first. A "
                "number picks that option and sends it as your answer, enter opens the session (experimental, "

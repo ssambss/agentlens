@@ -57,7 +57,7 @@ from agentlens import handoff_cards as handoff_cards_mod, workers as workers_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
-from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod
+from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -256,6 +256,8 @@ HISTORY_FRESH = timedelta(minutes=1)
 FRESH_ELSEWHERE = 0.9
 # How often the settings file is looked at for what you changed in it by hand: a few kilobytes read.
 SETTINGS_CHECK_SECONDS = 2.0
+NOTICE_AFTER = 120.0  # after launch, once the wall has settled: whether it's time to look for suggestions
+NOTICE_CHECK = 3600.0  # and then this often
 
 
 # What a session hears when it moves while working: detached as agentlens quits, or brought back
@@ -2526,6 +2528,7 @@ class AgentlensApp(App):
         # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
         self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
+        self._noticing = False  # a look for ways you could work with your agents better is under way
         self._cards_seen: tuple[tuple[str, str], ...] = ()  # the open cards as last shown: id and question
         self.card_sources.append(self._goal_summary_cards)  # goals, not sessions: each goal's summary, at its end
         self.card_sources.append(self._task_cards)  # tasks handed over: each that waits on you
@@ -2607,6 +2610,8 @@ class AgentlensApp(App):
         attention_mod.record(attention_mod.OPEN)  # and every few minutes: how long agentlens is open, for M
         self.set_interval(attention_mod.BEAT_SECONDS, lambda: attention_mod.record(attention_mod.OPEN))
         self._schedule_batch()
+        self.set_timer(NOTICE_AFTER, self._notice)
+        self.set_interval(NOTICE_CHECK, self._notice)
         # By the clock, not a timer: a PC that slept past a batch time rings for it as it wakes.
         self.set_interval(batching.TICK_SECONDS, self._batch_check)
         if self.serve_link:
@@ -2836,6 +2841,8 @@ class AgentlensApp(App):
             self.action_refresh()
         elif name == "keys":
             self._use_keys()
+        elif name == "notice":
+            self._notice()
         elif name == "findings_and_advice" and value:
             self.preload_history()  # so their screens open at once
         elif name == "autopilot":
@@ -6152,11 +6159,41 @@ class AgentlensApp(App):
 
     def _adaptation_instructions(self, driven: DrivenSession) -> list[str]:
         """What you've had it told because of how you work (agentlens.adaptations), last, since it goes before the rest.
-        Not a goal's sessions, nor one that does a task handed over, as with the journey."""
-        if self._handed_over(driven.key) or self.coordinator.role(driven.key) is not None:
+        A goal's lead is told, as it's the one that talks to you. Not the sessions doing its tasks, nor one that does a
+        task handed over."""
+        role = self.coordinator.role(driven.key)
+        if self._handed_over(driven.key) or role is not None and role[1] is not None:
             return []
         told = adaptations_mod.instruction()
         return [told] if told else []
+
+    @work(group="notice", exit_on_error=False)
+    async def _notice(self) -> None:
+        """Look for ways you could work with your agents better, when it's time (agentlens.noticing): one provider's
+        conversations after another, each in a program of its own. One under way as agentlens closes finishes by itself."""
+        if self._noticing:
+            return
+        found, self._noticing = 0, True
+        try:
+            for provider in (providers.CLAUDE, providers.CODEX):
+                if (self.config.notice and self.config.shows(provider)
+                        and noticing.due(provider, datetime.now(timezone.utc))):
+                    program = self.config.codex_path if provider == providers.CODEX else self.config.cli_path
+                    found += await self._look(noticing.command(provider, self.root, program))
+        finally:
+            self._noticing = False
+        if found:
+            self.notify("Your adaptations, in the settings, have what led to it.", timeout=10,
+                        title=f"{found} suggestion{'s' if found > 1 else ''} on how you work with agents")
+
+    async def _look(self, command: list[str]) -> int:
+        """How many suggestions a look found. What went wrong with one shows under Adaptations."""
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        looking = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, **flags)
+        printed = (await looking.communicate())[0].strip()
+        return int(printed) if printed.isdigit() else 0
 
     def transcript_id(self, session: LiveSession) -> str:
         """What the session's transcript here is called; "" for one that has none here."""

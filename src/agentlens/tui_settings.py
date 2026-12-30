@@ -24,7 +24,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
-from agentlens import coordinator as coordinator_mod, tasks as tasks_mod, workers as workers_mod
+from agentlens import coordinator as coordinator_mod, noticing, tasks as tasks_mod, workers as workers_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.tui_colors import ColorsScreen
 from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
@@ -44,7 +44,8 @@ CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": 
               "set-editor-terminal": "editor_terminal", "set-findings": "findings_and_advice",
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
               "set-decision-cards": "decision_cards", "set-autopilot-learns": "autopilot_learns",
-              "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs", "set-journey": "journey"}
+              "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs", "set-journey": "journey",
+              "set-notice": "notice"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
 BORDER_SAMPLE = [("selected", "selected"), ("question", "needs you"), ("working", "working"),
@@ -285,9 +286,16 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
                          "task handed over.",
                          classes="settings-note")
-            yield row("Adaptations", Button("Yours…", id="set-adaptations", compact=True))
+            waiting = len(noticing.waiting())
+            yield row("Adaptations", Button(f"Yours… ({waiting} suggested)" if waiting else "Yours…",
+                                            id="set-adaptations", compact=True),
+                      Checkbox("Notice how I could work better", cfg.notice, compact=True, id="set-notice"))
             yield Static("What the sessions agentlens runs are told because of how you work, each with why it's there, to "
-                         "switch, change or delete. They're yours alone, on this PC: there are none until you add one.",
+                         "switch, change or delete. They're yours alone, on this PC, and none is there until you add or accept it. "
+                         "With noticing on, about once a week what you typed in the last month is read for ways to "
+                         "work with agents better, and what's found is suggested there with the messages that show "
+                         "it: your Claude Code sessions by your claude, your Codex ones by your codex, never the "
+                         "other way round. It counts towards your plans.",
                          classes="settings-note")
             yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
                                             id="set-goal-wall", disabled=not cfg.coordinator))
