@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 from test_driver import app_with_session, done, started, text, until
-from textual.widgets import Input
 
 from agentlens import adaptations, config, coordinator, journey
 from agentlens.adaptations import Adaptation
+from agentlens.textbox import MessageBox
 from agentlens.tui import AdaptationsScreen
 
 SAY_FIRST = Adaptation("Say first what I'll be able to do.", "I say it late.")
@@ -71,14 +71,21 @@ def test_the_screen_writes_switches_changes_and_deletes_one(projects, tmp_path, 
             app.push_screen(AdaptationsScreen())
             await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen))
             await pilot.press("n")
-            await pilot.press(*"be x", "enter", *"why n", "enter")  # the screen's keys type in the boxes
-            await until(pilot, lambda: adaptations.load() == [Adaptation("be x", "why n")])
+            await pilot.press(*"be x", "tab", *"why n", "tab", "x", "enter")  # the screen's keys type in the boxes
+            await until(pilot, lambda: adaptations.load() == [Adaptation("be x", "why n", name="x")])
             await pilot.press("space")
-            await until(pilot, lambda: adaptations.load() == [Adaptation("be x", "why n", on=False)])
+            await until(pilot, lambda: adaptations.load() == [Adaptation("be x", "why n", False, "x")])
+            await pilot.press("e")
+            box = app.screen.query_one("#adaptations-text", MessageBox)
+            box.value = "y" * (adaptations.CHARS + 1)  # too long is said, not cut
             await pilot.press("enter")
-            app.screen.query_one("#adaptations-text", Input).value = "be y"
-            await pilot.press("enter", "enter")
-            await until(pilot, lambda: adaptations.load() == [Adaptation("be y", "why n", on=False)])
+            await pilot.pause(0.1)
+            assert app.screen.editing and adaptations.load()[0].text == "be x"
+            box.value = "long words " * 40  # all of it shows, not a line of it
+            await until(pilot, lambda: box.size.height >= 4)
+            box.value = "be y"
+            await pilot.press("enter")
+            await until(pilot, lambda: adaptations.load() == [Adaptation("be y", "why n", False, "x")])
             await pilot.press("n", "z", "escape")  # Esc shuts the boxes and saves nothing
             await pilot.pause(0.1)
             assert isinstance(app.screen, AdaptationsScreen) and len(adaptations.load()) == 1

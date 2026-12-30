@@ -1,7 +1,7 @@
 """Experimental: how agentlens adapts to you, as short instructions of your own that you can read, switch and change.
 
 Each one comes from how you work with agents ("you tend to say late what the end result should be"), and tells the
-sessions agentlens runs what to do about it ("say first what they'll be able to do when it's done"). They're personal:
+sessions agentlens runs what to do about it ("sum up first what you're about to pursue"). They're personal:
 agentlens comes with none, they're kept on this computer only, and an export of the settings leaves them out. Nothing
 is added without you: you write one, ask a session to, or accept one agentlens suggests (agentlens.noticing). Each keeps
 why it's there, so you can tell when it has done its job and take it out.

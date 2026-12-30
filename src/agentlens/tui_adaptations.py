@@ -1,6 +1,6 @@
 """Your adaptations (settings, Adaptations): what the sessions agentlens runs are told because of how you work, each
-with why it's there (agentlens.adaptations). Space switches one on or off, Enter changes it, n writes one and x deletes
-one. What you do here is saved at once.
+with why it's there (agentlens.adaptations). Space switches one on or off, e or Enter opens its wording to edit, n writes one
+and x deletes one. What you do here is saved at once.
 
 What agentlens noticed by itself (agentlens.noticing) comes first, as suggestions with the messages that led to them:
 space accepts one as it is, Enter lets you change it first, x dismisses it for good.
@@ -18,7 +18,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.widgets import Header, Input, OptionList, Static
+from textual.widgets import Header, OptionList, Static
 from textual.widgets.option_list import Option
 
 from agentlens import adaptations, noticing, providers
@@ -26,7 +26,7 @@ from agentlens.adaptations import Adaptation
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind
 from agentlens.noticing import Noticed
-from agentlens.textbox import TextInput
+from agentlens.textbox import MessageBox
 
 
 def _first(text: str) -> str:
@@ -38,7 +38,7 @@ class AdaptationsScreen(PacedScreen):
     TITLE = "Your adaptations"
     SUB_TITLE = ""
     BINDINGS = [Binding("escape", "back", "Back"), bind("adaptation-switch", "switch", "Accept, on or off"),
-                bind("adaptation-details", "details", "Details"),
+                bind("adaptation-edit", "edit", "Edit"), bind("adaptation-details", "details", "Details"),
                 bind("adaptation-add", "add", "Write one"), bind("adaptation-delete", "delete", "Dismiss, delete")]
     DEFAULT_CSS = """
     #adaptations-head { padding: 0 1; }
@@ -47,6 +47,9 @@ class AdaptationsScreen(PacedScreen):
         color: $foreground; background: $primary 20%; text-style: none; }
     #adaptations-list > .option-list--option-disabled { color: $primary; }
     #adaptations-details { height: auto; max-height: 60%; border-top: solid $primary; padding: 0 1; }
+    AdaptationsScreen MessageBox { border: round $primary 50%; }
+    AdaptationsScreen MessageBox:focus { border: round $primary; }
+    #adaptations-text { max-height: 16; }
     """
 
     def __init__(self) -> None:
@@ -67,10 +70,13 @@ class AdaptationsScreen(PacedScreen):
         yield OptionList(id="adaptations-list")
         with VerticalScroll(id="adaptations-details"):
             yield Static(id="adaptations-full")
-        yield TextInput(id="adaptations-text", placeholder="What sessions should do, like: say first what I'll be able "
-                                                           "to do when it's done")
-        yield TextInput(id="adaptations-why", placeholder="Why, for you (sessions aren't told). Enter saves both, Esc "
-                                                          "doesn't")
+        for id, title, placeholder in (
+                ("text", "What sessions are told", "Like: before bigger work, sum up what we're about to pursue"),
+                ("why", "Why, for you: sessions aren't told", "What it's there for"),
+                ("name", "A few words for the list", "Empty, the start of the text stands in")):
+            box = MessageBox(id=f"adaptations-{id}", placeholder=placeholder)
+            box.border_title = title
+            yield box
         yield KeyFooter()
 
     def on_mount(self) -> None:
@@ -79,7 +85,7 @@ class AdaptationsScreen(PacedScreen):
         self.query_one("#adaptations-list", OptionList).focus()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if action in ("add", "switch", "delete", "details"):  # in the boxes, the keys type
+        if action in ("add", "edit", "switch", "delete", "details"):  # in the boxes, the keys type
             return not self.editing and not self.broken and (action == "add" or bool(self.suggested or self.listed))
         return True
 
@@ -110,7 +116,7 @@ class AdaptationsScreen(PacedScreen):
     def _head(self, record: noticing.Record) -> Text:
         if self.broken:
             return Text(f"{self.broken} Fix it in the file: nothing is changed here until then.", style="bold")
-        head = Text("What your sessions are told because of how you work. Enter changes the one you're on.", style="dim")
+        head = Text("What your sessions are told because of how you work. Edit changes the wording of the one you're on.", style="dim")
         if not self.listed and not self.suggested:
             head.append(" None yet.")
         for provider in self.app.config.providers if self.app.config.notice else ():
@@ -242,7 +248,7 @@ class AdaptationsScreen(PacedScreen):
         self._open(None)
 
     @on(OptionList.OptionSelected, "#adaptations-list")
-    def _picked(self) -> None:
+    def action_edit(self) -> None:
         if (n := self._suggested_on()) is not None:
             self._open(self._offered(n), n)
         else:
@@ -250,35 +256,37 @@ class AdaptationsScreen(PacedScreen):
 
     def _open(self, a: Adaptation | None, accepting: Noticed | None = None) -> None:
         self.old, self.accepting = None if accepting else a, accepting
-        self.query_one("#adaptations-text", TextInput).value = a.text if a else ""
-        self.query_one("#adaptations-why", TextInput).value = a.why if a else ""
+        for part in ("text", "why", "name"):
+            self._box(part).value = getattr(a, part) if a else ""
         self._boxes(True)
-        self.query_one("#adaptations-text", TextInput).focus()
+        self._box("text").focus()
+
+    def _box(self, part: str) -> MessageBox:
+        return self.query_one(f"#adaptations-{part}", MessageBox)
 
     def _boxes(self, shown: bool) -> None:
         self.editing = shown
-        for box in self.query(TextInput):
+        for box in self.query(MessageBox):
             box.display = shown
+        self._box("text").border_subtitle = "Enter saves, Tab goes to the next box, Esc changes nothing"
+        self.query_one("#adaptations-list", OptionList).disabled = shown  # Tab stays in the boxes
         if self.is_mounted:
             self._paint_details()
         self.refresh_bindings()
 
-    @on(Input.Submitted, "#adaptations-text")
-    def _on_to_why(self) -> None:
-        self.query_one("#adaptations-why", TextInput).focus()
-
-    @on(Input.Submitted, "#adaptations-why")
+    @on(MessageBox.Submitted)
     def _saved(self) -> None:
-        text = " ".join(self.query_one("#adaptations-text", TextInput).value.split())
-        why = " ".join(self.query_one("#adaptations-why", TextInput).value.split())
-        if not text:
-            self.notify("Say what sessions should do, or press Esc.", timeout=4)
-            self.query_one("#adaptations-text", TextInput).focus()
+        text, why, name = (" ".join(self._box(part).value.split()) for part in ("text", "why", "name"))
+        if not text or len(text) > adaptations.CHARS:
+            self.notify("Say what sessions should do, or press Esc." if not text else
+                        f"It's {len(text)} characters, and {adaptations.CHARS} is the most.", timeout=4)
+            self._box("text").focus()
             return
         was = self._offered(self.accepting) if self.accepting else self.old
-        # Its few words go with the text they were for: change that, and the start of yours stands in.
-        now = Adaptation(text, why, was.on if was else True, was.name if was and was.text == text else "")
+        now = Adaptation(text, why, was.on if was else True, name)
         if self._accept(self.accepting, now) if self.accepting else self._change(self.old, now):
+            if self.old and self.old.text != text and now.on:
+                self.notify("Sessions are told from when their program next starts.", title="Adaptation changed", timeout=4)
             self._close()
 
     def _close(self) -> None:

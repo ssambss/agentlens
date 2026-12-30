@@ -127,7 +127,8 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
         Action("autopilot-rule-add", "n", "in autopilot's rules: write one of your own", frozenset({"autopilot-rules"})),
         Action("autopilot-rule-delete", "delete,x", "in autopilot's rules: delete the one you're on",
                frozenset({"autopilot-rules"})),
-        Fixed("enter", "in your adaptations (settings): change the one you're on"),
+        Action("adaptation-edit", "e", "in your adaptations (settings): edit the wording of the one you're on, as enter "
+               "does", frozenset({"adaptations"})),
         Action("adaptation-switch", "space", "in your adaptations: switch the one you're on on or off, or accept a suggestion",
                frozenset({"adaptations"})),
         Action("adaptation-details", "d", "in your adaptations: show the one you're on in full, with what you wrote that "

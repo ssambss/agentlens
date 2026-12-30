@@ -8,13 +8,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from codex_records import FakeServer, said as replied, thread, turn, you as typed
 from test_driver import app_with_session, until
-from textual.widgets import Checkbox, Input, Static
+from textual.widgets import Checkbox, Static
 
 from agentlens import adaptations, autopilot, config, coordinator, journey, noticing, providers
 from agentlens.adaptations import Adaptation
 from agentlens.adapters.codex import Codex
 from agentlens.model import AUTOPILOT, Event
 from agentlens.noticing import Case, Noticed, Quote, Said
+from agentlens.textbox import MessageBox
 from agentlens.tui import AdaptationsScreen
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
@@ -264,9 +265,9 @@ def test_a_suggestion_is_accepted_changed_first_or_dismissed_for_good(projects, 
             await until(pilot, lambda: adaptations.load()[1:] == [Adaptation(FOUND.adaptation, FOUND.why, name=FOUND.what)])
             await pilot.press("enter")
             await until(pilot, lambda: app.screen.editing)
-            app.screen.query_one("#adaptations-text", Input).value = "Do it my way."
-            await pilot.press("enter", "enter")
-            await until(pilot, lambda: adaptations.load()[2:] == [Adaptation("Do it my way.", second.insight)])
+            app.screen.query_one("#adaptations-text", MessageBox).value = "Do it my way."
+            await pilot.press("enter")
+            await until(pilot, lambda: adaptations.load()[2:] == [Adaptation("Do it my way.", second.insight, name="two")])
             await pilot.press("x")
             await until(pilot, lambda: not noticing.waiting())
             assert len(adaptations.load()) == 3

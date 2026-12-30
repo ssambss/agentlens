@@ -114,7 +114,8 @@ At most {MOST_FOUND}, the most useful first. None is a good answer when nothing 
 insight: what they do and what it cost them, to them as "you", in one or two plain sentences.
 tip: what they could do themselves next time, in one concrete sentence.
 adaptation: what their agent sessions could be told so this costs less, as an instruction to the agent in one to three \
-sentences: when it applies, and what to do. Refer to the person as "the user". It goes to sessions on any work, so \
+sentences: when it applies, and what to do. Refer to the person as "the user". Say what to get \
+across, never the words to say it in: a set phrase sounds robotic by the third time. It goes to sessions on any work, so \
 name no project, person, company or product.
 {SHORT}
 evidence: {OCCASIONS} to 5 messages that show it: the message's number, and a quote of up to 200 characters copied from \
@@ -156,7 +157,8 @@ learning: what separates their framings that worked from those that didn't, to t
 that hold for any subject.
 ask_yourself: one short question they could ask themselves before sending.
 adaptation: what their agent sessions could be told so such a framing costs less, as an instruction to the agent in \
-one to three sentences: when it applies, and what to do. Refer to the person as "the user". It goes to sessions on any \
+one to three sentences: when it applies, and what to do. Refer to the person as "the user". Say what to get \
+across, never the words to say it in: a set phrase sounds robotic by the third time. It goes to sessions on any \
 work, so name no project, person, company or product.
 {SHORT}
 

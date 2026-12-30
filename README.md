@@ -760,7 +760,7 @@ conversation. It covers one session: work spread over several has a journey in e
 ### Adaptations
 
 agentlens can adapt to how you work. An adaptation is a short instruction to the sessions it runs,
-with the reason it's there: "say first what I'll be able to do when it's done", because you tend to
+with the reason it's there: "before bigger work, sum up what we're about to pursue", because you tend to
 describe the end result late. They're personal. agentlens comes with none and adds none without you,
 they stay in `~/.agentlens/adaptations.yaml` on your computer, and an export of the settings leaves
 them out.
@@ -768,7 +768,8 @@ them out.
 Open them with Yours… next to Adaptations in the settings, or from the command palette. Each shows
 what it does and why, a line each, a suggestion with one example from your own messages, and `d`
 shows the one you're on in full, below the list. `space`
-switches one on or off, `enter` changes it, `n` writes one and `x` deletes it. A session gets a
+switches one on or off, `n` writes one and `x` deletes it. `e` or `enter` opens its wording in full to
+edit, with the why and its few words for the list: `enter` saves, `tab` goes to the next box. A session gets a
 change when its program next starts. Where one differs from what agentlens tells sessions anyway, as
 with the journey, yours counts. A coordinator's lead gets them too, since it's the one that talks to
 you; the sessions doing its tasks, and tasks handed over, don't.
@@ -778,7 +779,7 @@ Adaptations), it reads what you typed to your sessions in the last month, about 
 you've written at least 40 messages since the last time, and looks for patterns that cost you
 something: a round trip, rework, a wait. What it finds comes first in the list, and `d` shows
 the messages behind it, what you could do yourself, and what sessions would be told. `space` accepts
-one, `enter` lets you change it first, `x` dismisses it for good. Quotes are checked against what you
+one, `e` lets you change it first, `x` dismisses it for good. Quotes are checked against what you
 wrote, and a pattern without at least three, from two sessions, is dropped. Your Claude Code sessions
 are read by your `claude` and your Codex ones by your `codex`, never the other way round, and both
 count towards your plans. They do share what's been suggested, so a pattern comes up once and one you
