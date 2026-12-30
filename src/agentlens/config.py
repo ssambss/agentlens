@@ -69,6 +69,9 @@ HEADER = """\
 #   swapped for another. handoff_turns: the turns a task has without you; once it has had them, nothing more starts for
 #   it by itself until you let it go on, in b. 0, as it is unless you set it: no limit. All of these are this PC's
 #   alone: they aren't in an export, and nothing in a project sets them.
+# exchanges: a session agentlens runs can hand work to another program agentlens runs, or talk something through with it,
+#   when you ask it to (agentlens.exchange). Experimental. exchange_projects: the folders it's allowed in, each with
+#   what's in it; none, and it's allowed nowhere. This PC's alone, as handoffs are.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # journey: the sessions agentlens runs say how their work changes the project, in blocks that J gathers for a session:
@@ -318,6 +321,10 @@ class Config:
     handoff_worker: str = providers.CLAUDE  # the program that does them, unless the task or its project says another
     handoff_workers: dict[str, str] = field(default_factory=dict)  # a project's folder -> the program for its tasks
     handoff_turns: int = 0  # the turns a task has without you, before it waits for you to let it go on; 0: no limit
+    # Experimental: sessions of different programs talking when you ask (agentlens.exchange). Not in PORTABLE: what one
+    # program's session tells another goes to that one's company, so it's for you to turn on here.
+    exchanges: bool = False
+    exchange_projects: list[str] = field(default_factory=list)  # the folders it's allowed in; none: nowhere
     # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
     new_offers_goal: bool = True
     # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
@@ -499,6 +506,8 @@ def parse(data: dict, path: Path | None = None) -> Config:
         handoff_worker=_program(data.get("handoff_worker")) or defaults.handoff_worker,
         handoff_workers=_programs(data.get("handoff_workers")),
         handoff_turns=_days(data.get("handoff_turns"), defaults.handoff_turns),
+        exchanges=bool(data.get("exchanges", defaults.exchanges)),
+        exchange_projects=folders(data.get("exchange_projects")),
         new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
@@ -530,6 +539,16 @@ def of_providers() -> set[str]:
     """The settings that say whose sessions show besides Claude Code's, and how they're reached."""
     return {"providers", "drive", "program_paths",
             *(p.setting for name, p in providers.PROVIDERS.items() if name != providers.CLAUDE and p.setting)}
+
+
+def whole(path: str) -> Path | None:
+    """Where a path leads, through any link or .. in it. None if it isn't a whole one, which would depend on where
+    agentlens was started."""
+    try:
+        folder = Path(path).expanduser()
+        return folder.resolve() if folder.is_absolute() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def folders(value) -> list[str]:

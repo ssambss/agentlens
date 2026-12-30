@@ -24,7 +24,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
-from agentlens import coordinator as coordinator_mod, noticing, tasks as tasks_mod, workers as workers_mod
+from agentlens import coordinator as coordinator_mod, exchange, noticing, tasks as tasks_mod, workers as workers_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.tui_colors import ColorsScreen
 from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
@@ -46,6 +46,7 @@ CHECKBOXES = {"set-sidebar": "sidebar", "set-tools": "show_tools", "set-times": 
               "set-coordinator": "coordinator", "set-new-goal": "new_offers_goal",
               "set-decision-cards": "decision_cards", "set-autopilot-learns": "autopilot_learns",
               "set-goal-wall": "goals_not_sessions", "set-handoffs": "handoffs", "set-journey": "journey",
+              "set-exchanges": "exchanges",
               "set-notice": "notice"}
 INPUTS = {"set-editor": "editor", "set-cli": "cli_path"}
 # A sample of the colours, as the panes and the conversation use them.
@@ -339,6 +340,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             limit.display = cfg.handoffs
             yield limit
             yield Static(id="set-handoff-note", classes="settings-note")
+            yield row("Between programs", Checkbox("Sessions can ask each other", cfg.exchanges, compact=True,
+                                                   id="set-exchanges"))
+            allowed = row("For projects", TextInput("; ".join(cfg.exchange_projects), compact=True,
+                                                    placeholder="none: pick a folder, or type them with ; between",
+                                                    id="set-exchange-projects"),
+                          Button("Add a folder…", compact=True, id="set-exchange-add"), id="set-exchange-own")
+            allowed.display = cfg.exchanges
+            yield allowed
+            yield Static(id="set-exchange-note", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
             aims = [
@@ -380,6 +390,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_keys_note()
         self._show_batch()
         self._show_handoffs()
+        self._show_exchanges()
 
     def _set(self, name: str, value: object) -> None:
         self._app.change_setting(name, value)
@@ -558,6 +569,44 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             box.focus()
 
         self.app.push_screen(FolderPickerScreen(self._app.config.last_folder or str(Path.home())), picked)
+
+    @on(Input.Submitted, "#set-exchange-projects")
+    @on(Input.Blurred, "#set-exchange-projects")
+    def _exchange_projects(self) -> None:
+        projects = config_mod.folders(self.query_one("#set-exchange-projects", Input).value)
+        if projects != self._app.config.exchange_projects:
+            self._set("exchange_projects", projects)
+        self._show_exchanges()
+
+    @on(Button.Pressed, "#set-exchange-add")
+    def _add_exchange_project(self) -> None:
+        box = self.query_one("#set-exchange-projects", Input)
+
+        def picked(folder: str | None) -> None:
+            if folder:
+                box.value = "; ".join(config_mod.folders([*config_mod.folders(box.value), folder]))
+                self._exchange_projects()
+            box.focus()
+
+        self.app.push_screen(FolderPickerScreen(self._app.config.last_folder or str(Path.home())), picked)
+
+    def _show_exchanges(self) -> None:
+        cfg = self._app.config
+        self.query_one("#set-exchange-own").display = cfg.exchanges
+        note = ("Ask a session to hand work to another program agentlens runs, or to talk something through with it: "
+                "\"talk this through with Codex\". It opens a session of that program beside it, they write to each other, "
+                f"up to {exchange.ROUNDS} messages from the one you asked, and that one gives you the result, or the "
+                "decision if they disagree. Only when you ask, and only in the projects you list: each folder, and "
+                "what's in it. What one writes to the other goes to that program's company, never the conversation. "
+                "Sessions are told how when their program next starts. Export leaves this out.")
+        lost = [p for p in cfg.exchange_projects if (folder := config_mod.whole(p)) is None or not folder.is_dir()]
+        if cfg.exchanges and sum(map(cfg.drives, providers.PROVIDERS)) < 2:
+            note = "agentlens runs only one program's sessions: have it run another's too, above. " + note
+        elif cfg.exchanges and not cfg.exchange_projects:
+            note = "No projects yet, so no session can: add one. " + note
+        elif cfg.exchanges and lost:
+            note = f"There's no folder {', '.join(lost)} on this PC. " + note
+        self.query_one("#set-exchange-note", Static).update(Text(note))
 
     def _programs(self, now: str) -> list[tuple[str, str]]:
         """The programs to pick from for tasks, and whether each can do one: the one that's set too, if agentlens
@@ -754,6 +803,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 self._show_batch()  # batched only with decision cards on
                 self.query_one("#set-goal-wall", Checkbox).disabled = not self._app.config.coordinator
                 self._show_handoffs()
+                self._show_exchanges()
                 for widget in self.query(".aims"):
                     widget.display = self._app.config.findings_and_advice
             return
@@ -798,6 +848,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._paint_sample()
         self._show_batch()
         self._show_handoffs()
+        self._show_exchanges()
 
     def _transfer_file(self) -> Path:
         # Quoted, as Windows' Copy as path gives it.

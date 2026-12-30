@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import config as config_mod, link, providers, workers
+from agentlens.config import whole
 from agentlens.handoffs import (BLOCKED, CALLER as WHO_ASKED, CANCELLED, DONE, QUEUED, REVIEW, RUNNING, USER, Brief,
                                 BriefError, Handoff, HandoffError, Handoffs, UnknownTask, UsersToAnswer)
 from agentlens.metrics import Used
@@ -159,16 +160,6 @@ def _of(handoffs: Handoffs, task_id: str, projects: list[str]) -> Handoff:
                                             "Submit its brief first.")) from e
     _in_projects(handoff.brief, projects)
     return handoff
-
-
-def whole(path: str) -> Path | None:
-    """Where a path leads, through any link or .. in it. None if it isn't a whole one, which would depend on where
-    agentlens was started."""
-    try:
-        folder = Path(path).expanduser()
-        return folder.resolve() if folder.is_absolute() else None
-    except (OSError, ValueError, RuntimeError):
-        return None
 
 
 def _listed(brief: Brief, projects: list[str]) -> bool:

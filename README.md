@@ -199,8 +199,8 @@ Everything else is on the settings screen (`,`), saved as you pick:
   the [journey](#journey) of a session, for how its work changed the project,
   [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
   [Codex's sessions](#codexs-sessions) beside Claude Code's, and
-  [tasks from other programs](docs/handoffs.md), such as Codex, with the program that does them, off until you
-  turn them on.
+  [tasks from other programs](docs/handoffs.md), such as Codex, with the program that does them, and
+  [sessions asking another program](#sessions-asking-another-program), off until you turn them on.
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -799,6 +799,34 @@ yours got it moving, you get one suggestion with both side by side, how you coul
 question to ask yourself before you send. It can only learn from times you found the better wording
 yourself. A look asks your program twice, once for each. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
 
+### Sessions asking another program
+
+A Claude Code session can hand work to Codex or talk something through with it, and a Codex session
+with Claude Code. You ask for it in your own words: "talk this design through with Codex", "have Claude do
+the tests". It's under Experimental in the settings, **Between programs**, off until you turn it on, and
+allowed only in the projects you list there. agentlens has to run both programs' sessions
+([Codex's sessions](#codexs-sessions), *Run here too*).
+
+The session you asked writes the message. agentlens opens a session of the other program in the same
+folder, in a pane of its own, and passes each one's words to the other. The first one waits quietly
+meanwhile. It can send up to four messages for each time you ask, then tells you what came of it: one
+result, or the one decision that's yours if they still disagree. Ask again and it goes on with
+the same session, while that's open.
+
+- **Only when you ask.** A message goes only from a turn you started. One that comes of autopilot's
+  answer waits for you instead. agentlens can't check that you asked for an exchange in that turn: sessions are told
+  to do it only then, and you see each message in the pane.
+- **What it's told.** The message, not the conversation. Both work in the same folder, so it can read the
+  project's files there. For a discussion it's told to change nothing, and that's an instruction, not a lock: what it may
+  do without asking follows its own program's settings.
+- **What still comes to you.** Permission prompts and questions of either session, as always.
+- **Ending it.** `x` stops the other session's turn, and closing it ends the exchange too. The one you asked then
+  calls you. If its turn fails, the one you asked is told. What you type into either goes in as usual.
+- **Not in one:** a goal's sessions, those doing a task handed over, and the session that was brought in, which can't
+  bring in another. Closing agentlens ends an exchange; both conversations stay.
+
+Sessions are told how when their program next starts.
+
 ### Quiet alerts
 
 With decision cards on, a session that has just finished calls you as loudly as one that can't go
@@ -1231,6 +1259,11 @@ contact OpenAI by itself. It does when the usage meter checks, every few minutes
 your plan's limits is used, with nothing of your sessions and no turn started. A Codex session
 agentlens runs is Codex's own: what you type into it goes to Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
 
+[Sessions asking another program](#sessions-asking-another-program): what a session writes to another program's
+session goes to that program's company, as what you type into it does, and the reply goes back to the first one's. Only
+those messages, only in the projects you list. The session brought in runs in the same folder and reads what it needs there.
+Off unless you turn it on.
+
 [Tasks from other programs](docs/handoffs.md) are kept on your machine. The session that does one sends what any
 of your sessions does, and what the program that handed it over reads of it goes where its own conversation does.
 agentlens asks no model anything else for them. Off unless you turn it on.
@@ -1282,6 +1315,7 @@ engines/    what runs one: the same few steps for each program
 autopilot.py  a model answering a turn that has ended for you, or leaving it to you (experimental)
 asking.py     one question to the program a session runs in, which alone may read what was said there
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
+exchange.py  sessions of different programs handing each other work, or talking, when you ask (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
 workers.py  who does such a task, the tools its session asks and reports with, and what always stops for you
 handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accept, send back or let go on

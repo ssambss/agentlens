@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import autopilot, decisions, goal_wall, keys as keys_mod
+from agentlens import autopilot, decisions, exchange, goal_wall, keys as keys_mod
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
 
@@ -99,7 +99,8 @@ def said_by_it(text: str) -> tuple[str, str] | None:
                       (HANDOFF_NOTE, HANDOFF), (YOUR_ANSWER_NOTE, YOUR_ANSWER)):
         if body.endswith(note):
             return tag, body[:-len(note)].rstrip()
-    return None
+    passed_on = exchange.said_by_it(body)
+    return (exchange.TAG, passed_on) if passed_on is not None else None
 
 
 @dataclass

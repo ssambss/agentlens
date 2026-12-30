@@ -277,6 +277,9 @@ class DrivenSession:
         # And what it does when Claude Code stops under it, paused now: given whether that cut off a turn (one you
         # hadn't stopped, so no result comes for it), whether that turn was yours, Claude's reply so far, and why.
         self.on_stop: Callable[[DrivenSession, bool, bool, str, str], None] | None = None
+        # As on_turn_end, for a session no goal has: what it and another program's session say to each other
+        # (agentlens.exchange). None from it: an ordinary turn, autopilot's to read.
+        self.on_exchange: Callable[[DrivenSession, bool, str, str], tuple[bool, str] | None] | None = None
         # What it puts in the attention log (M): when it starts to need you and your answer, autopilot's answers
         # and your corrections, the plans you approve and the commits and deliveries after them.
         self.attention = attention_mod.Tracker(self, needs_you=(WAITING, QUESTION, APPROVAL, PERMISSION),
@@ -294,6 +297,13 @@ class DrivenSession:
         """The id Claude Code lists it under among the open sessions: its conversation's, or before
         it has one, the one it started under."""
         return self.session_id or self.new_id
+
+    @property
+    def asked_by_you(self) -> bool:
+        """The turn that just ended came of your message, or of work it had going since: not of autopilot's, another
+        session's or one agentlens passed on."""
+        last = next((e for e in reversed(self.events) if e.kind == "you"), None)
+        return self._turn_ours and last is not None and last.tag in ("", "queued")
 
     @property
     def stopped_by_you(self) -> bool:
@@ -815,11 +825,12 @@ class DrivenSession:
         yours, self._yours_sent = self._yours_sent, False
         self.card = self._card_in(self._reply(), now) if self.decision_cards and not failed else None
         instead = None
-        if self.on_turn_end is not None:  # one you stopped too (stopped_by_you): it's yours, and it hears so
+        # One you stopped too (stopped_by_you): it's yours, and it hears so.
+        if (hears := self.on_turn_end or self.on_exchange) is not None:
             try:
-                instead = self.on_turn_end(self, yours, self._reply(), failed)
+                instead = hears(self, yours, self._reply(), failed)
             except Exception as e:  # noqa: BLE001 - it's yours, as it would be without the coordinator
-                self.events.append(Event(now, "error", f"The coordinator couldn't take this turn: {e}"[:240]))
+                self.events.append(Event(now, "error", f"agentlens couldn't take this turn: {e}"[:240]))
         if instead is not None:
             quiet, detail = instead
             self._set(BACKGROUND if quiet else WAITING, detail[:200])

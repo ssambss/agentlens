@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from agentlens import coordinator
+from agentlens import coordinator, exchange
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, PROGRAM, SENT_BACK, Event
 
 SERVER = coordinator.SERVER  # one agentlens server for a session: these tools, and the delegate tool beside them
@@ -50,7 +50,8 @@ FROM = {AUTOPILOT: "agentlens's autopilot, for the user", PROGRAM: "a program ru
         coordinator.HANDOVER: "another session, handing a goal over",
         coordinator.DEBATE: "the sessions it debated, passed on by agentlens",
         coordinator.HANDOFF: "whoever handed the task over, passed on by agentlens",
-        coordinator.YOUR_ANSWER: "The user, answering in agentlens"}
+        coordinator.YOUR_ANSWER: "The user, answering in agentlens",
+        exchange.TAG: "another program's session, passed on by agentlens"}
 SAID = {"claude": "Claude", "question": "Claude asked", "plan": "Claude's plan"}
 ANSWERED = {APPROVED: "The user approved the plan", SENT_BACK: "The user sent the plan back",
             DECLINED: "The user didn't answer"}

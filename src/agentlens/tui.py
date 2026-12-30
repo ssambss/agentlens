@@ -59,6 +59,7 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
+from agentlens import exchange as exchange_mod
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -2527,6 +2528,10 @@ class AgentlensApp(App):
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
             models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
             goals_not_sessions=self.goal_mode)
+        # Experimental: sessions of different programs handing each other work, or talking, when you ask.
+        self.exchanges = exchange_mod.Exchanges(
+            others=self._can_ask, open=self._open_partner, call_you=self._call_you_if_quiet,
+            send=lambda key, text, note: self._send_from(key, text, note, exchange_mod.TAG))
         # Experimental: tasks handed over as briefs, on that board too, by other programs on this computer
         # (_link_tasks). None with the setting off: then nothing reads their file, makes it, or takes one.
         self.handoffs: handoffs_mod.Handoffs | None = None
@@ -3275,7 +3280,8 @@ class AgentlensApp(App):
         driven.names_taken = lambda: self._names_besides(driven.key)
         driven.instructions = lambda: [*self._goal_instructions(driven), *self._card_instructions(driven),
                                        *self._task_instructions(driven), *self._journey_instructions(driven),
-                                       *self._adaptation_instructions(driven)]
+                                       *self._exchange_instructions(driven), *self._adaptation_instructions(driven)]
+        driven.on_exchange, driven.on_stop = self._exchange_turn_ended, self._exchange_stopped
         driven.learned = lambda: learned_mod.for_session(driven.cwd) if self.config.autopilot_learns else []
         self.driven[driven.key] = driven
         if resume in self.config.hidden_sessions:  # closed before, and wanted again
@@ -3518,6 +3524,8 @@ class AgentlensApp(App):
 
     def _driven_changed(self, driven: DrivenSession) -> None:
         self._mark_dirty(driven.key)
+        if driven.state == FAILED:
+            self.call_later(self.exchanges.left, driven.key, "couldn't start")
         if driven.state == FAILED and self._handed_over(driven.key):
             self.call_later(self._task_never_started, driven)
 
@@ -4035,6 +4043,7 @@ class AgentlensApp(App):
         else:
             self.config.forget_driven(driven.session_id)
             self._save_config()
+        self.exchanges.left(driven.key, "was closed")
         if not by_coordinator:
             self.coordinator.left(driven.key, "was closed")
             self.coordinator.lead_closed(driven.key)
@@ -4321,6 +4330,44 @@ class AgentlensApp(App):
         if task_id and self.handoffs is not None:
             return self._task_turn_ended(driven, task_id, yours, reply, failed)
         return self.coordinator.turn_ended(driven.key, yours, reply, failed, interrupted=driven.stopped_by_you)
+
+    def _can_ask(self, key: str) -> list[str]:
+        """The other programs the session at `key` can hand work to or talk with, when you ask it to: those agentlens
+        runs, in a project you've listed. Not a goal's sessions, whose lead directs them, nor one another brought in."""
+        driven = self.driven.get(key)
+        if (driven is None or not self.config.exchanges or self.coordinator.role(key) is not None
+                or self.exchanges.asker(key) or not exchange_mod.listed(driven.cwd, self.config.exchange_projects)):
+            return []
+        return [p for p in providers.PROVIDERS if p != driven.provider and self.config.drives(p)]
+
+    def _exchange_instructions(self, driven: DrivenSession) -> list[str]:
+        others = self._can_ask(driven.key)
+        return [exchange_mod.instruction(others)] if others else []
+
+    def _open_partner(self, key: str, provider: str, message: str, note: str, tell: Callable[[str], None]) -> bool:
+        """Start another program's session beside the one at `key`, in its folder and space, on its message."""
+        asker = self.driven[key]
+        picked = next((s.name for s in self.config.spaces if s.picked(asker.session_id or "")), "")
+
+        def prepare(partner: DrivenSession) -> None:
+            tell(partner.key)
+            partner.title = f"For {asker.engine.speaker}: {asker.title or Path(asker.cwd).name}"
+
+        return self.open_driven(asker.cwd, prompt=message, provider=provider, focus=False, first_note=note,
+                                first_by=exchange_mod.TAG, in_space=self.driven_space.get(key, picked),
+                                prepare=prepare) is not None
+
+    def _exchange_turn_ended(self, driven: DrivenSession, yours: bool, reply: str,
+                             failed: str) -> tuple[bool, str] | None:
+        said = self.exchanges.turn_ended(driven.key, reply, asked=yours or driven.asked_by_you, failed=failed,
+                                         stopped=driven.stopped_by_you, working=bool(driven.work.outstanding()))
+        if said is None:
+            return None
+        driven.card = None  # what it says is for the other session, not a question for you
+        return said if said[1] else (True, ON_ITS_WORK)
+
+    def _exchange_stopped(self, driven: DrivenSession, cut_off: bool, yours: bool, reply: str, why: str) -> None:
+        self.exchanges.left(driven.key, "stopped", gone=False)
 
     def _claude_code_stopped(self, driven: DrivenSession, cut_off: bool, yours: bool, reply: str, why: str) -> None:
         """Claude Code stopped under one of a goal's sessions, which is paused now. A turn that cut off ends as a
@@ -6170,7 +6217,7 @@ class AgentlensApp(App):
         Claude Code starts: the card's shape, or for a goal's lead, to fill in ask_you's card fields. With goals, not
         sessions on, a lead is told that with decision cards off too. One that does a task handed over asks with a tool
         of its own, so it isn't told."""
-        if self._handed_over(driven.key):
+        if self._handed_over(driven.key) or self.exchanges.asker(driven.key):
             return []
         found = self.coordinator.role(driven.key)
         lead = found is not None and found[1] is None
@@ -6299,17 +6346,19 @@ class AgentlensApp(App):
 
     def _journey_instructions(self, driven: DrivenSession) -> list[str]:
         """What a session agentlens runs is told with the journey on, as its Claude Code starts. Not a goal's lead or its
-        sessions, nor one that does a task handed over: those report to the lead, or with a tool of their own."""
-        if not self.config.journey or self._handed_over(driven.key) or self.coordinator.role(driven.key) is not None:
+        sessions, nor one that does a task handed over: those report to the lead, or with a tool of their own. Nor one
+        another session brought in, which it answers."""
+        if (not self.config.journey or self._handed_over(driven.key) or self.coordinator.role(driven.key) is not None
+                or self.exchanges.asker(driven.key)):
             return []
         return [journey_mod.INSTRUCTION]
 
     def _adaptation_instructions(self, driven: DrivenSession) -> list[str]:
         """What you've had it told because of how you work (agentlens.adaptations), last, since it goes before the rest.
         A goal's lead is told, as it's the one that talks to you. Not the sessions doing its tasks, nor one that does a
-        task handed over."""
+        task handed over, nor one another session brought in."""
         role = self.coordinator.role(driven.key)
-        if self._handed_over(driven.key) or role is not None and role[1] is not None:
+        if self._handed_over(driven.key) or self.exchanges.asker(driven.key) or role is not None and role[1] is not None:
             return []
         told = adaptations_mod.instruction()
         return [told] if told else []

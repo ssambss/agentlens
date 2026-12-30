@@ -33,6 +33,7 @@ from rich.syntax import Syntax
 from rich.text import Text
 
 from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOFF, HANDOVER, YOUR_ANSWER
+from agentlens.exchange import TAG as EXCHANGE
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, PROGRAM, SENT_BACK, Event
 
 PANE_BLOCKS = 14  # conversation blocks kept in a pane; it scrolls to the newest
@@ -207,6 +208,7 @@ SENDERS = {AUTOPILOT: ("Autopilot", "for you, from Sonnet"), COORDINATOR: ("Coor
            HANDOVER: ("Handed over", "the plan you made in another session, from its Claude"),
            HANDOFF: ("Handed over", "from the session or program that handed this task over"),
            YOUR_ANSWER: ("You", "from the list of decisions"),
+           EXCHANGE: ("The other program", "its session's words, passed on by agentlens"),
            PROGRAM: ("A program", "the one that runs this session, through the Agent SDK: not you")}
 
 # What an answer card says you did, by its tag; otherwise, you answered.
@@ -277,7 +279,7 @@ def activity_log(events: list[Event], palette: Palette, *, show_times: bool = Tr
             text.append(f"{event.at.astimezone():%H:%M} ", style="dim")
         label, style = labels.get(event.kind, ("    ", ""))
         text.append({AUTOPILOT: "auto", COORDINATOR: "lead", BOARD: "lens", HANDOVER: "hand", DEBATE: "peer", HANDOFF: "hand",
-                     PROGRAM: "prog"}.get(
+                     EXCHANGE: "peer", PROGRAM: "prog"}.get(
             event.tag, label)
                     if event.kind == "you" else label, style=style)
         if event.kind in ("question", "answer", "plan"):
