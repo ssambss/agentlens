@@ -327,13 +327,15 @@ class CommandMenu(OptionList, can_focus=False):
     The box keeps the focus."""
 
 
-def default_hint(claude_code: bool = True) -> Text:
+def default_hint(claude_code: bool = True, quiet: bool = False) -> Text:
     """Under the box: what to type, with your key for the keys list. Another program's has agentlens's own
-    commands, and no @: naming your other sessions to it is Claude Code's."""
+    commands, and no @: naming your other sessions to it is Claude Code's. `quiet`: quiet
+    alerts are on, so it can go in front."""
     typed = "Type / for Claude Code's commands, @ for your other sessions" if claude_code else \
         "Type / for agentlens's commands"
     return Text(f"{typed} · Shift+Enter starts a new line · Esc leaves the box; then "
-                f"{keys_mod.name('show-keys')} lists every key · Alt+V pastes an image", style="dim")
+                f"{keys_mod.name('show-keys')} lists every key · Alt+V pastes an image"
+                f"{' · Alt+Z puts it in front' if quiet else ''}", style="dim")
 
 
 MENU_HINT = "↑↓ choose · Tab fills it in · Enter runs it · Esc closes the list"
@@ -490,7 +492,9 @@ class Composer(Vertical):
 
     def _plain_hint(self) -> Text:
         driven = getattr(self.app, "driven", {}).get(self.key)
-        return default_hint(getattr(driven, "provider", providers.CLAUDE) == providers.CLAUDE)
+        quiet = getattr(self.app, "quiet", None)
+        return default_hint(getattr(driven, "provider", providers.CLAUDE) == providers.CLAUDE,
+                            quiet=quiet is not None and quiet())
 
     def on_mount(self) -> None:
         self.query_one(CommandMenu).display = False

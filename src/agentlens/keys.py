@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from textual.binding import Binding
 from textual.keys import _character_to_key, format_key  # _character_to_key: how Textual's own keymap reads "?"
 
+IN_FRONT_TYPING = "alt+z"  # what in-front's key does, also while you type in a session's box
+
 APP = "app"  # the wall's keys, which work on every screen but a dialog
 
 
@@ -84,6 +86,7 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
         Action("toggle-working", "F", "show only sessions that are working, or waiting on their own subagents"),
         Action("in-front", "z", "put this session, or its goal, in front: the others wait until you press it again, or "
                "go to another (experimental, quiet alerts in settings)"),
+        Fixed(IN_FRONT_TYPING, "the same, also while you type in its box"),
         Action("space-prev", "left_square_bracket", "previous space (the coordinators come after the spaces)"),
         Action("space-next", "right_square_bracket", "next space, then each coordinator's sessions"),
         Action("refresh", "r", "refresh now; in History, the report screens and usage, read them again",
@@ -176,6 +179,7 @@ RESERVED = {
     "tab": "it moves between the parts of a screen",
     "shift+tab": "it moves between the parts of a screen",
     "ctrl+c": "it copies",
+    IN_FRONT_TYPING: "it puts a session in front, also while you type",
     "ctrl+q": "it quits",
     "ctrl+p": "it searches the commands",
     **{str(n): "the numbers answer Claude's questions" for n in range(1, 10)},

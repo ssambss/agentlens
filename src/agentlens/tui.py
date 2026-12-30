@@ -956,8 +956,11 @@ class ZoomScreen(QuietFocusScreen):
         runs_in = providers.get(data.provider)
         named = runs_in.name if len(app.config.providers) > 1 or data.provider != providers.CLAUDE else ""
         since = f" for {ago(now - data.since)}" if data.since else ""
-        where = Text(" · ".join(dict.fromkeys(
-            p for p in (data.project, data.worktree, data.machine, named, shown_id) if p)), style="dim")
+        where = Text.assemble((" · ".join(dict.fromkeys(
+            p for p in (data.project, data.worktree, data.machine, named, shown_id) if p)), "dim"))
+        if app.front and app.in_front(self.session_id):  # first: a narrow window cuts the line's end
+            where = Text.assemble(("in front", "bold"), app.front_note(keys_mod.show(keys_mod.IN_FRONT_TYPING)),
+                                  ("  ·  ", "dim"), where)
         title = Text(data.title or "(untitled)", style="bold")
         title.append(f"   {data.state}{since}: {data.detail}", style="italic")
         if (where, title) != self._head_text:  # this runs on every streamed word
@@ -2383,6 +2386,8 @@ class AgentlensApp(App):
         bind("toggle-filter", "toggle_filter", "Needs you", show=False),
         bind("toggle-working", "toggle_working", "Working", show=False),
         bind("in-front", "in_front", "In front", show=False),
+        # Also in a box, where z is a letter. Priority: terminals send Alt+Z as a z too, which the box would type.
+        Binding(keys_mod.IN_FRONT_TYPING, "in_front_typing", show=False, priority=True),
         bind("toggle-view", "toggle_view", "View", show=False),
         bind("report", "report", "Report", show=False),
         bind("advise", "advise", "Advise", show=False),
@@ -2658,7 +2663,7 @@ class AgentlensApp(App):
 
     WALL_ONLY = {"zoom", "toggle_filter", "toggle_working", "space", "columns", "toggle_sidebar", "move"}
     WALL_OR_ZOOM = {"move_to_space", "new_session", "new_goal", "handoff_focused", "open_folder", "copy_reply",
-                    "in_front"}
+                    "in_front", "in_front_typing"}
     DRIVEN_ONLY = {"compose", "interrupt", "choose", "detach"}
     FINDINGS_AND_ADVICE = {"report", "advise", "profile", "rules"}  # experimental: the settings turn them on
     TYPED_KEY_ACTIONS = {
@@ -5065,6 +5070,23 @@ class AgentlensApp(App):
         s = self.sessions.get(self.front)
         return shortened(pane_title(s, self.space_of.get(self.front, "")), 50) if s is not None else ""
 
+    def front_note(self, key: str) -> Text:
+        """After what's in front: how many of the others wait on you, and the key that lets them back."""
+        others = sum(1 for sid in self._needing if not self.in_front(sid))
+        return Text(f"{f'  ·  {others} waiting' if others else ''}  ·  {key} lets the rest back", style="dim")
+
+    def _front_changed(self) -> None:
+        """Show what's in front, or that nothing is any more: on the wall, and at the top of a zoomed session."""
+        self._apply_visibility()
+        self._show_zoomed()
+
+    def _show_zoomed(self) -> None:
+        if isinstance(self.screen, ZoomScreen) and self.screen.session_id in self.sessions:
+            self.screen.show(self.sessions[self.screen.session_id], datetime.now(timezone.utc))
+
+    def action_in_front_typing(self) -> None:
+        self.action_in_front()
+
     def action_in_front(self) -> None:
         """Put the session you're on, or its goal, in front: the wall shows only that, and what the others need waits.
         Again, and they're back, and what waited calls you now, in one go."""
@@ -5082,14 +5104,14 @@ class AgentlensApp(App):
             return
         found = self.goal_role(session.session_id)
         self.front = GOAL_VIEW + found[0].id if found is not None else session.session_id
-        self._apply_visibility()
+        self._front_changed()
         self.cards_changed()
 
     def _leave_front(self) -> None:
         if not self.front:
             return
         self.front = ""
-        self._apply_visibility()
+        self._front_changed()
         self._batch_check()
         self.cards_changed()
 
@@ -5356,6 +5378,8 @@ class AgentlensApp(App):
         if (needing, finished) != (self._needing, self._finished):
             self._needing, self._finished = needing, finished
             self.refresh_bindings()  # show or hide j in the footer
+            if self.front:
+                self._show_zoomed()  # its top line counts those waiting
         text = Text()
         # Clickable while it counts something, like j.
         text.append(f"{needs} need you", style=Style(bold=True, meta={"@click": "app.jump"}) if needs else "dim")
@@ -5393,10 +5417,8 @@ class AgentlensApp(App):
                 text.append(f"  ·  connecting to {machine.name}…", style="dim")
         where = Text()
         if self.front:
-            others = sum(1 for sid in needing if not self.in_front(sid))
             where.append(f"in front: {self.front_name()}", style="bold")
-            where.append(f"{f'  ·  {others} waiting' if others else ''}  ·  {keys_mod.name('in-front')} lets the rest "
-                         "back", style="dim")
+            where.append(self.front_note(keys_mod.name("in-front")))
         elif self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
         elif self.current_space.startswith(MACHINE_VIEW):

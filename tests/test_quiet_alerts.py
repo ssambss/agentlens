@@ -12,11 +12,13 @@ from test_coordinator import Prefixes, tasks
 from test_decisions import CARD
 from test_driver import app_with_session, done, make, settle, started, text, until
 from test_goal_wall import QUESTION_ASKED, shown
+from textual import events
 from textual.widgets import Select, Static
 
 from agentlens import attention, autopilot, batching, config as config_mod, decisions, tui as tui_mod
 from agentlens.autopilot import Decision
 from agentlens.driver import QUESTION, WAITING, WORKING
+from agentlens.tui_driven import ComposerInput
 
 DONE = "The parser is faster now, and all the tests pass."
 
@@ -236,6 +238,42 @@ def test_in_front_only_that_shows_and_the_rest_wait_until_youre_done_with_it(pro
             assert app.front
             await started(app, pilot, folder)
             assert app.front == "" and len(shown(app)) == 3
+
+    asyncio.run(go())
+
+
+def test_zoomed_in_it_goes_in_front_from_its_box_or_outside_it_and_the_top_line_says_so(projects, tmp_path):
+    app, folder, rang = quiet_app(projects, tmp_path, SCRIPTS)
+
+    def head() -> str:
+        return plain(app.screen.query_one("#zoom-where", Static).render())
+
+    async def go():
+        async with app.run_test(size=(160, 50)) as pilot:
+            parser = await started(app, pilot, folder, prompt="speed it up slowly")
+            build = await started(app, pilot, folder, prompt="build it")
+            app.action_open_session(build.key)
+            await until(pilot, lambda: isinstance(app.focused, ComposerInput))
+            assert "in front" not in head()
+            assert "Alt+Z" in plain(app.screen.query_one(".composer-hint", Static).render())
+            box = app.focused
+            await pilot.press("z")
+            app.post_message(events.Key("alt+z", "z"))  # as a terminal sends it, with the letter
+            await until(pilot, lambda: app.front)
+            assert box.value == "z" and app.focused is box  # z is a letter there, and you go on typing
+            assert app.front == build.key and head().startswith("in front") and "alt+z lets the rest back" in head()
+            await until(pilot, lambda: parser.key in app._held, steps=300)
+            await until(pilot, lambda: "1 waiting" in head())
+            assert rang == []
+            await pilot.press("alt+z")
+            assert app.front == "" and "in front" not in head() and rang == [1] and box.value == "z"
+
+            await pilot.press("escape", "z")  # out of the box, still zoomed in
+            assert isinstance(app.screen, tui_mod.ZoomScreen)
+            assert app.front == build.key and head().startswith("in front")
+            app.pop_screen()
+            await pilot.pause(0.2)
+            assert shown(app) == {build.key} and where(app).startswith("in front: build it")
 
     asyncio.run(go())
 

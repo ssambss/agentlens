@@ -110,7 +110,7 @@ never shows a time.
 | arrows, Enter, Esc | move between panes, zoom in, go back. Zoomed in, `→` reaches the files and subagents |
 | `j`, `f` | go to a session that needs you; show only those |
 | `F` | show only sessions that are working, or waiting on their own subagents: not the idle, not those waiting on you |
-| `z` | put this session, or its goal, in front while the others wait, and let them back: [quiet alerts](#quiet-alerts), experimental |
+| `z` | put this session, or its goal, in front while the others wait, and let them back; `Alt+Z` does it while you type in its box: [quiet alerts](#quiet-alerts), experimental |
 | `[` `]`, `g` | previous / next space; move a session to a space |
 | `E`, `y` | open the session's repo or worktree in your editor; copy Claude's last reply |
 | `w` | close a session you're done with (`w` again confirms): a background one stops, one in a terminal or an editor is hidden |
@@ -843,7 +843,8 @@ Experimental, below decision cards: **Alerts**, *Quiet: only when you're needed,
 - **`z` puts one in front.** The wall shows only the session you're on, or its goal, and the
   others wait however long you take, urgent cards aside. The top line says how many wait on you,
   and `b` lists their decisions. `z` again, or going to another session or a space, lets them
-  back, and what waited rings then, in one go.
+  back, and what waited rings then, in one go. Zoomed in you start in the session's box, where `z`
+  is a letter: `Alt+Z` does the same from there, and the top line says the session is in front.
 
 Whether a turn is finished is autopilot's reading of it, when [autopilot](#autopilot) reads that
 session. Otherwise it goes by the reply: no decision card, no question near its end and no error.
