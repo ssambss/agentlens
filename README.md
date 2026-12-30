@@ -704,42 +704,41 @@ agentlens runs have cards. Sessions in a terminal or an editor stay as they are.
 ### Journey
 
 When agents work fast you still know why you asked and what for. What you lose is how it changed
-the project, since each reply tells you only the last step. With the journey on, each session
-agentlens runs says it in blocks of a fixed shape:
+the project. With the journey on, you give a session the work and make the decisions, it does the
+work, and then it gives you the overview:
 
-- **The how**, before any code: which parts it touches and what will happen differently. If the
-  plan changes, the whole new how, not only the difference.
-- **A short note** after each change to the structure or the flow: how it is now, and what
-  differs from the plan.
-- **A long discussion** that came to something, with or without code: the question, the path
-  there, what was found or decided and why, and what was ruled out. A brief one, or a decision
-  you simply state, gets none.
-- **The full picture** when the whole work is done:
+- **Before it starts**, it asks what's yours to decide about how the code is built, if anything is.
+- **While it works**, it doesn't report: a message means it needs you, or it's done.
+- **When it's done**, it gives the result first. If the work changed the code's parts, or what
+  happens in what order, the full picture follows, written for someone who hasn't seen the code,
+  and then anything you need to decide:
 
-```
+````
 ## Full picture: faster parsing
 
 **Before**
 Each file read the schema again.
 
 **Now**
-The schema is read once and kept.
+A project opens in a fifth of the time.
 
-**Flow**
-1. Open the project
-2. Read the schema
-3. Parse each file
-
-**Dropped**
-Sharing the cache between workers.
+**Architecture**
+```
+the project (project.py): opens a folder and goes through its files  changed
+└─ the parser (parser.py): turns one file into records  changed
+   └─ the schema cache (cache.py): reads the schema once and keeps it  new
 ```
 
+**Flow**
+1. **You open a project**: the project lists its files
+2. It hands each to the parser, which asks the cache for the schema
+3. The cache reads it from disk the first time only
+````
+
 `J` gathers a session's blocks on one screen, on the wall or zoomed in: the newest work first,
-its full picture on top, then the how as it is now, the notes and discussions in order and the
-hows it had before. A discussion that led to no work stands on its own. Work that leaves the
-structure and the flow alone, like a small fix, has none, nor has an errand, like making a
-repository or installing something, or a question it simply answered,
-and a session is told never to ask what you remember.
+each with its full picture. A discussion, a decision, a document, setting up a project or a small
+fix has none, and a session is told never to ask what you remember. Older sessions also have the
+plan before the work, a note for each change and a summary of each discussion: those still show.
 
 `s` on that screen asks the session where you left off, for one you come back to after days: what
 happened last, what waits on you and what's next. That stays on top until the session gets another
@@ -750,7 +749,8 @@ while the session asks for permission or has a question open, and a decision it 
 again at the end.
 
 Turn it on in the settings, under Experimental. Sessions are told the shape as Claude Code starts
-for them: new ones, and those already open from when they next start. A [coordinator](#coordinator)'s
+for them: new ones, and those already open from when they next start. Codex keeps what a session was
+told at first, so one you continue is told anew in its conversation, once, when that has changed. A [coordinator](#coordinator)'s
 goal and its sessions aren't told, since they report to the lead, nor are sessions that do a task
 handed over to them. The screen reads the session's whole
 transcript when you open it, so the early notes of a long session are there too, and keeps nothing

@@ -1,15 +1,14 @@
 """Experimental: a session's journey, so a change you didn't follow line by line is still one you can picture.
 
-Notes in a conversation get buried: each says what the last step changed, and nothing adds them up. With the
-setting on, each session agentlens runs is told in its system prompt (INSTRUCTION) to say, in blocks of a fixed
-shape, for work big enough to lose track of (an errand like making a repository gets none):
-- the how, before any code: which parts it touches and what will happen differently; again, whole, if it changes;
-- a short note after each change to the structure or the flow, unless it's all done in one go;
-- the full picture once the whole work is done: before and now, the flow from start to end, what was dropped;
-- a long discussion, once it has come to something: the question, the path there, the outcome and why. Not a brief one
-  or a plain decision, which your own message already says.
-Any other discussion is summed up when you ask for it on the screen (SUM_UP), with where you left off, for
-a session you come back to after days.
+You give the work and make the decisions, the session does the work, and then it gives you the overview. With the
+setting on, each session agentlens runs is told in its system prompt (INSTRUCTION) to ask what's yours to decide before
+it starts, to work without reporting on the way, and to end work that changed the code's parts, or what happens in what
+order, with one full picture: before and now, the flow from start to end, what differs from the plan.
+Until 2026-12-30 there was also a how before the code, a note after each change and a summary of each discussion: they
+said the same thing up to four times, buried the result and called you in while it worked. Those are still read in
+older conversations.
+What you discussed is summed up when you ask for it on the screen (SUM_UP), with where you left off, for a session you
+come back to after days.
 
 The journey screen (J) gathers them from one session, the newest work first, with its full picture on top. They're read
 from the session's transcript when the screen opens, since the wall keeps only a long conversation's end; nothing of
@@ -32,7 +31,7 @@ HOW, NOTE, PICTURE, DISCUSSION, LEFT = "how", "note", "picture", "discussion", "
 NAMES = {HOW: "How", NOTE: "Note", PICTURE: "Full picture", DISCUSSION: "Discussion",
          LEFT: "Left off"}
 
-# The blocks' shapes in a reply, which INSTRUCTION and SUM_UP give and parse() reads: keep them in step.
+# The blocks' shapes in a reply, which SUM_UP gives and parse() reads: keep them in step.
 _DISCUSSED = """## Discussion: the topic, in a few words
 
 **Question**
@@ -57,82 +56,66 @@ What was dropped, and why.
 **Still open**
 What nobody has settled or checked."""
 
-INSTRUCTION = """The user directs several sessions at once and doesn't follow each change line by line. They know why \
-they asked and what for; what they lose is how the work changed the project: its parts, what connects to what, and \
-what happens in what order. So when your work changes that, show it in blocks they can take in at a glance. agentlens \
-gathers the blocks of a session on one screen, so give each exactly its shape: the heading, then bold labels alone on \
-their line, with one or two short lines or a short list under each, and a blank line between them. No tables and no \
-paragraphs. Leave out a label with nothing under it.
+INSTRUCTION = """The user directs several sessions at once. They give you work and make the decisions, you do the \
+work, and then you give them an overview of what was done. They don't follow along, and each message on the way pulls \
+them in to check whether you need something.
 
-Most requests get no block at all. Blocks are for work on a project's code big enough to lose track of: several steps \
-that change what its parts are, how they connect or what happens in what order. An errand or a chore gets none, even \
-when it creates something new: making a repository or a folder, installing or configuring something, running commands, \
-git work, a small fix, a review. Do it and say in a sentence or two what you did. When in doubt, give no block.
+Before you start: if the work has a choice about how the code is built that is theirs to make, ask it then. Name the \
+parts it's about and what each option means for them, in words that need no knowledge of the code. Settle the rest \
+yourself.
 
-For work that is big enough, before any code, the how, whether or not they gave you one. If the plan changes on the \
-way, give the whole new how again, not only the difference:
+While you work: no progress reports, no plan, no notes on what you just did or do next. Stop only for a decision that \
+is theirs and that you can't go on without.
 
-## How: the work, in a few words
+When the whole piece of work is done: start with the result, in a sentence or two: what works now, and what you found. \
+If the work added, removed or connected parts of the project's own code, or changed what the code does in what order, \
+however small the request was, the full picture comes next, once. Then a line with only ---, and whatever else they \
+need, with a decision you ask of them last.
 
-**Structure**
-The parts it adds, removes or connects.
+Everything else gets no picture, however important it is or how many steps it takes: setting up a project, installing \
+tools, configuration, builds, tests and checks, git work, a discussion, a decision, a design, a plan or another \
+document, research, a fix that leaves the parts as they were, a review, a question. Say in plain sentences what came \
+of it. When work has both, the picture leaves the setup out. When in doubt, give none.
 
-**Flow**
-What will happen, in what order.
-
-**Not touched**
-What they might expect to change that won't.
-
-After each change to the structure or the flow on the way, a short note, first in your reply. Work done in one go \
-gets no note, since its full picture says the same:
-
-## Note: the change, in a few words
-
-**Structure**
-What the parts are now.
-
-**Flow**
-one step → the next → the last
-
-**Different from the plan**
-What differs from the how, or: Nothing.
-
-When the whole piece of work is finished, the full picture, once:
+The picture is how they learn what the project is made of and keep that up to date, so its architecture is never \
+left out. Write it for someone who has never seen the code and read nothing on the way: call each part by what it is \
+("the battle rules"), with its file in brackets, say what it's for, and explain a term the first time. agentlens \
+gathers the pictures on one screen, so give it exactly this shape: the heading, then each bold label alone on its \
+line, with one or two short lines or a short list under it, and a blank line before the next. No tables and no \
+paragraphs. Leave out any other label with nothing worth saying under it.
 
 ## Full picture: the work, in a few words
 
 **Before**
-How it was.
+How it was, in a line. Leave it out for something new.
 
 **Now**
-How it is.
+What they have now that they didn't, in a line or two.
+
+**Architecture**
+```
+the game screen (main.gd): shows the fight, takes the clicks
+├─ the battle rules (combat.gd): whose turn it is, damage, who wins
+│  └─ the cards (cards.gd): what each card costs and does
+└─ the saved run (save.gd): keeps the deck between fights
+```
+A tree like this one, of the parts of the code: what each is for, and under it the parts it uses. For a new project \
+all of them, else the ones this work touched and what they connect to, with "new" or "changed" at the end of those \
+that are. At most ten lines: group small files into one part. After it, in a line, why it's split this way if that \
+isn't plain.
 
 **Flow**
-1. Each step from start to end, with the user's own steps in bold
+1. What happens in the code when it runs, from start to end, and which part does it: "**You play a card**: the screen \
+hands it to the battle rules, which take its cost and work out the damage". The user's own steps in bold, seven steps \
+at most. Never the steps of your work, and not only what's seen on the screen
 
-**Dropped**
-What was planned on the way and left out.
-
-**Not touched**
-What stayed as it was.
+**Different from the plan**
+What you did otherwise than they asked or agreed to, and why.
 
 **Still open**
 What hasn't been tried or decided.
 
-When a long discussion or exploration has come to its outcome, with or without any code, sum it up once, so they can \
-find their way back to how you got there. It's for a path that would be hard to retrace: several exchanges, or a long \
-investigation, where facts, options or objections changed where it was heading. A brief conversation gets none, nor \
-does a decision they simply state or a proposal they accept or turn down, however important it is: their own message \
-already says it, so just act on it. While the topic is still moving, wait, and when in doubt, leave it out: they can \
-ask for a summary at any time. If you've given one and the outcome changes, give the whole block again under the same \
-heading:
-
-""" + _DISCUSSED + """
-
-If they told you their how, correct it only where it's wrong or misses a connection that matters. Never ask what they \
-remember or test them on it. A question you simply answer gets no block. A block holds only its labels: \
-whatever else you have to say, like a question, a decision you need or commands to try, comes after it, below a line \
-with only ---."""
+Never repeat in one part what another says. Never ask what they remember or test them on it."""
 
 # What the screen's own key sends, for a discussion that ended without a block or a session never told of them.
 SUM_UP = """Sum up what we've discussed in this conversation so far, from the start. Change nothing and look nothing \
@@ -201,7 +184,7 @@ _KIND = re.compile(r"^(?:\*\*)?(?P<name>how|note|full picture|discussion|left of
                    r"(?P<title>.*)$", re.IGNORECASE)
 _LABEL = re.compile(r"^\s*\*\*(?:[^*]+\*\*:?\s*$"  # alone on its line, as told; one of ours may have its text beside it
                     r"|(?:structure|flow|not touched|different from the plan|before|now|dropped|still open"
-                    r"|question|path|found|decided|why|ruled out|last|waiting on you|next)\b)",
+                    r"|architecture|question|path|found|decided|why|ruled out|last|waiting on you|next)\b)",
                     re.IGNORECASE)
 _FENCE = re.compile(r"^ {0,3}(?P<mark>`{3,}|~{3,})")
 _RULE = re.compile(r"^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$")

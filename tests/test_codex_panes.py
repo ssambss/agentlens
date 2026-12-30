@@ -388,6 +388,32 @@ def test_one_you_continue_is_resumed_and_the_pane_says_once_what_the_codex_app_s
     asyncio.run(go())
 
 
+def test_one_you_continue_is_told_what_has_changed_since_it_started_and_only_once(tmp_path):
+    """Codex goes by the instructions a session started with, whatever it's given as it resumes."""
+    log, added = tmp_path / "rollout.jsonl", []
+
+    class Client:
+        thread_id = "thr-old"
+
+        async def request(self, method, params):
+            assert method == "thread/inject_items" and params["threadId"] == "thr-old"
+            added.extend(params["items"])
+            with log.open("a", encoding="utf-8") as f:  # as Codex saves it
+                f.writelines(json.dumps({"payload": item}) + "\n" for item in params["items"])
+
+    def tell(told, path=log):
+        before = len(added)
+        asyncio.run(CodexEngine._tell_again(Client(), told, str(path)))
+        return len(added) - before
+
+    log.write_text(json.dumps({"payload": {"role": "developer", "content": [{"type": "input_text", "text": "old"}]}})
+                   + "\nnot json, but \"developer\"\n", encoding="utf-8")
+    assert tell("old") == 0 and tell("") == 0  # as it was told at first, or nothing to say
+    assert tell("new") == 1 and added[0]["content"][0]["text"] == engine_mod.TOLD_NOW + "new"
+    assert tell("new") == 0 and tell("old") == 1 and tell("old") == 0  # the last one counts
+    assert tell("new", tmp_path / "gone.jsonl") == 0
+
+
 @pytest.mark.parametrize("status", ["inProgress", "interrupted"])
 def test_one_whose_last_turn_may_be_running_elsewhere_waits_until_it_cant(tmp_path, monkeypatch, status):
     """Codex may be running it somewhere else right now, as in its app: two programs would write to it at once."""

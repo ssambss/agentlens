@@ -381,6 +381,29 @@ def _link_code_urls(tokens: list[Token]) -> list[Token]:
     return tokens
 
 
+def _labels_on_their_lines(tokens: list[Token]) -> list[Token]:
+    """A line that starts with a bold label ("**Options:** ...", or "**Now**" alone) keeps its own line. In markdown a
+    single line break is only a space, which ran a decision card's fields and a block's labels together."""
+    for token in tokens:
+        children = token.children if token.type == "inline" else None
+        if not children:
+            continue
+        starts = [0, *(i + 1 for i, child in enumerate(children) if child.type in ("softbreak", "hardbreak"))]
+        ends = [*(start - 1 for start in starts[1:]), len(children)]
+        was_label = False
+        for start, end in zip(starts, ends):
+            line = [c for c in children[start:end] if c.type != "text" or c.content.strip()]
+            closed = next((i for i, c in enumerate(line) if c.type == "strong_close"), None)
+            named = bool(line) and line[0].type == "strong_open" and closed is not None
+            alone = named and closed == len(line) - 1
+            colon = named and ("".join(c.content for c in line[:closed]).rstrip().endswith(":")
+                               or not alone and line[closed + 1].content.startswith(":"))
+            if start and (was_label or alone or colon):
+                children[start - 1].type = "hardbreak"
+            was_label = alone
+    return tokens
+
+
 class LeftHeading(Heading):
     """Rich centres top-level headings; in a pane that reads as a banner, not a heading."""
 
@@ -421,7 +444,7 @@ class ReadableMarkdown(Markdown):
         super().__init__("", **kwargs)
         # Parsed here rather than by Rich, so web addresses in the text become links.
         self.markup = markup
-        self.parsed = _link_code_urls(_PARSER.parse(markup))
+        self.parsed = _labels_on_their_lines(_link_code_urls(_PARSER.parse(markup)))
 
 
 def _clip_lines(text: str, max_lines: int) -> str:

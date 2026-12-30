@@ -2013,11 +2013,11 @@ class JourneyScreen(QuietFocusScreen):
         elif self.works is None:
             head.append("Reading its conversation…", style="dim")
         elif self.works:
-            head.append("How its work changed the project and what its discussions came to, the newest first.",
+            head.append("How its work changed the project, the newest first.",
                         style="dim")
         else:
-            head.append("Nothing yet. A session agentlens runs says here how it will do the work, what each step changed, "
-                        "at the end the full picture, and what a long discussion came to. "
+            head.append("Nothing yet. A session agentlens runs gives the full picture here once it has done work "
+                        "that changes the code's parts. "
                         f"{keys_mod.name('journey-sum-up')} asks it where you left off and what you've discussed.",
                         style="dim")
         self.query_one("#journey-head", Static).update(head)

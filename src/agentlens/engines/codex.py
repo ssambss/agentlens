@@ -61,6 +61,33 @@ AGAIN_SECONDS = 2.0  # how often it's asked for again
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
              "chat there again. Use one at a time.")
 DENIED = "You didn't allow it"
+# Before what a session is told anew when it's continued. A session's log is searched for it: keep its words.
+TOLD_NOW = ("These instructions from agentlens replace the ones it gave you earlier in this conversation. Where they "
+            "differ, go by these, whatever your earlier replies looked like.\n\n")
+
+
+def _told_last(log: Path, told: str) -> bool:
+    """Whether `told` is what the session was told last, by its log. One that can't be read counts as told, or it
+    would be told again each time."""
+    last = False
+    try:
+        with log.open("rb") as lines:
+            for raw in lines:
+                if b'"developer"' not in raw:
+                    continue
+                try:
+                    payload = json.loads(raw).get("payload")
+                except (ValueError, AttributeError):
+                    continue
+                if not isinstance(payload, dict) or payload.get("role") != "developer":
+                    continue
+                for part in payload.get("content") or []:
+                    text = str(part.get("text") or "") if isinstance(part, dict) else ""
+                    if text == told or text.startswith(TOLD_NOW):
+                        last = text.removeprefix(TOLD_NOW) == told
+    except OSError:
+        return True
+    return last
 
 
 @dataclass
@@ -266,6 +293,7 @@ class CodexEngine(Engine):
             raise CodexError("Codex didn't say which session it started.")
         key = providers.key(providers.CODEX, client.thread_id)
         if s.resume:
+            await self._tell_again(client, told, str(thread.get("path") or ""))
             s.session_id = key
         else:
             s.new_id = key  # its own once a turn has been saved in it: until then, there's nothing to continue
@@ -299,6 +327,19 @@ class CodexEngine(Engine):
             return result
         finally:
             self._waits = None
+
+    @staticmethod
+    async def _tell_again(client: Any, told: str, path: str) -> None:
+        """Codex takes developerInstructions only as a session starts: resumed, it goes by the ones it started with
+        (seen with 0.179). So what it's told now is added to the conversation, unless it's what it was told last."""
+        if not told or not path or await asyncio.to_thread(_told_last, Path(path), told):
+            return
+        try:
+            await client.request("thread/inject_items", {"threadId": client.thread_id, "items": [
+                {"type": "message", "role": "developer",
+                 "content": [{"type": "input_text", "text": TOLD_NOW + told}]}]})
+        except Refused:
+            pass  # a Codex without it: the session goes on as it was told at first
 
     async def _resumed(self, client: Any, params: dict) -> dict | None:
         """What Codex gives of the session, resumed. None: another Codex has it."""

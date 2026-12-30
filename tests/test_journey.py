@@ -90,10 +90,10 @@ def test_text_beside_a_label_and_a_plain_line_about_a_decision_stay_in_the_block
 
 def test_the_shapes_sessions_are_told_are_the_ones_read():
     found = journey.parse(journey.INSTRUCTION)
-    assert [e.kind for e in found] == [HOW, NOTE, PICTURE, DISCUSSION]
+    assert [e.kind for e in found] == [PICTURE]  # nothing on the way: no how, no notes
     assert [e.kind for e in journey.parse(journey.SUM_UP)] == [LEFT, DISCUSSION]
-    for label in ("Before", "Now", "Flow", "Dropped", "Not touched", "Still open"):
-        assert f"**{label}**" in found[2].body
+    for label in ("Before", "Now", "Architecture", "Flow", "Different from the plan", "Still open"):
+        assert f"**{label}**" in found[0].body
 
 
 def test_a_block_and_a_decision_card_in_one_reply_are_both_read():
