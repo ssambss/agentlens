@@ -15,10 +15,11 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -61,7 +62,7 @@ from agentlens import adaptations as adaptations_mod, engines as engines_mod, le
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
-from agentlens.adapters import claude_transcripts
+from agentlens.adapters import Reader, Source, claude_transcripts
 from agentlens.adapters.claude_transcripts import (
     DEFAULT_ROOT,
     SessionCache,
@@ -1366,9 +1367,9 @@ class HistoryScreen(QuietFocusScreen):
             if time.perf_counter() - posted > 0.1:  # a few times a second
                 app.call_from_thread(self._add, reading, batch, f"{done} of {len(paths)}")
                 batch, posted = [], time.perf_counter()
-        if app.config.shows(providers.CODEX):
-            app.call_from_thread(self._add, reading, batch, "and Codex's")
-            batch = app.codex_history(since)
+        for provider in app.config.others():
+            app.call_from_thread(self._add, reading, batch, f"and {providers.get(provider).name}'s")
+            batch = app.saved_history(provider, since)
             if worker.is_cancelled:
                 return
         # Then the ones only agentlens has now: Claude Code has deleted their transcripts.
@@ -2476,7 +2477,7 @@ class AgentlensApp(App):
         # Transcript tails of the sessions agentlens runs, by session id: their subagents and changed files.
         self._driven_tails: dict[str, Session | None] = {}
         self.client_factory = default_client_factory  # tests swap in a fake Claude Code
-        self.codex_client_factory: Callable[..., Any] | None = None  # and in a stand-in for Codex's app-server
+        self.client_factories: dict[str, Callable[..., Any]] = {}  # and in stand-ins for the other providers' programs
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
         self._usage_timer = None  # every usage_minutes, asks /usage if it's due
         self._spend = budget_mod.Spend()
@@ -2509,15 +2510,10 @@ class AgentlensApp(App):
         self._opening: dict[str, tuple[set[str], float]] = {}
         self.remote_connect = remote_mod.ssh_connect
         self._told_unreachable: set[str] = set()  # machines you've been told can't be reached, until they can
-        # Codex's sessions, if you picked them: read only, on their own, so neither they nor a Codex that doesn't
-        # answer holds up Claude Code's. What reads them (None until it's needed); tests swap in their own.
-        self.codex = None
-        self.codex_factory: Callable[[str | None], Any] | None = None
-        self._codex_sessions: list[LiveSession] = []
-        self._codex_current = False  # they've been read since they were picked
-        self._codex_reading = False
-        self._codex_error = ""  # why they couldn't be, as you've been told
-        self._codex_retry = 0.0  # not before this, on the monotonic clock
+        # The other providers' sessions, of those you picked: read only, each on its own, so neither they nor a program
+        # that doesn't answer holds up Claude Code's, or each other's. Tests swap in readers of their own.
+        self.sources: defaultdict[str, Source] = self._no_sources()
+        self.reader_factories: dict[str, Callable[[str | None], Reader]] = {}
         self._opened = datetime.now(timezone.utc)  # a turn that ended before this doesn't wait on you (from_reading)
         self._cant_list = False  # Claude Code's sessions couldn't be listed, the last time
         # This machine's end of a link: what another machine's agentlens shows of its sessions, and types into.
@@ -2635,8 +2631,9 @@ class AgentlensApp(App):
             await machine.stop()
         if self.link is not None:
             await self.link.close()
-        if self.codex is not None:
-            await asyncio.to_thread(self.codex.close)
+        for source in self.sources.values():
+            if source.reader is not None:
+                await asyncio.to_thread(source.reader.close)
 
     @work(thread=True, group="version")
     def _show_version(self) -> None:
@@ -2783,7 +2780,7 @@ class AgentlensApp(App):
         self._warn_bad_colors()
         self._warn_key_clashes()
         self._batch_changed()  # when the next batch is, as the file says now
-        if {"providers", "codex_path", "drive"} & set(names):
+        if config_mod.of_providers() & set(names):
             self._providers_changed()
         self._paint_usage()  # whose plan the wall's meter shows
         self.action_refresh()
@@ -2851,7 +2848,7 @@ class AgentlensApp(App):
                     self.refresh_usage(provider)
         elif name == "usage_provider":
             self._paint_usage()
-        elif name in ("providers", "codex_path", "drive"):
+        elif name in config_mod.of_providers():
             self._providers_changed()
             self.action_refresh()
         elif name == "keys":
@@ -2922,7 +2919,7 @@ class AgentlensApp(App):
 
     def action_refresh(self) -> None:
         self._hide_cursor()  # also after a resize the console didn't report
-        self._read_codex()
+        self._read_others()
         if self._listing:
             # One at a time. Where listing and reading take longer than the interval, a worker
             # thread can't be stopped, so they piled up and slowed each other down.
@@ -2989,7 +2986,7 @@ class AgentlensApp(App):
         self._stop_looking()
         self._cant_list = True
         self.notify(error, title="Can't list sessions", severity="error")
-        if self._codex_sessions:  # they don't depend on it
+        if any(source.sessions for source in self.sources.values()):  # they don't depend on it
             self._apply(self._monitored, datetime.now(timezone.utc), listed=False)
 
     def _stop_looking(self) -> None:
@@ -3030,8 +3027,8 @@ class AgentlensApp(App):
         sessions += [self._driven_live(d, now) for d in self.driven.values()]
         # Your other machines' (agentlens.remote), under keys of this wall's own.
         sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
-        # Codex's, but those agentlens runs, whose own panes are above.
-        sessions += [s for s in self._codex_sessions if s.session_id not in hidden and s.session_id not in driven_ids]
+        # The other providers', but those agentlens runs, whose own panes are above.
+        sessions += [s for source in self.sources.values() for s in source.sessions if s.session_id not in hidden and s.session_id not in driven_ids]
         # Stable order: by when the session started, so panes don't jump around.
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
@@ -3069,10 +3066,10 @@ class AgentlensApp(App):
         if generation is not None and not first_look:  # a fresh listing, read in full
             # Another machine's sessions are kept while it isn't connected: they're there, if not here.
             away = [m for m in self.machines.values() if m.status != remote_mod.CONNECTED]
-            # Nor are Codex's forgotten before they've been read.
-            unread = self.config.shows(providers.CODEX) and not self._codex_current
+            # Nor are another provider's forgotten before they've been read.
+            unread = tuple(providers.key(p, "") for p in self.config.others() if not self.sources[p].current)
             self.read.keep_only(self.sessions, also=lambda sid: any(m.owns(sid) for m in away) or (
-                unread and sid.startswith(providers.key(providers.CODEX, ""))))
+                sid.startswith(unread)))
         self._update_sidebar()
         self._apply_visibility()
         if isinstance(self.screen, ZoomScreen) and self.screen.session_id in self.sessions:
@@ -3088,72 +3085,82 @@ class AgentlensApp(App):
             else:
                 self.call_later(self.preload_history)
 
-    # Codex's sessions, read only (experimental) --------------------------------------------------
+    # The other providers' sessions, read only (experimental) ---------------------------------------
 
     def _whose(self) -> str:
         """Whose sessions the wall shows, for what it says while it has none."""
-        if not self.config.shows(providers.CODEX):
+        if not self.config.others():
             return "open Claude Code"
-        return " and ".join(providers.get(p).name for p in self.config.providers)
+        return providers.named(self.config.providers)
 
-    def _codex(self) -> Any:
-        if self.codex is None:
-            if self.codex_factory is None:
-                from agentlens.adapters.codex import Codex  # only once you've picked it
+    def _no_sources(self) -> defaultdict[str, Source]:
+        """Nothing read yet of those that show. They're all in it from the start, as History reads on another thread."""
+        return defaultdict(Source, {p: Source() for p in self.config.others()})
 
-                self.codex_factory = Codex
-            self.codex = self.codex_factory(self.config.codex_path)
-        return self.codex
+    def _reader(self, provider: str) -> Reader:
+        source = self.sources[provider]
+        if source.reader is None:
+            program = self.config.program(provider)
+            make = self.reader_factories.get(provider)
+            source.reader = make(program) if make else providers.get(provider).reader(program, self.root)
+        return source.reader
 
-    def _read_codex(self) -> None:
-        if self._codex_reading or not self.config.shows(providers.CODEX) or time.monotonic() < self._codex_retry:
-            return
-        self._codex_reading = True
-        self._load_codex(self._codex())
+    def _read_others(self) -> None:
+        for provider in self.config.others():
+            source = self.sources[provider]
+            if not source.reading and time.monotonic() >= source.retry:
+                source.reading = True
+                self._load_saved(provider, self._reader(provider))
 
-    @work(thread=True, group="codex")
-    def _load_codex(self, reader: Any) -> None:
+    @work(thread=True, group="saved")
+    def _load_saved(self, provider: str, reader: Reader) -> None:
         now, error, found = datetime.now(timezone.utc), "", []
         try:
             found = [from_reading(r, now=now, watching=self._opened) for r in reader.recent(now - READ_ONLY_WINDOW)
                      if not self.project or self.project.lower() in r.session.project.lower()]
-        except RuntimeError as e:  # adapters.codex.CodexError
+        except RuntimeError as e:
             error = str(e)
         if self.is_running and not get_current_worker().is_cancelled:
-            self.call_from_thread(self._codex_read, reader, found, now, error)
+            self.call_from_thread(self._saved_read, provider, reader, found, now, error)
 
-    def _codex_read(self, reader: Any, found: list[LiveSession], now: datetime, error: str) -> None:
-        if reader is not self.codex:
+    def _saved_read(self, provider: str, reader: Reader, found: list[LiveSession], now: datetime, error: str) -> None:
+        source = self.sources.get(provider)
+        if source is None or reader is not source.reader:
             return  # turned off, or its program changed, since
-        self._codex_reading = False
-        if self.usage_on(providers.CODEX) and self.usages[providers.CODEX].asked is None:
-            self.refresh_usage(providers.CODEX)  # the first check, once its sessions needn't wait for it
+        source.reading = False
+        if self.usage_on(provider) and self.usages[provider].asked is None:
+            self.refresh_usage(provider)  # the first check, once its sessions needn't wait for it
         if error:
-            self._codex_retry = time.monotonic() + READ_ONLY_RETRY
-            if error != self._codex_error:  # once, not at every try
-                self._codex_error = error
-                self.notify(error, title="Can't read Codex's sessions", severity="warning", timeout=10)
+            source.retry = time.monotonic() + READ_ONLY_RETRY
+            if error != source.error:  # once, not at every try
+                source.error = error
+                self._cant_read(provider, error, timeout=10)
                 if not self.screen_stack[0].query("#looking"):  # else the first listing's end shows it
                     self._summary()
             return
-        changed = found != self._codex_sessions or not self._codex_current
-        self._codex_sessions, self._codex_current, self._codex_error = found, True, ""
+        changed = found != source.sessions or not source.current
+        source.sessions, source.current, source.error = found, True, ""
         if self.config.shows(providers.CLAUDE) and not self._restored and not self._cant_list:
             return  # the first listing of Claude Code's is under way, and shows these with them
         if changed:
             self._apply(self._monitored, now, listed=False)
 
+    def _cant_read(self, provider: str, error: str, timeout: float | None = None) -> None:
+        self.notify(error, title=f"Can't read {providers.get(provider).name}'s sessions", severity="warning",
+                    timeout=timeout)
+
     def _providers_changed(self) -> None:
-        """Whose sessions show, or which codex runs, has changed: what's no longer picked goes, and stops."""
-        reader, self.codex = self.codex, None
-        self._codex_sessions, self._codex_current, self._codex_reading = [], False, False
-        self._codex_error, self._codex_retry = "", 0.0
-        if reader is not None:
-            self.run_worker(reader.close, thread=True, group="codex-close", exclusive=False)
+        """Whose sessions show, or which program runs, has changed: what's no longer picked goes, and stops."""
+        readers = [source.reader for source in self.sources.values() if source.reader is not None]
+        self.sources = self._no_sources()
+        for reader in readers:
+            self.run_worker(reader.close, thread=True, group="saved-close", exclusive=False)
         self._schedule_usage()
-        # Codex's reading starts over with its reader: an answer still to come is the old one's, and isn't taken.
-        self.usages[providers.CODEX] = usage_mod.Usage()
-        self._usage_asked(providers.CODEX)
+        for provider in providers.PROVIDERS:
+            if provider != providers.CLAUDE:
+                # Its usage starts over with its reader: an answer still to come is the old one's, and isn't taken.
+                self.usages[provider] = usage_mod.Usage()
+                self._usage_asked(provider)
         if not self.config.shows(providers.CLAUDE):
             self._monitored = []  # the ones agentlens runs stay: they're yours to close
             self.usage = usage_mod.Usage()
@@ -3163,12 +3170,12 @@ class AgentlensApp(App):
         self._apply(self._monitored, datetime.now(timezone.utc), listed=False)
         self._repaint()  # every pane says whose it is once there are two
 
-    def codex_history(self, since: datetime | None) -> list[Session]:
-        """Codex's sessions for History, read in full. Called off the app's thread."""
+    def saved_history(self, provider: str, since: datetime | None) -> list[Session]:
+        """Another provider's sessions for History, read in full. Called off the app's thread."""
         try:
-            return list(self._codex().sessions(since))
+            return list(self._reader(provider).sessions(since))
         except RuntimeError as e:
-            self.call_from_thread(self.notify, str(e), title="Can't read Codex's sessions", severity="warning")
+            self.call_from_thread(self._cant_read, provider, str(e))
             return []
 
     def _cant(self, session: LiveSession, capability: str) -> bool:
@@ -3194,7 +3201,7 @@ class AgentlensApp(App):
         if self.config.shows(providers.CLAUDE) or or_others and self._runs_others():
             return False
         self.notify("The sessions agentlens starts are Claude Code's, which are off. Turn them on in settings "
-                    f"({keys_mod.name('settings')}), under Experimental.", title="Only Codex's sessions show",
+                    f"({keys_mod.name('settings')}), under Experimental.", title=f"Only {self._whose()}'s sessions show",
                     timeout=6)
         return True
 
@@ -3343,22 +3350,20 @@ class AgentlensApp(App):
 
     def _engine(self, provider: str) -> Any:
         """What runs a session of a program besides Claude Code (agentlens.engines)."""
-        if provider == providers.CODEX:
-            given = {"client_factory": self.codex_client_factory} if self.codex_client_factory else {}
-            return engines_mod.make(provider, program=self.config.codex_path, **given)
-        return engines_mod.make(provider)
+        given = {"client_factory": self.client_factories[provider]} if provider in self.client_factories else {}
+        return engines_mod.make(provider, program=self.config.program(provider), **given)
 
     def _read_past(self, driven: DrivenSession) -> None:
         """Fill in a pane that continues another program's session with its conversation so far, as the wall
         shows it, once it's read."""
-        if driven.provider == providers.CODEX and self.config.shows(providers.CODEX):
-            self._load_past(driven, self._codex())
+        if self.config.shows(driven.provider):
+            self._load_past(driven, self._reader(driven.provider))
 
-    @work(thread=True, group="codex-past", exclusive=False)
-    def _load_past(self, driven: DrivenSession, reader: Any) -> None:
+    @work(thread=True, group="saved-past", exclusive=False)
+    def _load_past(self, driven: DrivenSession, reader: Reader) -> None:
         try:
             reading = reader.conversation(providers.native_id(driven.provider, driven.resume or ""))
-        except RuntimeError as e:  # adapters.codex.CodexError
+        except RuntimeError as e:
             self.call_from_thread(driven._note, f"agentlens couldn't read this session's conversation so far: {e}",
                                   "error")
             return
@@ -3496,7 +3501,7 @@ class AgentlensApp(App):
         live = as_live(driven, now)
         if driven.provider != providers.CLAUDE:
             # What its program has saved of it, as the wall reads that program's: the files it changed.
-            read = next((s for s in self._codex_sessions if s.session_id == driven.listed_as), None)
+            read = next((s for s in self.sources[driven.provider].sessions if s.session_id == driven.listed_as), None)
             live.changes = read.changes if read is not None else []
             return live
         tail = self._driven_tails.get(driven.session_id or "")
@@ -4171,7 +4176,7 @@ class AgentlensApp(App):
 
     def _runs_others(self) -> list[str]:
         """The programs besides Claude Code whose sessions agentlens runs, as your settings have it."""
-        return [p for p in providers.drivable() if self.config.drives(p)]
+        return [p for p in self.config.others() if self.config.drives(p)]
 
     def _viewed_machine(self) -> str:
         """The other machine whose space you're in, by name; empty in any other space, This PC's too."""
@@ -5299,7 +5304,8 @@ class AgentlensApp(App):
         finished = frozenset(sid for sid, s in self.sessions.items() if self.done(s) and self.unread(s))
         working = sum(1 for s in sessions if s.state == WORKING)
         background = sum(1 for s in sessions if s.state == BACKGROUND)
-        read_only = sum(1 for s in sessions if s.provider != providers.CLAUDE and s.session_id not in self.driven)
+        read_only = Counter(s.provider for s in sessions
+                            if s.provider != providers.CLAUDE and s.session_id not in self.driven)
         if (needing, finished) != (self._needing, self._finished):
             self._needing, self._finished = needing, finished
             self.refresh_bindings()  # show or hide j in the footer
@@ -5310,12 +5316,13 @@ class AgentlensApp(App):
             text.append("  ·  ")
             text.append(f"✓ {len(finished)} finished", style=Style(color=self.palette.claude, bold=True,
                                                                    meta={"@click": "app.open_finished"}))
-        text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only} open")
-        if read_only:  # recent: whether they're open isn't known
-            text.append(f"  ·  {read_only} from Codex")
-        if self._codex_error:  # with the ones it read before, if it did
-            text.append("  ·  ")
-            text.append("can't read Codex", style=self.palette.error)
+        text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only.total()} open")
+        for provider in self.config.others():
+            if read_only[provider]:  # recent: whether they're open isn't known
+                text.append(f"  ·  {read_only[provider]} from {providers.get(provider).name}")
+            if self.sources[provider].error:  # with the ones it read before, if it did
+                text.append("  ·  ")
+                text.append(f"can't read {providers.get(provider).name}", style=self.palette.error)
         if answered := self.pilot_new():  # clickable, like the count of those that need you
             text.append("  ·  ")
             text.append(f"autopilot answered {answered}",
@@ -5385,15 +5392,17 @@ class AgentlensApp(App):
                 widget.remove()
 
     def _nothing_open(self) -> str:
-        if not self.config.shows(providers.CODEX):
+        others = self.config.others()
+        if not others:
             return "No open Claude Code sessions. Start one and it appears here."
-        if not self._codex_current and not self._codex_error:
+        if any(not self.sources[p].current and not self.sources[p].error for p in others):
             return f"Looking for your {self._whose()} sessions…"
-        if self._codex_error:
-            found = f"Codex's couldn't be read: {self._codex_error}"
-        else:
-            found = "No session was active in Codex in the past day. Start one there and it appears here."
-        return found if not self.config.shows(providers.CLAUDE) else f"No open Claude Code sessions. {found}"
+        found = ["No open Claude Code sessions."] if self.config.shows(providers.CLAUDE) else []
+        for provider in others:
+            name, error = providers.get(provider).name, self.sources[provider].error
+            found.append(f"{name}'s couldn't be read: {error}" if error else
+                         f"No session was active in {name} in the past day. Start one there and it appears here.")
+        return " ".join(found)
 
     # Layout and navigation ----------------------------------------------------------------
 
@@ -5884,7 +5893,7 @@ class AgentlensApp(App):
             self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_due)
 
     def _usage_due(self) -> None:
-        """The timed checks, each provider's by itself. Asking Codex starts no session, so it's asked each time."""
+        """The timed checks, each provider's by itself. Only asking Claude Code starts a session: the others are asked each time."""
         for provider in self.config.providers:
             if provider == providers.CLAUDE:
                 self._usage_tick()
@@ -5910,12 +5919,15 @@ class AgentlensApp(App):
 
     def refresh_usage(self, provider: str = providers.CLAUDE) -> None:
         """Ask a provider for its plan's usage now: only one whose sessions you picked, and once at a time."""
-        checks = {providers.CLAUDE: self._check_claude, providers.CODEX: self._check_codex}  # add a provider's here
-        if provider in self.usage_asking or not self.config.shows(provider) or provider not in checks:
+        if (provider in self.usage_asking or not self.config.shows(provider)
+                or providers.get(provider).missing(providers.USAGE)):
             return
         self.usage_asking.add(provider)
         self.usages[provider].asked = datetime.now(timezone.utc)
-        checks[provider]()
+        if provider == providers.CLAUDE:
+            self._check_claude()
+        else:
+            self._check_plan(provider)
 
     def _usage_asked(self, provider: str) -> None:
         """A check is over: answered, failed, or not wanted any more."""
@@ -5927,30 +5939,30 @@ class AgentlensApp(App):
         self._ask_budgets()
         self._check_usage()
 
-    def _check_codex(self) -> None:
-        self.start_job(f"usage-{providers.CODEX}", "checking your Codex plan usage", paced=True)
-        self._read_codex_usage(self._codex(), self.usages[providers.CODEX])
+    def _check_plan(self, provider: str) -> None:
+        self.start_job(f"usage-{provider}", f"checking your {providers.get(provider).name} plan usage", paced=True)
+        self.run_worker(partial(self._read_plan, provider, self._reader(provider), self.usages[provider]), thread=True,
+                        exclusive=True, group=f"usage-{provider}")
 
-    @work(thread=True, exclusive=True, group="usage-codex")
-    def _read_codex_usage(self, reader: Any, usage: usage_mod.Usage) -> None:
+    def _read_plan(self, provider: str, reader: Reader, usage: usage_mod.Usage) -> None:
         windows, notes, error = None, [], ""
         try:
             windows, notes = reader.limits()
-        except RuntimeError as e:  # adapters.codex.CodexError
+        except RuntimeError as e:
             error = str(e)
         if self.is_running and not get_current_worker().is_cancelled:
-            self.call_from_thread(self._codex_usage_ready, usage, windows, notes, error)
+            self.call_from_thread(self._plan_read, provider, usage, windows, notes, error)
 
-    def _codex_usage_ready(self, usage: usage_mod.Usage, windows: list[usage_mod.Window] | None, notes: list[str],
-                           error: str) -> None:
-        if usage is not self.usages[providers.CODEX]:
+    def _plan_read(self, provider: str, usage: usage_mod.Usage, windows: list[usage_mod.Window] | None,
+                   notes: list[str], error: str) -> None:
+        if usage is not self.usages[provider]:
             return  # turned off, or its program changed, since: this was the old one's
-        self._usage_asked(providers.CODEX)
+        self._usage_asked(provider)
         usage.error = error  # what it said before stays, and is dimmed once it's been failing for a while
         if windows is not None:
             usage.windows = {w.key: w for w in windows}
             usage.checked, usage.notes, usage.last_run = datetime.now(timezone.utc), notes, False
-            usage_mod.save_cached(usage, usage_mod.cache_path(providers.CODEX))
+            usage_mod.save_cached(usage, usage_mod.cache_path(provider))
         self._paint_usage()
 
     @work(thread=True, exclusive=True, group="usage")
@@ -6109,8 +6121,7 @@ class AgentlensApp(App):
     @work(thread=True, group="learn")
     def _learn(self, key: str, case: learned_mod.Case) -> None:
         try:
-            program = self._claude() if case.provider == providers.CLAUDE else self.config.codex_path
-            done, failed = learned_mod.learn(case, program), ""
+            done, failed = learned_mod.learn(case, self.config.program(case.provider)), ""
         except (RuntimeError, OSError, ValueError) as e:
             done, failed = None, str(e) or type(e).__name__
         self.call_from_thread(self._learned, key, done, failed)
@@ -6311,10 +6322,10 @@ class AgentlensApp(App):
             return
         found, self._noticing = 0, True
         try:
-            for provider in (providers.CLAUDE, providers.CODEX):
+            for provider in providers.PROVIDERS:
                 if not (self.config.notice and self.config.shows(provider)):
                     continue
-                program = self.config.codex_path if provider == providers.CODEX else self.config.cli_path
+                program = self.config.program(provider)
                 if noticing.due(provider, datetime.now(timezone.utc)):
                     found += await self._look(noticing.command(provider, self.root, program))
                 if provider not in self._named and noticing.unnamed(provider):

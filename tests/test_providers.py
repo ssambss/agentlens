@@ -41,7 +41,7 @@ def make_app(projects, server=None, picked=BOTH, entries=ENTRIES, **settings):
     app = AgentlensApp(provider=entries if callable(entries) else lambda: entries, root=projects, interval=60,
                        config=config_mod.Config(providers=list(picked), usage_minutes=0, **settings))
     if server is not None:
-        app.codex_factory = lambda program: Codex(program or "codex", connect=server)
+        app.reader_factories["codex"] = lambda program: Codex(program or "codex", connect=server)
     return app
 
 
@@ -160,7 +160,7 @@ def test_a_settings_file_and_history_from_before_open_the_wall_they_always_did(p
     app = AgentlensApp(provider=lambda: ENTRIES, root=projects, interval=60)
 
     async def steps(app, pilot):
-        assert app.codex is None and app.codex_factory is None  # nothing of it was made, so nothing was started
+        assert not app.sources  # nothing of it was made, so nothing was started
         assert [p.session_id for p in app.query(SessionPane)] == ["busy", "waiting"]
         assert all("Claude Code" not in str(p.border_title) and "read only" not in str(p.border_title)
                    for p in app.query(SessionPane))
@@ -318,9 +318,9 @@ def test_codex_failing_leaves_claude_codes_sessions_and_tells_you_once(projects)
     app.notify = lambda message, **kw: notes.append(str(message))
 
     async def steps(app, pilot):
-        await until(pilot, lambda: len(app.query(SessionPane)) == 2 and app._codex_error != "")
+        await until(pilot, lambda: len(app.query(SessionPane)) == 2 and app.sources["codex"].error != "")
         for _ in range(3):
-            app._codex_retry = 0.0
+            app.sources["codex"].retry = 0.0
             app.action_refresh()
             await app.workers.wait_for_complete()
             await pilot.pause(0.1)
@@ -329,7 +329,7 @@ def test_codex_failing_leaves_claude_codes_sessions_and_tells_you_once(projects)
         assert {p.session_id for p in app.query(SessionPane)} == {"busy", "waiting"}
         server.error = None  # you've put it right
         conversation(server, "t-1", now() - timedelta(hours=1))
-        app._codex_retry = 0.0
+        app.sources["codex"].retry = 0.0
         app.action_refresh()
         await until(pilot, lambda: len(app.query(SessionPane)) == 3)
         assert "can't read Codex" not in str(app.query_one("#summary", Static).content)
@@ -377,7 +377,7 @@ def test_codex_alone_needs_nothing_of_claude_code(projects, monkeypatch):
     driven = [{"session_id": "last-time", "cwd": CWD, "title": "From last time"}]
     app = AgentlensApp(provider=asked, root=projects, interval=60, config=config_mod.Config(
         providers=[providers.CODEX], usage_minutes=5, driven_sessions=list(driven), history_days=0))
-    app.codex_factory = lambda program: Codex("codex", connect=server)
+    app.reader_factories["codex"] = lambda program: Codex("codex", connect=server)
     monkeypatch.setattr(AgentlensApp, "_check_claude", lambda self: asked())  # its /usage; Codex's own is asked
 
     async def steps(app, pilot):
@@ -413,7 +413,7 @@ def test_with_nothing_to_show_the_wall_says_whose_it_looked_for(projects):
     app = make_app(projects, server, picked=[providers.CODEX])
 
     async def steps(app, pilot):
-        await until(pilot, lambda: app._codex_current)
+        await until(pilot, lambda: app.sources["codex"].current)
         await until(pilot, lambda: "No session was active in Codex in the past day" in plain(
             app.query_one("#empty", Static).content))
 
@@ -442,7 +442,7 @@ def test_the_settings_turn_codex_on_and_off(projects):
     app = make_app(projects, server, picked=[providers.CLAUDE])
 
     async def steps(app, pilot):
-        assert app.codex is None
+        assert "codex" not in app.sources
         app.action_settings()
         await until(pilot, lambda: bool(app.screen.query("#set-providers")))
         select = app.screen.query_one("#set-providers", Select)
@@ -463,7 +463,7 @@ def test_the_settings_turn_codex_on_and_off(projects):
         assert server.commands[-1] == ["C:\\tools\\codex.exe", "app-server"] and server.closed == 1
         select.value = (providers.CLAUDE,)
         await until(pilot, lambda: server.closed == 2 and len(wall.query(SessionPane)) == 2)
-        assert app.codex is None
+        assert "codex" not in app.sources
         select.value = (providers.CODEX,)
         await until(pilot, lambda: [p.session_id for p in wall.query(SessionPane)] == ["codex-t-1"])
 

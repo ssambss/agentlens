@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import adaptations, asking, autopilot, coordinator, journey, providers
+from agentlens.adapters import Reader
 from agentlens.model import Event
 from agentlens.preferences import home, write_whole
 
@@ -297,23 +298,11 @@ def _by_a_script(cwd: str) -> bool:
     return place.startswith((Path(tempfile.gettempdir()).as_posix().lower(), "/tmp/")) or "/temp/" in place
 
 
-def from_claude(root: Path, since: datetime) -> list[Said]:
-    from agentlens.adapters import claude_transcripts as transcripts
-
+def read(reader: Reader, since: datetime) -> list[Said]:
+    """What you typed in a provider's conversations since then."""
     said = []
-    for file in transcripts.recent_transcripts(root, since):
-        records = transcripts._read(file)
-        cwd = next((str(r["cwd"]) for r in records if r.get("cwd")), "")
-        if not _by_a_script(cwd):
-            said += typed(transcripts.extract_events(records, is_main=True), file.stem, cwd)
-    return _since(said, since)
-
-
-def from_codex(reader: Any, since: datetime) -> list[Said]:
-    said = []
-    for reading in reader.whole(since):
-        if not _by_a_script(reading.session.cwd):
-            said += typed(reading.feed, reading.session.id, reading.session.cwd)
+    for session, cwd, feed in reader.whole(since, skip=_by_a_script):
+        said += typed(feed, session, cwd)
     return _since(said, since)
 
 
@@ -520,16 +509,11 @@ def main(argv: list[str] | None = None) -> int:
         if given.names:
             name(given.provider, asks)
             return 0
-        if given.provider == providers.CLAUDE:
-            found = look(given.provider, lambda since: from_claude(given.root, since), asks)
-        else:
-            from agentlens.adapters.codex import Codex
-
-            reader = Codex(given.program)
-            try:
-                found = look(given.provider, lambda since: from_codex(reader, since), asks)
-            finally:
-                reader.close()
+        reader = providers.get(given.provider).reader(given.program, given.root)
+        try:
+            found = look(given.provider, lambda since: read(reader, since), asks)
+        finally:
+            reader.close()
     except (OSError, ValueError, RuntimeError) as e:
         print(e, file=sys.stderr)
         return 1

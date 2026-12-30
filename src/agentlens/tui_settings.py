@@ -206,24 +206,24 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield row("Sessions from", Select([(label, picked) for picked, label in providers.choices().items()],
                                               value=tuple(cfg.providers), allow_blank=False, compact=True,
                                               id="set-providers"))
-            codex = row("Codex", TextInput(cfg.codex_path or "", placeholder="empty: codex on your PATH, or the "
-                                           "desktop app's", compact=True, id="set-codex-path"), id="set-codex-own")
-            codex.display = cfg.shows(providers.CODEX)
-            yield codex
-            drive = row("Codex's sessions", Select([("Read only: you type to them in Codex", "read"),
-                                                    ("Run here too: type, answer, start, continue", "run")],
-                                                   value="run" if providers.CODEX in cfg.drive else "read",
-                                                   allow_blank=False, compact=True, id="set-codex-drive"),
-                        id="set-codex-drive-row")
-            drive.display = cfg.shows(providers.CODEX)
-            yield drive
-            yield Static("Whose sessions are on the wall and in History. Codex's come from Codex's own program, "
-                         "which agentlens runs in the background while they're on, and only then: the ones active "
-                         "in the past day are on the wall. Read only, you go to Codex to type to one or answer it, "
-                         "and agentlens can't tell you that one waits on an approval, as Codex doesn't say. Run here, "
-                         "n starts one in a pane you type into, and History or "
-                         f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals and "
-                         "questions in the pane, as Claude Code's are.", classes="settings-note")
+            for p in self._others():
+                own = row(p.name, TextInput(cfg.program(p.id) or "", placeholder=f"empty: {p.found}", compact=True,
+                                            id=f"set-{p.id}-path", classes="set-program"), id=f"set-{p.id}-own")
+                own.display = cfg.shows(p.id)
+                yield own
+                if p.id in providers.drivable():
+                    drive = row(f"{p.name}'s sessions", Select([
+                        (f"Read only: you type to them in {p.name}", "read"),
+                        ("Run here too: type, answer, start, continue", "run")],
+                        value="run" if p.id in cfg.drive else "read", allow_blank=False, compact=True,
+                        id=f"set-{p.id}-drive", classes="set-drive"), id=f"set-{p.id}-drive-row")
+                    drive.display = cfg.shows(p.id)
+                    yield drive
+            yield Static(" ".join(["Whose sessions are on the wall and in History.",
+                                   *(p.about for p in self._others() if p.about),
+                                   "Run here, n starts one in a pane you type into, and History or "
+                                   f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals "
+                                   "and questions in the pane, as Claude Code's are."]), classes="settings-note")
             pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
             yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
                                           allow_blank=False, compact=True, id="set-autopilot"))
@@ -498,13 +498,19 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     def _providers(self, event: Select.Changed) -> None:
         if event.value != tuple(self._app.config.providers):
             self._set("providers", list(event.value))  # type: ignore[arg-type]
-            self.query_one("#set-codex-own").display = self._app.config.shows(providers.CODEX)
-            self.query_one("#set-codex-drive-row").display = self._app.config.shows(providers.CODEX)
+            for p in self._others():
+                for its_row in self.query(f"#set-{p.id}-own, #set-{p.id}-drive-row"):
+                    its_row.display = self._app.config.shows(p.id)
             self.query_one("#set-usage-provider-row").display = len(self._app.config.providers) > 1
             select = self.query_one("#set-usage-provider", Select)
             with select.prevent(Select.Changed):  # showing them changes nothing: your pick is kept for when it's back
                 select.set_options(self._meter_choices())
                 select.value = self._app.config.meter_provider()
+
+    @staticmethod
+    def _others() -> list[providers.Provider]:
+        """The providers besides Claude Code, whose program has its row above."""
+        return [p for name, p in providers.PROVIDERS.items() if name != providers.CLAUDE]
 
     def _meter_choices(self) -> list[tuple[str, str]]:
         """Whose plan the wall's meter can show: only of those whose sessions do."""
@@ -515,20 +521,22 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if event.value in self._app.config.providers and event.value != self._app.config.meter_provider():
             self._set("usage_provider", str(event.value))
 
-    @on(Select.Changed, "#set-codex-drive")
-    def _codex_drive(self, event: Select.Changed) -> None:
-        drive = [p for p in self._app.config.drive if p != providers.CODEX] + (
-            [providers.CODEX] if event.value == "run" else [])
+    @on(Select.Changed, ".set-drive")
+    def _drive(self, event: Select.Changed) -> None:
+        provider = str(event.select.id).removeprefix("set-").removesuffix("-drive")
+        drive = [p for p in providers.drivable()
+                 if (event.value == "run" if p == provider else p in self._app.config.drive)]
         if drive != self._app.config.drive:
             self._set("drive", drive)
 
-    @on(Input.Submitted, "#set-codex-path")
-    @on(Input.Blurred, "#set-codex-path")
-    def _codex_path(self) -> None:
+    @on(Input.Submitted, ".set-program")
+    @on(Input.Blurred, ".set-program")
+    def _program_paths(self) -> None:
         """Once you've typed it all, not at each letter: it starts the program there."""
-        path = self.query_one("#set-codex-path", Input).value.strip().strip('"') or None
-        if path != self._app.config.codex_path:
-            self._set("codex_path", path)
+        for p in self._others():
+            path = self.query_one(f"#set-{p.id}-path", Input).value.strip().strip('"') or None
+            if path != self._app.config.program(p.id):
+                self._set(*self._app.config.with_program(p.id, path))
 
     @on(Input.Submitted, "#set-handoff-projects")
     @on(Input.Blurred, "#set-handoff-projects")
@@ -846,6 +854,6 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         await self._show_file_changes()  # with what came in
 
     def action_close(self) -> None:
-        self._codex_path()  # if you were still in it
+        self._program_paths()  # if you were still in it
         self._handoff_projects()
         self.dismiss(None)

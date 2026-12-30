@@ -170,7 +170,7 @@ def test_codexs_conversations_are_read_whole_through_codex():
     server, now = FakeServer(), datetime.now(timezone.utc)
     items = [item for n in range(400) for item in (typed(f"thing {n}"), replied("Done."))]  # more than the wall shows
     server.add(thread("t-1", now, now), [turn("a", now, now) | {"items": items}])
-    said = noticing.from_codex(Codex("codex", connect=server), now - timedelta(days=1))
+    said = noticing.read(Codex("codex", connect=server), now - timedelta(days=1))
     assert len(said) == 400 and {s.session for s in said} == {"codex-t-1"} and said[1].before == "Done."
     assert {method for method, _ in server.asked} == {"thread/list", "thread/turns/list"}
 

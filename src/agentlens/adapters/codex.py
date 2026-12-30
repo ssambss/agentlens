@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from agentlens import providers
-from agentlens.adapters import codex_programs
+from agentlens.adapters import Conversation, Reader, codex_programs
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, image_marks, short_path
 from agentlens.model import (
     AWAY,
@@ -239,7 +239,7 @@ class AppServer:
 # Its sessions ----------------------------------------------------------------------------------
 
 
-class Codex:
+class Codex(Reader):
     """Codex's saved sessions, as agentlens's. Only the ones that changed are read again."""
 
     def __init__(self, program: str | None = None, connect: Callable[[list[str]], Any] = AppServer) -> None:
@@ -258,7 +258,6 @@ class Codex:
             self._server.close()
 
     def recent(self, since: datetime) -> list[Reading]:
-        """The sessions active since then, as the wall shows them: the end of each conversation."""
         found, kept = [], {}
         for thread in self._threads(since, THREADS):
             thread_id = str(thread["id"])
@@ -280,7 +279,6 @@ class Codex:
         return found
 
     def sessions(self, since: datetime | None = None) -> Iterator[Session]:
-        """The sessions active since then, or all of them, each read whole, for History."""
         for thread in self._threads(since, None):
             try:
                 turns = self._pages("thread/turns/list", {"threadId": thread["id"], "itemsView": "full",
@@ -289,18 +287,19 @@ class Codex:
             except Refused:
                 continue  # this one can't be read; the others can
 
-    def whole(self, since: datetime) -> Iterator[Reading]:
-        """The sessions active since then, each with its whole conversation, not just the end the wall shows."""
+    def whole(self, since: datetime, skip: Callable[[str], bool] = lambda cwd: False) -> Iterator[Conversation]:
         for thread in self._threads(since, None):
+            if skip(str(thread.get("cwd") or "")):
+                continue
             try:
                 turns = self._pages("thread/turns/list", {"threadId": thread["id"], "itemsView": "full",
                                                           "sortDirection": "asc"})
-                yield reading(thread, turns, most=None)
+                read = reading(thread, turns, most=None)
+                yield Conversation(read.session.id, read.session.cwd, read.feed)
             except (Refused, TypeError, ValueError, KeyError, AttributeError):
                 continue  # this one can't be read, or is laid out in a way agentlens doesn't know
 
     def conversation(self, thread_id: str) -> Reading:
-        """One session as the wall shows it, by Codex's id: what a pane that continues it shows to begin with."""
         thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
         if not isinstance(thread, dict) or not thread.get("id"):
             raise Refused("Codex didn't give that session.")

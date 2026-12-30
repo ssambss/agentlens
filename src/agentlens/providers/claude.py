@@ -11,11 +11,19 @@ from agentlens import asking
 from agentlens.providers.base import CAPABILITIES, CLAUDE, Provider
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from agentlens.adapters import Reader
     from agentlens.engines import Engine
 
 
 @dataclass(frozen=True)
 class ClaudeProvider(Provider):
+    def reader(self, program: str | None, root: Path) -> Reader:
+        from agentlens.adapters.claude import ClaudeReader
+
+        return ClaudeReader(root)
+
     def engine(self, **given: Any) -> Engine:
         from agentlens.engines.claude import ClaudeEngine
 
@@ -51,4 +59,5 @@ def answer(printed: str) -> dict:
     return result["structured_output"]
 
 
-PROVIDER = ClaudeProvider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES))
+PROVIDER = ClaudeProvider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES), setting="cli_path",
+                          found="claude on your PATH")

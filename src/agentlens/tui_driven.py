@@ -74,11 +74,6 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
     if d.partial.strip():
         first = next((ln for ln in d.partial.splitlines() if ln.strip()), "")
         feed.append(Event(now, "claude", first[:240], d.partial))
-    repo = ""
-    if d.provider == providers.CODEX:
-        from agentlens.adapters import codex as codex_mod  # only for Codex's: none's loaded while it's off
-
-        repo = codex_mod.CHATS if codex_mod.chat_folder(d.cwd) else ""  # its chats share one space
     return LiveSession(
         name=d.name,
         session_id=d.key,
@@ -96,7 +91,7 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
         effort=d.running_effort,
         effort_at=d.effort_at,
         provider=d.provider,
-        repo=repo,
+        repo=providers.get(d.provider).place(d.cwd),
     )
 
 

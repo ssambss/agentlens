@@ -38,7 +38,7 @@ GOAL = "a1b2c3d4"
 # and the attention log.
 PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
-       "drive": [], "journey": False, "notice": False, "quiet_alerts": False,
+       "drive": [], "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
        "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
 
 
@@ -95,7 +95,7 @@ def keys_of(app) -> tuple[dict[str, str], dict[str, str]]:
 
 
 def start(at: Try, watched: Watched) -> None:
-    at.app.codex_factory = lambda program: watched.codex.append(program)
+    at.app.reader_factories["codex"] = lambda program: watched.codex.append(program)
     at.app.notify = lambda message, **kw: at.notes.append((kw.get("title", ""), str(message)))  # from the first
 
 

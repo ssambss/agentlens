@@ -1,0 +1,248 @@
+"""A provider agentlens has never heard of, given only its own code and a place in providers.PROVIDERS: everything that
+goes by the list takes it from there, beside Codex, with nothing named after it anywhere else."""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+from codex_records import FakeServer, conversation
+from test_tui import entry, make_projects, run_app, until
+from textual.widgets import DataTable, Select, Static
+
+from agentlens import autopilot, learned, noticing, providers
+from agentlens import config as config_mod
+from agentlens.adapters import Conversation, Reader
+from agentlens.adapters.codex import Codex, CodexError
+from agentlens.driver import WAITING
+from agentlens.engines import Engine
+from agentlens.learned import Case, Rule
+from agentlens.model import TURN_ENDED, AgentRun, Event, Reading, Session
+from agentlens.providers.base import APPROVE, HISTORY, LIVE_STATE, MESSAGE, START, USAGE, WALL, Provider
+from agentlens.tui import AgentlensApp, SessionPane
+from agentlens.usage import Window
+
+OTHER = "other"
+
+
+class OtherReader(Reader):
+    made: list = []
+
+    def __init__(self, program):
+        self.program, self.closed, self.error = program, False, ""
+        self.made.append(self)
+
+    def _reading(self) -> Reading:
+        now = datetime.now(timezone.utc)
+        main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now)
+        session = Session(providers.key(OTHER, "s-1"), "demo", "Tune the parser", "cli", "1", main,
+                          cwd="D:\\work\\demo", provider=OTHER)
+        return Reading(session, [Event(now, "claude", "Tuned.", "Tuned.")], TURN_ENDED, now)
+
+    def recent(self, since):
+        if self.error:
+            raise RuntimeError(self.error)
+        return [self._reading()]
+
+    def sessions(self, since=None):
+        yield self._reading().session
+
+    def conversation(self, native_id):
+        assert native_id == "s-1"  # its own id, not agentlens's
+        return self._reading()
+
+    def whole(self, since, skip=lambda cwd: False):
+        now = datetime.now(timezone.utc)
+        yield Conversation("s-1", "D:\\work\\demo", [Event(now, "you", "Tune it", "Tune it")])
+
+    def limits(self):
+        return [Window("seven_day", 0.4)], ["Plan: other"]
+
+    def close(self):
+        self.closed = True
+
+
+class OtherEngine(Engine):
+    provider = OTHER
+
+    def __init__(self, program=None):
+        self.program = program
+
+    def make(self, session):
+        return asyncio.Queue()
+
+    async def connect(self, session, client):
+        session.session_id = session.session_id or "s-new"
+
+    async def messages(self, client):
+        while (message := await client.get()) is not None:
+            yield message
+
+    def fold(self, session, message):
+        session.turn_began()
+        session.events.append(Event(datetime.now(timezone.utc), "claude", message, message))
+        session.turn_ended()
+
+    async def send(self, client, text, images):
+        client.put_nowait(f"Heard: {text}")
+
+    async def disconnect(self, client):
+        client.put_nowait(None)
+
+
+@dataclass(frozen=True)
+class OtherProvider(Provider):
+    def reader(self, program, root):
+        return OtherReader(program)
+
+    def engine(self, **given):
+        return OtherEngine(**given)
+
+    def ask(self, question, program=None):
+        asked.append((question, program))
+        return answers[-1]
+
+
+asked: list = []
+answers: list = []
+
+
+@pytest.fixture(autouse=True)
+def other(monkeypatch):
+    asked.clear(), answers.clear(), OtherReader.made.clear()
+    monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
+        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE}),
+        runs=frozenset({LIVE_STATE, START, MESSAGE, APPROVE}),
+        about="Other's come from Other."))
+
+
+def app_with(projects, picked, server=None, **settings):
+    entries = [entry("busy", "busy", 0)]
+    app = AgentlensApp(provider=lambda: entries, root=projects, interval=60, config=config_mod.Config(
+        providers=picked, **{"usage_minutes": 0, **settings}))
+    app.reader_factories[providers.CODEX] = lambda program: Codex("codex", connect=server)
+    return app
+
+
+def panes(app) -> set[str]:
+    return {p.session_id for p in app.screen_stack[0].query(SessionPane)}
+
+
+def test_its_sessions_are_on_the_wall_and_in_history_and_one_failing_leaves_the_others(projects):
+    make_projects(projects)
+    server = FakeServer()
+    conversation(server, "t-1", datetime.now(timezone.utc) - timedelta(hours=1))
+    app = app_with(projects, ["claude", "codex", OTHER], server, history_days=0)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: panes(app) == {"busy", "codex-t-1", "other-s-1"})
+        said = app.query_one("#summary", Static)
+        assert "1 open  ·  1 from Codex  ·  1 from Other" in str(said.content)
+        server.error = CodexError("Codex stopped.")
+        app.action_refresh()
+        await until(pilot, lambda: "1 from Codex  ·  can't read Codex  ·  1 from Other" in str(said.content))
+        server.error, app.sources["codex"].retry = None, 0.0
+        OtherReader.made[0].error = "Other stopped."
+        app.action_refresh()
+        await until(pilot, lambda: "1 from Codex  ·  1 from Other  ·  can't read Other" in str(said.content))
+        assert panes(app) == {"busy", "codex-t-1", "other-s-1"}  # as last read
+        app.action_history()
+        await until(pilot, lambda: not str(app.screen.query_one("#history-status").content).startswith("Reading"))
+        table = app.screen.query_one("#history", DataTable)
+        keys = {table.coordinate_to_cell_key((i, 0)).row_key.value for i in range(table.row_count)}
+        assert keys >= {"busy", "codex-t-1", "other-s-1"}
+
+    run_app(app, steps)
+    assert OtherReader.made[0].closed and server.closed == 1
+
+
+def test_two_plans_are_asked_at_once_and_each_keeps_its_own(projects):
+    server = FakeServer()
+    app = app_with(projects, ["codex", OTHER], server, usage_minutes=5)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: app.usages[OTHER].checked is not None and not app.usage_asking)
+        app.refresh_usage("codex")
+        app.refresh_usage(OTHER)
+        assert app.usage_asking == {"codex", OTHER}
+        await until(pilot, lambda: not app.usage_asking)
+        assert app.usages[OTHER].windows["seven_day"].used == 0.4 and app.usages[OTHER].notes == ["Plan: other"]
+        assert "account/rateLimits/read" in [method for method, _ in server.asked]
+
+    run_app(app, steps)
+
+
+def test_the_settings_offer_it_and_keep_its_program(projects):
+    assert list(providers.choices().values()) == [
+        "Claude Code", "Claude Code and Codex", "Claude Code and Other", "Claude Code, Codex and Other",
+        "Codex only", "Other only", "Codex and Other"]
+    make_projects(projects)
+    app = app_with(projects, ["claude"])
+
+    async def steps(app, pilot):
+        app.action_settings()
+        await until(pilot, lambda: bool(app.screen.query("#set-other-path")))
+        assert not app.screen.query_one("#set-other-own").display
+        app.screen.query_one("#set-providers", Select).value = ("claude", OTHER)
+        await until(pilot, lambda: panes(app) == {"busy", "other-s-1"})
+        assert app.screen.query_one("#set-other-own").display and not app.screen.query_one("#set-codex-own").display
+        app.screen.query_one("#set-other-drive", Select).value = "run"
+        await until(pilot, lambda: app.config.drive == [OTHER])
+        path = app.screen.query_one("#set-other-path")
+        path.focus()
+        path.value = "C:\\tools\\other.exe"
+        await pilot.press("enter")
+        await until(pilot, lambda: OtherReader.made[-1].program == "C:\\tools\\other.exe")
+
+    run_app(app, steps, size=(160, 60))
+    saved = yaml.safe_load(config_mod.config_path().read_text(encoding="utf-8"))
+    assert saved["program_paths"] == {OTHER: "C:\\tools\\other.exe"} and saved["codex_path"] is None
+    back = config_mod.load()
+    assert back.program(OTHER) == "C:\\tools\\other.exe" and back.drives(OTHER) and not back.drives("codex")
+    assert back.with_program(OTHER, None) == ("program_paths", {})
+
+
+def test_a_session_of_its_runs_here(projects, tmp_path):
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER])
+
+    async def steps(app, pilot):
+        new = app.open_driven(str(tmp_path), prompt="hello", provider=OTHER)
+        await until(pilot, lambda: new.state == WAITING and new.events[-1].text == "Heard: hello")
+        assert new.engine.name == "Other" and new.engine.speaker == "Otto"
+        kept = app.open_driven(str(tmp_path), resume="other-s-1", start=False, provider=OTHER)
+        await until(pilot, lambda: any(e.text == "Tuned." for e in kept.events))
+
+    run_app(app, steps)
+
+
+def test_what_a_session_of_its_said_is_read_by_its_own_program_alone(monkeypatch, capsys):
+    def ran(*a, **k):
+        raise AssertionError("another program was asked")
+
+    monkeypatch.setattr("agentlens.asking.subprocess.run", ran)
+    answers.append({"action": "continue", "message": "go on", "reason": "Otto asked"})
+    events = [Event(datetime.now(timezone.utc), "you", "Tune it", "Tune it")]
+    assert autopilot.decide("autonomous", "", events, "Go on?", "my-other", provider=OTHER).send == "go on"
+    assert asked[-1][1] == "my-other" and "Claude" not in asked[-1][0].text and "Otto's reply" in asked[-1][0].text
+    # A rule from its session holds everywhere, but for one that names what you work on there.
+    case = Case("Otto asked", "yes", "mine", "Parser", "NightRiver", OTHER)
+    answers.append({"rule": "tuning is mine", "scope": "everywhere", "replaces": []})
+    assert learned.learn(case).rule == Rule("tuning is mine")
+    answers.append({"rule": "art in Night River is mine", "scope": "everywhere", "replaces": []})
+    assert learned.learn(case).rule == Rule("art in Night River is mine", "NightRiver")
+    monkeypatch.setattr(noticing, "ENOUGH", 1)
+    answers.append({"found": []})
+    assert noticing.main([OTHER, "--root", str(Path("nowhere"))]) == 0 and capsys.readouterr().out.strip() == "0"
+    assert "Tune it" in asked[-1][0].text and asked[-1][0].thorough and OtherReader.made[-1].closed
+
+
+def test_a_provider_with_none_of_it_says_so():
+    bare = Provider("bare", "Bare", "Bare")
+    for wanted in (lambda: bare.reader(None, Path()), lambda: bare.ask(None)):
+        with pytest.raises(RuntimeError, match="Bare"):
+            wanted()
+    with pytest.raises(ValueError, match="Bare"):
+        bare.engine()
+    assert bare.place("D:\\work") == "" and bare.missing(WALL)

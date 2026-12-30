@@ -87,6 +87,7 @@ HEADER = """\
 # providers: whose sessions show: claude (Claude Code), codex, or both. agentlens only reads Codex's, through
 #   Codex's own app-server; one that isn't listed is never looked for. Experimental. This PC's alone: it isn't
 #   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
+#   program_paths: the same for any other provider, by its name.
 # drive: whose sessions agentlens runs besides Claude Code's, so you can type into them, answer them, start them
 #   with n and continue them here: [codex], with Codex among `providers`. Experimental. This PC's alone: it isn't in
 #   an export. The ones it runs are kept in other-panes.json beside this file, not in driven_sessions.
@@ -342,12 +343,30 @@ class Config:
     # Experimental: whose sessions show (providers.PROVIDERS), read only for any but Claude Code unless `drive` has it.
     providers: list[str] = field(default_factory=lambda: [providers.CLAUDE])
     codex_path: str | None = None  # the codex to run; empty finds it (adapters.codex.find_codex)
+    # The program to run for any other provider, by its id. Claude Code's and Codex's have settings of their own.
+    program_paths: dict[str, str] = field(default_factory=dict)
     # Experimental: whose sessions agentlens runs besides Claude Code's (providers.drivable()), of those that show.
     drive: list[str] = field(default_factory=list)
     path: Path | None = None
 
     def shows(self, provider: str) -> bool:
         return provider in self.providers
+
+    def others(self) -> list[str]:
+        """The providers whose sessions show besides Claude Code."""
+        return [p for p in self.providers if p != providers.CLAUDE]
+
+    def program(self, provider: str) -> str | None:
+        """The program to run for a provider, if you've set one; else it's found."""
+        setting = providers.get(provider).setting
+        return getattr(self, setting) if setting else self.program_paths.get(provider)
+
+    def with_program(self, provider: str, path: str | None) -> tuple[str, Any]:
+        """The setting that has it run this one, and what that setting is then."""
+        if setting := providers.get(provider).setting:
+            return setting, path
+        others = {p: at for p, at in self.program_paths.items() if p != provider}
+        return "program_paths", {**others, **({provider: path} if path else {})}
 
     def meter_provider(self) -> str:
         """Whose plan the wall's usage meter shows: your pick while its sessions show, else Claude Code's while
@@ -500,9 +519,17 @@ def parse(data: dict, path: Path | None = None) -> Config:
         machines=_machines(data.get("machines")),
         providers=providers.picked(data.get("providers")),
         codex_path=str(data["codex_path"]) if data.get("codex_path") else None,
+        program_paths={str(p): str(at) for p, at in data["program_paths"].items() if at}
+        if isinstance(data.get("program_paths"), dict) else {},
         drive=providers.drives(data.get("drive")),
         path=path,
     )
+
+
+def of_providers() -> set[str]:
+    """The settings that say whose sessions show besides Claude Code's, and how they're reached."""
+    return {"providers", "drive", "program_paths",
+            *(p.setting for name, p in providers.PROVIDERS.items() if name != providers.CLAUDE and p.setting)}
 
 
 def folders(value) -> list[str]:

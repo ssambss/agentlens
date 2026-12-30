@@ -49,7 +49,7 @@ def make_app(projects, server, picked=BOTH, **settings) -> AgentlensApp:
                        config=config_mod.Config(**{"providers": list(picked), "usage_minutes": 5.0, **settings}))
     if server is not None:
         conversation(server, "t-1", now() - timedelta(hours=2))
-        app.codex_factory = lambda codex: Codex("codex", connect=server)
+        app.reader_factories["codex"] = lambda codex: Codex("codex", connect=server)
     return app
 
 
@@ -216,7 +216,7 @@ def test_claude_code_alone_never_asks_codex(projects, no_usage_probe):
         app.refresh_usage(CODEX)
         app._usage_due()
         await app.workers.wait_for_complete()
-        assert app.codex is None and CODEX not in app.usage_asking
+        assert "codex" not in app.sources and CODEX not in app.usage_asking
         assert wall(app).startswith("Session") and "Claude Code" not in wall(app)
         await pilot.press("U")
         await until(pilot, lambda: "49% used" in body(app))
@@ -371,7 +371,7 @@ def test_an_answer_that_comes_after_codex_was_turned_off_isnt_taken(projects, no
         await until(pilot, lambda: bool(app.usages[CODEX].windows))
         asked = app.usages[CODEX]
         app.change_setting("providers", [CLAUDE])
-        app._codex_usage_ready(asked, [Window("five_hour", 0.99)], [], "")
+        app._plan_read("codex", asked, [Window("five_hour", 0.99)], [], "")
         app._rate_limit_seen([Window("five_hour", 0.98)], CODEX)
         await pilot.pause(0.1)
         assert not app.usages[CODEX].windows and "49%" in wall(app)
@@ -389,7 +389,7 @@ def test_a_slow_codex_doesnt_hold_up_claude_codes(projects, no_usage_probe):
             return super().limits()
 
     app = make_app(projects, server)
-    app.codex_factory = lambda codex: Slow("codex", connect=server)
+    app.reader_factories["codex"] = lambda codex: Slow("codex", connect=server)
 
     async def go():
         async with app.run_test(size=(160, 40)) as pilot:

@@ -1256,8 +1256,13 @@ after it ([tasks from other programs](docs/handoffs.md), experimental: off until
 ## How it's built
 
 ```
-providers.py  the programs whose sessions show, and what agentlens can do with each one's
-adapters/   read one tool's data into a common model    (swap or add sources here)
+providers/  the programs whose sessions show, each one class: what agentlens can do with its sessions, and its
+            reader, its engine and how it's asked a question    (add a program here: its module, and a place in the list)
+            base.py     what each fills in
+            claude.py   Claude Code
+            codex.py    Codex (experimental)
+adapters/   read one provider's sessions into a common model, behind one Reader
+            claude.py   Claude Code's conversations, whole, for the suggestions
             claude_transcripts.py  Claude Code's transcripts
             codex.py    Codex's sessions, through its own app-server (experimental)
 model.py    sessions, agent runs, time spans
@@ -1271,11 +1276,11 @@ feed.py     how activity reads: conversation blocks, markdown, folded tool calls
 subagent_map.py  the zoom view's map: subagents in waves, nested under who launched them
 tui.py      the app
 driver.py   sessions agentlens runs itself, whichever program runs them
-engines/    what runs one: the same few steps for each program    (add a program here)
+engines/    what runs one: the same few steps for each program
             claude.py   Claude Code, through its Agent SDK
             codex.py    Codex, through its own app-server (experimental)
 autopilot.py  a model answering a turn that has ended for you, or leaving it to you (experimental)
-asking.py     one question to your own codex, for what only a Codex session's program may read
+asking.py     one question to the program a session runs in, which alone may read what was said there
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
 handoffs.py tasks handed to agentlens as briefs, and what's kept of each (experimental, early: docs/handoffs.md)
 workers.py  who does such a task, the tools its session asks and reports with, and what always stops for you

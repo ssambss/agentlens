@@ -18,6 +18,7 @@ them; and its place in PROVIDERS below. The wall, History, usage, the settings, 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import combinations
 
 from agentlens.providers import claude, codex
@@ -31,6 +32,12 @@ from agentlens.providers.codex import CODEX
 PROVIDERS: dict[str, Provider] = {CLAUDE: claude.PROVIDER, CODEX: codex.PROVIDER}
 
 
+def named(listed: Sequence[str]) -> str:
+    """Their names in words: "Claude Code and Codex"."""
+    *most, last = [get(p).name for p in listed]
+    return f"{', '.join(most)} and {last}" if most else last
+
+
 def drivable() -> list[str]:
     """Whose sessions agentlens can run besides Claude Code's, if you have it do so (`drive`)."""
     return [p for p, provider in PROVIDERS.items() if p != CLAUDE and provider.runs]
@@ -41,7 +48,7 @@ def choices() -> dict[tuple[str, ...], str]:
     picks = [pick for n in range(1, len(PROVIDERS) + 1) for pick in combinations(PROVIDERS, n)]
     picks.sort(key=lambda pick: CLAUDE not in pick)
     return {pick: f"{PROVIDERS[pick[0]].name} only" if len(pick) == 1 and pick[0] != CLAUDE
-            else " and ".join(PROVIDERS[p].name for p in pick) for pick in picks}
+            else named(pick) for pick in picks}
 
 
 def get(provider: str, runs: bool = False) -> Provider:

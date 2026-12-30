@@ -15,6 +15,7 @@ from agentlens.providers.base import (
 )
 
 if TYPE_CHECKING:
+    from agentlens.adapters import Reader
     from agentlens.engines import Engine
 
 CODEX = "codex"
@@ -24,6 +25,16 @@ _IN_CODEX = "agentlens only reads Codex's sessions. {what} in Codex."
 
 @dataclass(frozen=True)
 class CodexProvider(Provider):
+    def reader(self, program: str | None, root: Path) -> Reader:
+        from agentlens.adapters.codex import Codex  # only once you've picked it
+
+        return Codex(program)
+
+    def place(self, cwd: str) -> str:
+        from agentlens.adapters.codex import CHATS, chat_folder
+
+        return CHATS if chat_folder(cwd) else ""  # its chats share one space
+
     def engine(self, **given: Any) -> Engine:
         from agentlens.engines.codex import CodexEngine
 
@@ -77,4 +88,8 @@ PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHAN
     BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
     TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
     MACHINES: "Only Claude Code's sessions come from your other machines.",
-}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE}))
+}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE}), setting="codex_path",
+    found="codex on your PATH, or the desktop app's",
+    about="Codex's come from Codex's own program, which agentlens runs in the background while they're on, and only "
+          "then: the ones active in the past day are on the wall. Read only, you go to Codex to type to one or answer "
+          "it, and agentlens can't tell you that one waits on an approval, as Codex doesn't say.")

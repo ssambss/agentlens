@@ -311,7 +311,7 @@ def test_with_claude_code_alone_the_handoff_goes_from_brief_to_sign_off_and_only
         walking, no_codex_on_this_computer):
     """Claude Code as the lead, through its own tools, and as the worker: nothing else installed, nothing else set."""
     at = walking([ASKS], SPLITS, decision_cards=True)
-    at.app.codex_factory = lambda program: pytest.fail("Codex's sessions aren't picked: nothing of it is made")
+    at.app.reader_factories["codex"] = lambda program: pytest.fail("Codex's sessions aren't picked: nothing of it is made")
 
     async def steps():
         at.drivers()
@@ -324,7 +324,7 @@ def test_with_claude_code_alone_the_handoff_goes_from_brief_to_sign_off_and_only
         assert told["result"] + "\n" == documented()  # what docs/handoffs.md shows is what came back
         assert told["accepted"] == told["result"].replace(" is awaiting_review.", " is done.").replace(
             tasks.NOT_SIGNED_OFF, tasks.SIGNED_OFF)
-        assert at.opened == ["claude"] and len(at.fakes) == 1 and at.app.codex is None
+        assert at.opened == ["claude"] and len(at.fakes) == 1 and "codex" not in at.app.sources
         assert at.app.config.providers == ["claude"]
 
     at.run(steps)
@@ -335,7 +335,7 @@ def codex_reading(at: Walk) -> FakeServer:
     """Codex's sessions as its app-server would give them: the lead's own, in the checkout."""
     server = FakeServer()
     conversation(server, "lead-thread", datetime.now(timezone.utc), cwd=str(at.repo), reply="Handed it to agentlens.")
-    at.app.codex_factory = lambda program: Codex("codex", connect=server)
+    at.app.reader_factories["codex"] = lambda program: Codex("codex", connect=server)
     return server
 
 
@@ -371,7 +371,7 @@ def test_with_codex_turned_off_again_the_same_runs_with_claude_code_alone_and_co
         at.app.change_setting("providers", ["claude"])  # Codex off: only Claude Code's sessions show
         await at.until(lambda: server.closed == 1)  # its app-server is stopped
         asked, started = len(server.asked), len(server.commands)
-        assert at.app.codex is None
+        assert "codex" not in at.app.sources
         await at.until(lambda: not at.app.driven)  # the first one's session closed as you accepted it
         git(at.repo, "reset", "-q", "--hard", "origin/main")  # you put it aside: the next starts where it did
 

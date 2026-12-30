@@ -537,7 +537,7 @@ async def closed(app) -> None:
 def driving_app(projects, tmp_path, stand_in, server=None, **settings):
     server = server or FakeServer()
     app = make_app(projects, server, drive=[providers.CODEX], codex_path="codex", **settings)
-    app.codex_client_factory = stand_in
+    app.client_factories["codex"] = stand_in
     return app, server
 
 
@@ -682,14 +682,14 @@ def test_closing_a_codex_pane_once_takes_it_off_the_wall_until_you_continue_it(p
     app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[])
 
     async def steps(app, pilot):
-        await until(pilot, lambda: len(app.driven) == 1 and app._codex_sessions)
+        await until(pilot, lambda: len(app.driven) == 1 and app.sources["codex"].sessions)
         (driven,) = app.driven.values()
         await app._end_driven(driven)
         for _ in range(3):  # Codex still lists it, and once a fresh listing is in, only being hidden keeps it off
             app.action_refresh()
             await app.workers.wait_for_complete()
             await pilot.pause(0.1)
-        assert [s.session_id for s in app._codex_sessions] == ["codex-thr-kept"]
+        assert [s.session_id for s in app.sources["codex"].sessions] == ["codex-thr-kept"]
         assert not app._closing_sessions and not app.sessions
         # Continued from History, it's no longer hidden.
         app.open_driven(str(tmp_path), resume="codex-thr-kept", provider=providers.CODEX, start=False)
@@ -719,7 +719,7 @@ def test_with_codex_read_only_its_saved_panes_wait_and_n_starts_claude_codes(pro
 def test_the_settings_have_agentlens_run_codexs_sessions(projects, tmp_path):
     stand_in = StandIn(tmp_path)
     app = make_app(projects, FakeServer(), entries=[], codex_path="codex")
-    app.codex_client_factory = stand_in
+    app.client_factories["codex"] = stand_in
 
     async def steps(app, pilot):
         app.action_settings()

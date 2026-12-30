@@ -6,6 +6,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from agentlens.adapters import Reader
     from agentlens.asking import Question
     from agentlens.engines import Engine
 
@@ -55,6 +58,9 @@ class Provider:
     why_not: dict[str, str] = field(default_factory=dict, hash=False)  # for what it can't: why, and what to do
     # What it can besides, while agentlens runs its sessions (`drive` in the settings): those it runs, that is.
     runs: frozenset[str] = frozenset()
+    setting: str = ""  # which setting has the program to run, if it has one of its own (else config.program_paths)
+    found: str = "found by itself"  # where its program is, with none set
+    about: str = ""  # what to know before you pick it, in the settings
 
     @property
     def read_only(self) -> bool:
@@ -72,6 +78,15 @@ class Provider:
         return self.why_not.get(capability) or f"agentlens can't do that with {self.name}'s sessions."
 
     # Its own code, each part loaded only once it's needed. What a provider leaves out, agentlens can't do with it.
+
+    def reader(self, program: str | None, root: Path) -> Reader:
+        """What reads its saved sessions. `program`: the one your settings name, if not the one found. `root`: Claude
+        Code's transcripts."""
+        raise RuntimeError(f"agentlens can't read {self.name}'s sessions")
+
+    def place(self, cwd: str) -> str:
+        """The space for a session in this folder, where the folder doesn't name one; "" where it does."""
+        return ""
 
     def engine(self, **given: Any) -> Engine:
         """What runs one of its sessions in a pane. `given`: what that engine takes."""
