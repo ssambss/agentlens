@@ -2,9 +2,10 @@
 
 You give the work and make the decisions, the session does the work, and then it gives you the overview. With the
 setting on, each session agentlens runs is told in its system prompt (INSTRUCTION) to ask what's yours to decide before
-it starts, to work without reporting on the way, and to end work that changed the code's parts, or what happens in what
-order, with one full picture: before and now, the flow from start to end, what differs from the plan.
-Until 2026-12-30 there was also a how before the code, a note after each change and a summary of each discussion: they
+it starts, to say in a few plain lines how it will build bigger work, without waiting for an answer, to work without
+reporting on the way, and to end work that changed the code's parts, or what happens in what order, with one full
+picture: before and now, the flow from start to end, what differs from the plan.
+Until 2026-12-30 the how was a block of its own, with a note after each change and a summary of each discussion: they
 said the same thing up to four times, buried the result and called you in while it worked. Those are still read in
 older conversations.
 What you discussed is summed up when you ask for it on the screen (SUM_UP), with where you left off, for a session you
@@ -56,16 +57,26 @@ What was dropped, and why.
 **Still open**
 What nobody has settled or checked."""
 
+# The how opens the first reply since Claude Code hands on what's written between two tool calls as thinking, which
+# doesn't show in the conversation: asked for after a look at the code, it was never seen (tried 2026-12-30).
 INSTRUCTION = """The user directs several sessions at once. They give you work and make the decisions, you do the \
-work, and then you give them an overview of what was done. They don't follow along, and each message on the way pulls \
+work, and then you give them an overview of what was done. They don't follow along. From bigger work they \
+read two messages: how you'll build it, as you start, and the overview at the end. Any other message on the way pulls \
 them in to check whether you need something.
 
 Before you start: if the work has a choice about how the code is built that is theirs to make, ask it then. Name the \
 parts it's about and what each option means for them, in words that need no knowledge of the code. Settle the rest \
 yourself.
 
-While you work: no progress reports, no plan, no notes on what you just did or do next. Stop only for a decision that \
-is theirs and that you can't go on without.
+For bigger work (a feature, a new project, anything that adds parts to the code or changes several), open your first \
+reply, before you use any tool, with how you'll build it, after anything else you were told to open it with: two or \
+three plain sentences that start "How I'll build it:". Say which parts you'll add or change, each by what it is, and \
+how they'll work together, so they can stop you if it's the wrong way. If you haven't seen the code yet, say what you \
+expect, and what you'll settle once you have. No heading, list or file names, and not the steps of your work. Then go \
+on without waiting for a yes. A small change, a fix, a question and work that isn't code start without it.
+
+While you work, after that: no progress reports, no other plan, no notes on what you just did or do next. Stop only \
+for a decision that is theirs and that you can't go on without.
 
 When the whole piece of work is done: start with the result, in a sentence or two: what works now, and what you found. \
 If the work added, removed or connected parts of the project's own code, or changed what the code does in what order, \

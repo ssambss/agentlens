@@ -72,7 +72,7 @@ HEADER = """\
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # journey: the sessions agentlens runs say how their work changes the project, in blocks that J gathers for a session:
-#   the how before any code, a note after each change, and the full picture at the end. Experimental.
+#   a few lines on how before bigger work, and the full picture at the end. Experimental.
 # notice: about once a week, what you typed to your sessions is read for ways to work with agents better, and what's
 #   found is suggested under Adaptations: Claude Code's by your claude, Codex's by your codex, on your plans.
 #   Experimental. This PC's alone: it isn't in an export.

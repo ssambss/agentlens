@@ -708,6 +708,8 @@ the project. With the journey on, you give a session the work and make the decis
 work, and then it gives you the overview:
 
 - **Before it starts**, it asks what's yours to decide about how the code is built, if anything is.
+  Bigger work opens with two or three lines on how it will build it, and goes on without waiting:
+  you can stop it if that's the wrong way. It hasn't always seen the code by then, and says so.
 - **While it works**, it doesn't report: a message means it needs you, or it's done.
 - **When it's done**, it gives the result first. If the work changed the code's parts, or what
   happens in what order, the full picture follows, written for someone who hasn't seen the code,
