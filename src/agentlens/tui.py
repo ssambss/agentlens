@@ -57,7 +57,7 @@ from agentlens import handoff_cards as handoff_cards_mod, workers as workers_mod
 from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
-from agentlens import engines as engines_mod, learned as learned_mod
+from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -106,6 +106,7 @@ from agentlens.tui_driven import (
 )
 from agentlens.textbox import MessageBox, TextInput
 from agentlens.tui_attention import AttentionScreen
+from agentlens.tui_adaptations import AdaptationsScreen
 from agentlens.tui_learned import LearnedScreen
 from agentlens.tui_keys import KeysScreen
 from agentlens.tui_settings import SettingsScreen
@@ -3242,7 +3243,8 @@ class AgentlensApp(App):
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
         driven.instructions = lambda: [*self._goal_instructions(driven), *self._card_instructions(driven),
-                                       *self._task_instructions(driven), *self._journey_instructions(driven)]
+                                       *self._task_instructions(driven), *self._journey_instructions(driven),
+                                       *self._adaptation_instructions(driven)]
         driven.learned = lambda: learned_mod.for_session(driven.cwd) if self.config.autopilot_learns else []
         self.driven[driven.key] = driven
         if resume in self.config.hidden_sessions:  # closed before, and wanted again
@@ -6148,6 +6150,14 @@ class AgentlensApp(App):
             return []
         return [journey_mod.INSTRUCTION]
 
+    def _adaptation_instructions(self, driven: DrivenSession) -> list[str]:
+        """What you've had it told because of how you work (agentlens.adaptations), last, since it goes before the rest.
+        Not a goal's sessions, nor one that does a task handed over, as with the journey."""
+        if self._handed_over(driven.key) or self.coordinator.role(driven.key) is not None:
+            return []
+        told = adaptations_mod.instruction()
+        return [told] if told else []
+
     def transcript_id(self, session: LiveSession) -> str:
         """What the session's transcript here is called; "" for one that has none here."""
         if session.machine or session.provider != providers.CLAUDE:
@@ -6470,6 +6480,8 @@ class AgentlensApp(App):
              f"corrected, approvals reverted ({keys_mod.name('measures')})", self.action_measures),
             ("Autopilot's rules", "What it learned from the answers you marked wrong, to change or delete "
              "(experimental, in settings)", self.action_autopilot_rules),
+            ("Your adaptations", "What sessions are told because of how you work, and why, to switch or change "
+             "(experimental)", lambda: self.push_screen(AdaptationsScreen())),
             ("Decisions", "What your sessions wait on you to decide, as cards to answer from the list "
              f"({keys_mod.name('decisions')})", self.action_decisions),
             ("Journey", "How this session's work changed the project, and what its discussions came to "

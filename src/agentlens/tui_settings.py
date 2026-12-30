@@ -285,6 +285,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
                          "task handed over.",
                          classes="settings-note")
+            yield row("Adaptations", Button("Yours…", id="set-adaptations", compact=True))
+            yield Static("What the sessions agentlens runs are told because of how you work, each with why it's there, to "
+                         "switch, change or delete. They're yours alone, on this PC: there are none until you add one.",
+                         classes="settings-note")
             yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
                                             id="set-goal-wall", disabled=not cfg.coordinator))
             yield Static("With the coordinator on, a goal shows on the wall as its lead's pane, with a line for each "
@@ -440,6 +444,12 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if keys is not None and keys != self._app.config.keys:
             self._set("keys", keys)
             self._show_keys_note()
+
+    @on(Button.Pressed, "#set-adaptations")
+    def _open_adaptations(self) -> None:
+        from agentlens.tui_adaptations import AdaptationsScreen  # it takes tilde from here
+
+        self.app.push_screen(AdaptationsScreen())
 
     @on(Button.Pressed, "#set-keys-list")
     def _open_keys_list(self) -> None:

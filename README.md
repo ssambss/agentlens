@@ -757,6 +757,19 @@ transcript when you open it, so the early notes of a long session are there too,
 of its own. For a session on another machine, or Codex's, it has what the wall has of the
 conversation. It covers one session: work spread over several has a journey in each.
 
+### Adaptations
+
+agentlens can adapt to how you work. An adaptation is a short instruction to the sessions it runs,
+with the reason it's there: "say first what I'll be able to do when it's done", because you tend to
+describe the end result late. They're personal. agentlens comes with none and adds none by itself,
+they stay in `~/.agentlens/adaptations.yaml` on your computer, and an export of the settings leaves
+them out.
+
+Open them with Yours… next to Adaptations in the settings, or from the command palette: `space`
+switches one on or off, `enter` changes it, `n` writes one and `x` deletes it. A session gets a
+change when its program next starts. Where one differs from what agentlens tells sessions anyway, as
+with the journey, yours counts. A coordinator's goal and tasks handed over don't get them.
+
 ### Batched alerts
 
 With decision cards on, each session that starts needing you calls you at once: a bell, and a
