@@ -6,8 +6,10 @@ a suggestion under Adaptations, with the messages that show it, something you co
 could be told about it. You accept it, change it first, or dismiss it; until you accept it, no session is told anything.
 
 Each provider's conversations are read only by that provider's own program: Claude Code's by your `claude`, Codex's by
-your `codex`, on your own plans. What one was given never goes to the other, nor do its suggestions, so a pattern found
-in both can come up twice.
+your `codex`, on your own plans. What they share is what's been suggested, so a pattern comes up once, whichever of them
+finds it, and one you dismissed stays dismissed in both. Only the instruction a suggestion would give sessions goes to
+the other, which is worded for any work: not your messages, nor what was said about them. One that names a project of
+yours is held back even so (names_a_project).
 
 A look is a program of its own (`python -m agentlens.noticing claude`), so reading a month of transcripts doesn't hold
 up the wall. What it found is in ~/.agentlens/noticed.json, on this computer only.
@@ -85,7 +87,8 @@ Leave out:
 - tips on features, commands or tools, and advice that would fit anybody.
 - anything seen once or twice. A pattern needs at least {OCCASIONS} messages from at least {SESSIONS} sessions, and a \
 visible cost in what happened next.
-- a pattern the list of known ones covers, even in other words.
+- a pattern the list of known ones covers, even in other words. Some are there only as the instruction that came of \
+them: leave out what would come to much the same instruction.
 - judgements of them as a person, their mood, spelling or language.
 At most {MOST_FOUND}, the most useful first. None is a good answer when nothing is clear.
 
@@ -106,6 +109,7 @@ class Said:
     text: str
     before: str  # the reply it answers
     session: str
+    cwd: str = ""
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,7 @@ class Noticed:
     quotes: list[Quote] = field(default_factory=list)
     at: str = ""  # when it was found
     state: str = NEW
+    shared: bool = False  # its adaptation names no project of yours, so another provider's look is told it
 
 
 @dataclass
@@ -188,7 +193,7 @@ NOT_TYPED = re.compile(r"\((?=[^()]*(?:not by the user|user didn't type|sent by 
                        re.IGNORECASE)
 
 
-def typed(events: Iterable[Event], session: str) -> list[Said]:
+def typed(events: Iterable[Event], session: str, cwd: str = "") -> list[Said]:
     """The messages you typed in a session. None from one that another program or session talks to."""
     said, before = [], ""
     for e in events:
@@ -205,7 +210,7 @@ def typed(events: Iterable[Event], session: str) -> list[Said]:
             continue
         text = PASTED.sub("[pasted]", text).strip()
         if text and text != "[pasted]" and not text.startswith(("[Request interrupted", "<", "/")):
-            said.append(Said(e.at, text, before, session))
+            said.append(Said(e.at, text, before, session, cwd))
     return said
 
 
@@ -221,8 +226,9 @@ def from_claude(root: Path, since: datetime) -> list[Said]:
     said = []
     for file in transcripts.recent_transcripts(root, since):
         records = transcripts._read(file)
-        if not _by_a_script(next((str(r["cwd"]) for r in records if r.get("cwd")), "")):
-            said += typed(transcripts.extract_events(records, is_main=True), file.stem)
+        cwd = next((str(r["cwd"]) for r in records if r.get("cwd")), "")
+        if not _by_a_script(cwd):
+            said += typed(transcripts.extract_events(records, is_main=True), file.stem, cwd)
     return _since(said, since)
 
 
@@ -230,7 +236,7 @@ def from_codex(reader: Any, since: datetime) -> list[Said]:
     said = []
     for reading in reader.whole(since):
         if not _by_a_script(reading.session.cwd):
-            said += typed(reading.feed, reading.session.id)
+            said += typed(reading.feed, reading.session.id, reading.session.cwd)
     return _since(said, since)
 
 
@@ -261,6 +267,37 @@ def _plain(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text).strip().lower()
 
 
+# Folders that say nothing about the work in them.
+ANYBODYS = frozenset("users home documents desktop downloads projects project repos source code work github temp claude "
+                     "codex worktrees".split())
+
+
+def _words(name: str) -> list[str]:
+    """The words of a name, however it's written: my-game, my_game, MyGame."""
+    return re.findall(r"[^\W_]+", re.sub(r"(?<=[^\W\dA-Z_])(?=[A-Z])", " ", name))
+
+
+def names_a_project(text: str, cwds: Iterable[str]) -> bool:
+    """Whether it has the name of a folder you work in, or with a capital, a word of one."""
+    whole, parts = set(), set()
+    for folder in {part for cwd in cwds for part in re.split(r"[\\/]+", cwd)}:
+        words = [word.lower() for word in _words(folder)]
+        if len(name := "".join(words)) >= 3 and name not in ANYBODYS:
+            whole.add(name)
+            parts.update(word for word in words if len(word) >= 3 and word not in ANYBODYS)
+    said = _words(text)
+    runs = ("".join(said[at:end]).lower() for at in range(len(said)) for end in range(at + 1, min(at + 6, len(said)) + 1))
+    return any(run in whole for run in runs) or any(word[0].isupper() and word.lower() in parts for word in said)
+
+
+def known(record: Record, provider: str) -> list[str]:
+    """What a look at a provider's conversations is told has been found already: all of its own, and of the others'
+    only the instructions that name no project."""
+    return [a.text for a in adaptations.load()] + [
+        f"{n.insight} {n.adaptation}" if n.provider == provider else n.adaptation
+        for n in record.noticed if n.provider == provider or n.shared]
+
+
 def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[Noticed]:
     """The patterns of an answer that hold: each quote is in the message it's said to be from, and there are enough
     of them, from more than one session."""
@@ -275,7 +312,8 @@ def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[
                 quotes.setdefault(number, Quote(f"{said[number - 1].at.astimezone():%Y-%m-%d}", quote[:300]))
         if (all(texts) and len(texts[2]) <= adaptations.CHARS and len(quotes) >= OCCASIONS
                 and len({said[n - 1].session for n in quotes}) >= SESSIONS):
-            found.append(Noticed(provider, *texts, list(quotes.values()), now.isoformat()))
+            found.append(Noticed(provider, *texts, list(quotes.values()), now.isoformat(),
+                                 shared=not names_a_project(texts[2], (s.cwd for s in said))))
     return found[:MOST_FOUND]
 
 
@@ -348,9 +386,7 @@ def look(provider: str, said: Callable[[datetime], list[Said]], ask: Callable[[s
         if sum(1 for s in mine if last is None or s.at > last) < ENOUGH:
             return []
         mine = mine[-MOST_SAID:]
-        # The other provider's suggestions stay out of it: they're about conversations this one isn't to see.
-        known = [a.text for a in adaptations.load()] + [n.insight for n in record.noticed if n.provider == provider]
-        found = proven(ask(prompt(mine, known)), mine, provider, now)
+        found = proven(ask(prompt(mine, known(load(file), provider))), mine, provider, now)
     except (OSError, ValueError, RuntimeError) as e:
         record = load(file)
         record.failed[provider] = " ".join(str(e).split())[:300]

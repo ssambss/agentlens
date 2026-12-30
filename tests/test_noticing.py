@@ -73,14 +73,29 @@ def test_a_look_waits_until_youve_written_enough_and_says_what_it_knows(isolated
     assert look(messages(noticing.ENOUGH - 1)) == [] and not asked
     assert not noticing.due("claude", NOW + timedelta(hours=1)) and noticing.due("claude", NOW + timedelta(days=1))
     adaptations.change(None, Adaptation("Be brief."))
-    keep(Noticed("claude", "Dismissed before", "t", "a", state=noticing.DISMISSED), Noticed("codex", "Codex's own", "t", "a"))
+    keep(Noticed("claude", "Dismissed before", "t", "a", state=noticing.DISMISSED), Noticed("codex", "Codex's insight", "Codex's tip", "Codex's rule", [Quote("2026-12-29", "Codex's quote")], shared=True),
+         Noticed("codex", "i", "t", "Held back"))
     (found,) = look(messages(noticing.ENOUGH))
     assert "Be brief." in asked[0] and "Dismissed before" in asked[0]
-    assert "Codex's own" not in asked[0]  # what one provider's program found never goes to the other's
+    # Of what the other provider's program found, only the instruction, and not one that names a project.
+    assert "Codex's rule" in asked[0] and "Held back" not in asked[0]
+    assert not any(part in asked[0] for part in ("Codex's insight", "Codex's tip", "Codex's quote"))
     assert found in noticing.waiting()
     assert not noticing.due("claude", NOW + timedelta(days=6)) and noticing.due("claude", NOW + timedelta(days=7))
     assert noticing.due("codex", NOW)
     assert look(messages(noticing.ENOUGH), NOW + timedelta(days=7)) == [] and len(asked) == 1  # nothing new since
+
+
+def test_an_instruction_that_names_a_project_isnt_shared():
+    cwds = ["D:\\Games\\moon-harbor", "/home/ana/projects/TideTable"]
+    for text in ("In Moon Harbor, ask first.", "Check moonharbor.", "Ask what Harbor needs.", "Run tide_table first.",
+                 "In TideTable, ask."):
+        assert noticing.names_a_project(text, cwds), text
+    for text in ("When the user asks for work on a project, ask first.", "Look at the table of results."):
+        assert not noticing.names_a_project(text, cwds), text
+    said = [Said(s.at, s.text, s.before, s.session, "D:/ask") for s in messages(6)]
+    assert not noticing.proven(answer(1, 2, 3), said, "codex", NOW)[0].shared  # "Ask first."
+    assert noticing.proven(answer(1, 2, 3), messages(6), "codex", NOW)[0].shared
 
 
 def test_a_look_that_fails_says_why_and_is_tried_again_the_next_day(isolated_home):

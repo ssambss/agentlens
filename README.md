@@ -779,7 +779,9 @@ messages that show it, what you could do yourself, and what sessions would be to
 one, `enter` lets you change it first, `x` dismisses it for good. Quotes are checked against what you
 wrote, and a pattern without at least three, from two sessions, is dropped. Your Claude Code sessions
 are read by your `claude` and your Codex ones by your `codex`, never the other way round, and both
-count towards your plans. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
+count towards your plans. They do share what's been suggested, so a pattern comes up once and one you
+dismissed stays dismissed in both: only the instruction itself, never your messages, and not one that
+names a folder you work in. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
 
 ### Batched alerts
 
