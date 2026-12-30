@@ -113,21 +113,27 @@ def test_the_log_says_whose_each_was_also_for_one_from_before(tmp_path):
     assert providers.of(providers.key(providers.CODEX, "1")) == providers.CODEX
 
 
-def test_a_rule_from_a_codex_answer_is_codexs_and_stays_in_its_repository(ran):
+def test_a_rule_codex_wrote_holds_in_every_session_and_one_that_names_its_repository_only_there(ran):
     runs, run = ran
-    learned.save([Rule("ask first"), Rule("the levels are mine", "game"), Rule("elsewhere", "other")])
-    run.answer = {"rule": "levels and art are mine", "scope": "everywhere", "replaces": [1, 2]}
-    got = learned.learn(Case("Codex asked", "yes", "it's art", "Level", "game", providers.CODEX), "my-codex")
-    assert got.rule == Rule("levels and art are mine", "game")
-    assert learned.load() == [Rule("ask first"), Rule("elsewhere", "other"), got.rule]  # every session's stays
+    learned.save([Rule("ask first"), Rule("the levels are mine", "NightRiver"), Rule("elsewhere", "other")])
+    case = Case("Codex asked", "yes", "it's a purchase", "Level", "NightRiver", providers.CODEX)
+    run.answer = {"rule": "purchases are always mine", "scope": "everywhere", "replaces": [1]}
+    got = learned.learn(case, "my-codex")
+    assert got.rule == Rule("purchases are always mine") and got.replaced == [Rule("ask first")]
+    assert got.rule.text in learned.for_session("D:/work/anything")  # what a Claude Code check there gets too
     [asked] = runs
     assert asked["cmd"][0] == "my-codex" and "Claude" not in asked["text"] and "elsewhere" not in asked["text"]
-    with pytest.raises(RuntimeError, match="repository"):
-        learned.learn(Case("Codex asked", "yes", "mine", "Level", "", providers.CODEX), "my-codex")
-    # And Claude isn't given another repository's rules to merge with.
-    run.printed = json.dumps({"subtype": "success", "structured_output": {"rule": "r", "scope": "repo", "replaces": []}})
+    # Its name says what you work on: that one doesn't go to other sessions, and leaves theirs as they were.
+    run.answer = {"rule": "art in Night River is mine", "scope": "everywhere", "replaces": [1, 2]}
+    got = learned.learn(case, "my-codex")
+    assert got.rule == Rule("art in Night River is mine", "NightRiver")
+    assert learned.load() == [Rule("elsewhere", "other"), Rule("purchases are always mine"), got.rule]
+    # One learned in Claude Code holds in Codex's as well, and Claude isn't given another repository's rules.
+    run.printed = json.dumps({"subtype": "success", "structured_output": {
+        "rule": "releases are mine", "scope": "everywhere", "replaces": []}})
     learned.learn(Case("Claude asked", "yes", "mine", "Parser", "agentlens"), "my-claude")
-    assert runs[-1]["cmd"][0] == "my-claude" and "levels and art" not in runs[-1]["text"]
+    assert runs[-1]["cmd"][0] == "my-claude" and "Night River" not in runs[-1]["text"]
+    assert "releases are mine" in learned.for_session("D:/games/NightRiver")
 
 
 def test_what_may_be_left_out_comes_back_as_left_out():

@@ -530,9 +530,9 @@ answers you mark wrong with a line: not from turns you stop, or from what you wr
 session while a turn runs.
 
 Learning is one short `claude -p` for each line you give, on Sonnet with no tools, like
-autopilot's checks. For an answer in a Codex session it's your `codex`, and that rule is for its
-repository alone, so it doesn't go to Claude with the checks of sessions elsewhere. Turned off, autopilot's checks are as they were and nothing is learned;
-the rules stay in their file for when you turn it on again.
+autopilot's checks. For an answer in a Codex session it's your `codex`. The rules are shared: one for
+every session holds in Claude Code's and Codex's alike, wherever you taught it. Turned off,
+autopilot's checks are as they were and nothing is learned; the rules stay in their file for when you turn it on again.
 
 ### Coordinator
 
@@ -1210,9 +1210,9 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
   your line, the session's title and its repository's name, with the rules you have, to Sonnet,
   to write a rule. The rules then go with every autopilot check, in every session they apply
   to, so a mark in one session shapes the answers in others. An answer in a Codex session is sent
-  through your own `codex` instead, with that repository's rules and every session's, and the rule is
-  kept to that repository: Claude gets it only with checks of Claude Code sessions there. Off unless
-  you turn it on.
+  through your own `codex` instead. The rule it writes, a line and nothing of the conversation, goes
+  with Claude's checks too, in the sessions it's for; one that names its repository is for that
+  repository alone. Off unless you turn it on.
 - **Decision cards** add a few paragraphs to what the sessions agentlens runs are told, on
   top of Claude Code's own system prompt: the card's shape. Nothing else is sent. Off unless
   you turn it on.

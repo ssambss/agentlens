@@ -243,8 +243,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                          "holds, the turn is yours. "
                          f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
                          "~/.agentlens/autopilot-rules.txt too. The answer and your line go to your own claude, or "
-                         "your codex for a Codex session, whose rule is for its repository alone. The rules go with "
-                         "every check they're for, so a mark in one session shapes answers in others.",
+                         "your codex for a Codex session. The rules go with every check they're for, in both, so a "
+                         "mark in one session shapes answers in others.",
                          classes="settings-note")
             new_key, goal_key = keys_mod.name("new-session"), keys_mod.name("new-goal")
             yield row("Goals", Checkbox("Coordinator", cfg.coordinator, compact=True, id="set-coordinator"),

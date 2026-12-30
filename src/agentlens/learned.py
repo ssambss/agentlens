@@ -20,8 +20,9 @@ turns you stop, nor messages you write while one runs. Taking a mark back leaves
 
 Learning sends the case to Claude, through your own `claude` (Sonnet, no tools), and the rules go
 with every autopilot check: what you mark in one session shapes its answers in others. A case from a Codex
-session goes to your `codex` instead, with only its own repository's rules and every session's, and the rule
-is for that repository alone, so it doesn't go with the checks of Claude Code sessions elsewhere.
+session goes to your `codex` instead. The rules themselves are yours, whichever program a session runs in: one
+for every session goes with Claude Code's checks and Codex's alike. Only one from a Codex session that names its
+repository stays with that repository, as its name says what you work on there.
 """
 
 from __future__ import annotations
@@ -244,16 +245,18 @@ _learning = threading.Lock()  # one at a time, so two cases marked together both
 
 
 def _from_codex(case: Case, program: str | None, timeout: int, rules: list[Rule]) -> tuple[Rule, list[Rule]]:
-    """The rule from a case in a Codex session, by your `codex`, and those it takes the place of. It's kept to its
-    repository, whatever the scope it gave, and takes the place of that repository's rules alone."""
-    if not case.repo:
-        raise RuntimeError("which repository it was in isn't known, and it would go to every session's checks")
+    """The rule from a case in a Codex session, by your `codex`, and those it takes the place of. For every session if
+    it says so, Claude Code's too, unless it names the repository: then it's for that one alone."""
+    from agentlens.noticing import names_a_project
+
     answer = asking.codex(prompt(case, rules), SCHEMA, system=autopilot.called(SYSTEM, "Codex"), program=program,
                           effort=autopilot.CODEX_EFFORT, timeout=timeout, cwd=autopilot.workdir())
     if not isinstance(answer, dict):
         raise RuntimeError("codex's answer wasn't the shape asked for")
-    rule, replaced = read({**answer, "scope": "repo"}, rules, case.repo)
-    return rule, [r for r in replaced if r.repo]
+    rule, replaced = read(answer, rules, case.repo)
+    if not rule.repo and case.repo and names_a_project(rule.text, [case.repo]):
+        return Rule(rule.text, case.repo), [r for r in replaced if r.repo]  # every session's stay for the others
+    return rule, replaced
 
 
 def learn(case: Case, cli_path: str | None = None, timeout: int = TIMEOUT, file: Path | None = None) -> Learned:
