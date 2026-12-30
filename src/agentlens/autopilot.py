@@ -164,6 +164,14 @@ as far as the session shows. urgent: true only if waiting on the answer holds up
 time-sensitive, and urgent_why says why. With "continue" or "wait", or when the reply only reports or answers, \
 leave card out."""
 
+# With quiet alerts on: whether a turn it leaves to you waits on you at all.
+DONE_ASK = """Also give done: true only with "ask", when the work they asked for is finished, or their question is \
+answered, and nothing stands still until they answer or do something. What they'd do to use finished work doesn't \
+count as waiting on them: restarting a program to get it, turning it on, trying it, looking it over or sharing it, \
+whenever they like. false when the reply asks them something or leaves them a choice, when something failed or was \
+cut off, or when Claude has more to do and can't until they've done something, such as signing in or testing a fix \
+it isn't sure of. With done true, leave card out. If you aren't sure, false: with true, they aren't called."""
+
 # The rules it learned from answers you marked wrong (agentlens.learned), which are in your words, and what
 # its answer says of them. They come last, after how to answer, as one more field of it.
 LEARNED = """The developer's own rules follow, from answers of yours they marked wrong, in their words ("I", "me" \
@@ -203,6 +211,7 @@ class Decision:
     rule: str = ""
     unsure: bool = False
     would_say: str = ""
+    done: bool = False  # asked whether it is, and it left the turn to you with nothing in it that waits on you
 
 
 @dataclass(frozen=True)
@@ -371,12 +380,12 @@ def earlier(events: list[Event]) -> str:
 
 
 def prompt(level: str, title: str, events: list[Event], reply: str, card: bool = False,
-           learned: Sequence[str] = ()) -> str:
+           learned: Sequence[str] = (), done: bool = False) -> str:
     """`events`: the session's, oldest first, to the end of this turn; `reply`: what Claude said in it. `card`:
     ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned that apply
-    to this session; none, the prompt is as it was before it learned any."""
+    to this session; none, the prompt is as it was before it learned any. `done`: ask whether anything waits on you."""
     return "".join([_prompt(level, title, events, reply), _learned(learned), f"\n\n{CARD_ASK}" if card else "",
-                    f" {RULES_CARD}" if card and learned else ""])
+                    f" {RULES_CARD}" if card and learned else "", f"\n\n{DONE_ASK}" if done else ""])
 
 
 def _learned(rules: Sequence[str]) -> str:
@@ -443,20 +452,23 @@ them, so don't say who answered or what. With "wait", it's what Claude is waitin
 on the test run"."""
 
 
-def schema(card: bool = False, learned: bool = False) -> dict:
+def schema(card: bool = False, learned: bool = False, done: bool = False) -> dict:
     """The shape of its answer: with a card, should it leave the turn to you; with what the rules it learned
-    say of this turn, when there are any."""
+    say of this turn, when there are any; `done`: with whether anything in it waits on you."""
     shape = CARD_SCHEMA if card else SCHEMA
+    if done:
+        shape = {**shape, "properties": {**shape["properties"], "done": {"type": "boolean"}},
+                 "required": [*shape["required"], "done"]}
     if not learned:
         return shape
     return {**shape, "properties": {**shape["properties"], "rules": RULES_SCHEMA},
             "required": [*shape["required"], "rules"]}
 
 
-def command(claude: str, card: bool = False, learned: bool = False) -> list[str]:
+def command(claude: str, card: bool = False, learned: bool = False, done: bool = False) -> list[str]:
     return [claude, "-p", "--no-session-persistence", "-n", SESSION_NAME, "--model", MODEL, "--effort", EFFORT,
             "--tools", "", "--strict-mcp-config", "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(schema(card, learned))]
+            "--json-schema", json.dumps(schema(card, learned, done))]
 
 
 def held(said: object, learned: Sequence[str]) -> tuple[str, bool]:
@@ -489,25 +501,26 @@ def parse(output: str, learned: Sequence[str] = ()) -> Decision:
     card = decisions.from_fields(answer.get("card"), decisions.AUTOPILOT) if yours else None
     if rule:
         return Decision("", reason, card=card, rule=rule, unsure=unsure, would_say=message)
-    return Decision(message, reason, waiting=action == "wait", card=card)
+    done = action == "ask" and card is None and answer.get("done") is True
+    return Decision(message, reason, waiting=action == "wait", card=card, done=done)
 
 
 def decide(level: str, title: str, events: list[Event], reply: str, cli_path: str | None = None,
-           timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = ()) -> Decision:
+           timeout: int = TIMEOUT, card: bool = False, learned: Sequence[str] = (), done: bool = False) -> Decision:
     """Ask your own `claude` (Sonnet, no tools) what you'd say to this reply. Blocking: run it in a thread.
     `card`: ask for a decision card too, should it leave the turn to you. `learned`: the rules it learned
-    that apply to this session, which can only leave it more to you."""
+    that apply to this session, which can only leave it more to you. `done`: ask whether anything waits on you."""
     claude = cli_path or shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH")
     learned = list(learned)
     try:
-        done = subprocess.run(command(claude, card, bool(learned)),
-                              input=prompt(level, title, events, reply, card, learned),
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              env=claude_env(), cwd=workdir())
+        ran = subprocess.run(command(claude, card, bool(learned), done),
+                             input=prompt(level, title, events, reply, card, learned, done),
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                             env=claude_env(), cwd=workdir())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"no answer in {timeout} seconds") from None
-    if not done.stdout.strip():
-        raise RuntimeError(done.stderr.strip()[-300:] or f"claude exited with {done.returncode}")
-    return parse(done.stdout, learned)
+    if not ran.stdout.strip():
+        raise RuntimeError(ran.stderr.strip()[-300:] or f"claude exited with {ran.returncode}")
+    return parse(ran.stdout, learned)

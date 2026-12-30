@@ -475,7 +475,13 @@ class SessionPane(Vertical, can_focus=True):
             title = Text.assemble((f"◆ {role[0].title or 'a goal'}", app.coordinator_color), " · ", title)
         if self._changed("title", title):
             self.border_title = title
-        subtitle = Text(f"{data.state} {ago(now - data.since)}" if data.since else data.state)
+        when = f" {ago(now - data.since)}" if data.since else ""
+        if app.done(data):  # quiet alerts: marked until you've read it
+            unread = app.unread(data)
+            subtitle = Text(f"{'✓ ' if unread else ''}finished{when}",
+                            style=Style(color=app.palette.claude, bold=True) if unread else "")
+        else:
+            subtitle = Text(f"{data.state}{when}")
         if driven is not None and (part := app.goal_label(self.session_id)):
             subtitle.append(" · ")
             subtitle.append(part, style=app.coordinator_color)
@@ -2374,6 +2380,7 @@ class AgentlensApp(App):
         *[Binding(str(n), f"choose({n})", show=False) for n in range(1, 10)],
         bind("toggle-filter", "toggle_filter", "Needs you", show=False),
         bind("toggle-working", "toggle_working", "Working", show=False),
+        bind("in-front", "in_front", "In front", show=False),
         bind("toggle-view", "toggle_view", "View", show=False),
         bind("report", "report", "Report", show=False),
         bind("advise", "advise", "Advise", show=False),
@@ -2450,11 +2457,16 @@ class AgentlensApp(App):
         self._next_batch: datetime | None = None
         self._batch_toast: Notification | None = None
         self._batch_rung: set[str] = set()
+        # Quiet alerts (the setting, instead of batched): the session you last wrote to, and when; and what you've put
+        # in front, a session's key or a goal's view, while the others wait.
+        self._wrote: tuple[str, datetime] | None = None
+        self.front = ""
         self.read = ReadSessions()  # sessions needing you that you've read: they don't count until they next do
         self.other_panes = OtherPanes()  # other programs' sessions agentlens runs, to bring back: not in config.yaml
         self.pilot_log = autopilot_mod.load()  # what autopilot decided, oldest first: D lists its answers
         self.pilot_seen = autopilot_mod.load_seen()  # when you last had that list open
         self._needing: frozenset[str] = frozenset()  # sessions that need you, as the footer last saw them
+        self._finished: frozenset[str] = frozenset()  # and, with quiet alerts, those that are just done
         self._space_nodes: dict[str, TreeNode[str]] = {}
         self._sidebar_rows: list[str | None] = []  # the spaces list's lines: a space, a coordinator, or a heading
         self.driven: dict[str, DrivenSession] = {}  # sessions agentlens runs itself, by pane key
@@ -2643,7 +2655,8 @@ class AgentlensApp(App):
             self._driver.write(terminal.HIDE_CURSOR)
 
     WALL_ONLY = {"zoom", "toggle_filter", "toggle_working", "space", "columns", "toggle_sidebar", "move"}
-    WALL_OR_ZOOM = {"move_to_space", "new_session", "new_goal", "handoff_focused", "open_folder", "copy_reply"}
+    WALL_OR_ZOOM = {"move_to_space", "new_session", "new_goal", "handoff_focused", "open_folder", "copy_reply",
+                    "in_front"}
     DRIVEN_ONLY = {"compose", "interrupt", "choose", "detach"}
     FINDINGS_AND_ADVICE = {"report", "advise", "profile", "rules"}  # experimental: the settings turn them on
     TYPED_KEY_ACTIONS = {
@@ -2651,7 +2664,7 @@ class AgentlensApp(App):
         "bring_here", "choose", "move_to_space", "toggle_filter", "toggle_view", "report", "advise", "history",
         "profile", "rules", "toggle_sidebar", "toggle_tools", "space", "columns", "attach", "refresh", "move",
         "show_keys", "open_folder", "copy_reply", "usage", "jump", "settings", "toggle_working", "new_goal",
-        "decisions", "journey",
+        "decisions", "journey", "in_front",
     }
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -2664,7 +2677,8 @@ class AgentlensApp(App):
             return self.decisions_on() and not isinstance(self.screen, ModalScreen)
         if action == "jump":  # on every screen but a dialog, while a session you're not in needs you
             here = self._focused_session(strict=True)
-            elsewhere = self._needing - {here.session_id} if here else self._needing
+            waiting = self._needing | self._finished
+            elsewhere = waiting - {here.session_id} if here else waiting
             return bool(elsewhere) and not isinstance(self.screen, ModalScreen)
         if action == "journey" and isinstance(self.screen, JourneyScreen):
             return True  # its key closes it too
@@ -2855,7 +2869,7 @@ class AgentlensApp(App):
                     driven.options_extra = self.coordinator.lead_options(found[0])
                 self._use_cards(driven)
             self._batch_changed()  # batched only with cards on
-        elif name in ("batch_minutes", "batch_times"):  # an import: the settings screen uses change_batch
+        elif name in ("batch_minutes", "batch_times", "quiet_alerts"):  # an import: settings use change_batch
             self._batch_changed()
         elif name == "handoffs":
             self._handoffs_changed()
@@ -3047,6 +3061,8 @@ class AgentlensApp(App):
             if not first_look:  # read from less of the transcript, a state can still change on the full read
                 self._notify_if_needed(s)
         self.sessions = {s.session_id: s for s in sessions}
+        if self.front and not any(self.in_front(sid) for sid in self.sessions):
+            self._leave_front()  # it's closed
         for sid in [sid for sid in self._alerts if sid not in self.sessions]:
             self._drop_alert(sid)
         self._batch_check()
@@ -3264,6 +3280,8 @@ class AgentlensApp(App):
         if provider == providers.CLAUDE:
             self._use_tools(driven)
         self._use_cards(driven)
+        if focus and not self.in_front(driven.key):
+            self._leave_front()  # you've gone to another
         if not resume and (space := self._made_space() if in_space is None else in_space):
             # One you start goes in the space you're in. One that comes back (at launch, from History)
             # keeps its own: restored at launch, every session would go in the space you quit in.
@@ -4782,10 +4800,14 @@ class AgentlensApp(App):
         # waiting on an answer; its pane takes focus a moment later.
         if before is not None and before not in NEEDS_YOU and before != STARTING and s.state in NEEDS_YOU:
             card = self.card_for(s.session_id)
-            if s.session_id in self.driven and self.batch_schedule().batched and not (card is not None and card.urgent):
-                # Batched: no alert now. Its card is in the decisions screen, and the next batch calls you for it.
-                # With nothing of yours at work, that's once this pass over the sessions is done (_batch_check),
-                # with the wall as it is now, and together with any others that stopped with it.
+            if self.done(s):
+                return  # quiet alerts: nothing in it waits on you, and its pane and the top line say it finished
+            waits = (self.held_back(s.session_id) if self.quiet() else self.batch_schedule().batched)
+            if s.session_id in self.driven and waits and not (card is not None and card.urgent):
+                # Batched, or quiet while you're on another: no alert now. Its card is in the decisions screen, and the
+                # next batch calls you for it, or your next pause. Batched with nothing of yours at work, that's once
+                # this pass over the sessions is done (_batch_check), with the wall as it is now, and together with
+                # any others that stopped with it.
                 self._held[s.session_id] = s.since or datetime.now(timezone.utc)
                 self.cards_changed()  # the decisions screen counts what's held
                 return
@@ -4815,21 +4837,28 @@ class AgentlensApp(App):
 
     def batch_schedule(self) -> batching.Schedule:
         """When the sessions agentlens runs call you, as the settings have it: batched only with decision cards on."""
-        if not self.config.decision_cards:
+        if not self.config.decision_cards or self.config.quiet_alerts:
             return batching.Schedule()
         return batching.schedule(self.config.batch_minutes, self.config.batch_times)
 
     def _schedule_batch(self, now: datetime | None = None) -> None:
         self._next_batch = self.batch_schedule().next_after(now or datetime.now(timezone.utc))
 
-    def change_batch(self, minutes: int, times: list[str]) -> None:
-        """Your pick on the settings screen: batched every `minutes` on the clock, or at `times` of day; neither,
-        at once. Taken straight away: no longer batched, what was held rings now."""
+    def change_batch(self, minutes: int, times: list[str], quiet: bool = False) -> None:
+        """Your pick on the settings screen: batched every `minutes` on the clock, or at `times` of day; or `quiet`;
+        none of them, at once. Taken straight away: no longer batched or quiet, what was held rings now."""
         self.config.batch_minutes, self.config.batch_times = minutes, list(times)
+        self.config.quiet_alerts = quiet
         self._save_config()
         self._batch_changed()
 
     def _batch_changed(self) -> None:
+        for driven in self.driven.values():
+            driven.quiet_alerts = self.quiet()
+        if not self.quiet():
+            self._leave_front()
+        for pane in self.screen_stack[0].query(SessionPane):
+            pane.paint()  # what counts as needing you has changed
         self._schedule_batch()
         self._batch_check()
         self.cards_changed()
@@ -4858,20 +4887,26 @@ class AgentlensApp(App):
         if due or (self._next_batch is not None) != batched:
             self._schedule_batch(now)  # the next one; or the setting has changed
             changed = True
-        if self._held and (due or batching.rings_at_once(batched, False, self._anything_at_work())):
-            self._ring_batch(attention_mod.BATCH if due else attention_mod.BELL)
+        if self.quiet():
+            ready = [key for key in self._held if not self.held_back(key, now)]
+        else:
+            ready = list(self._held) if due or batching.rings_at_once(batched, False, self._anything_at_work()) else []
+        if ready:
+            self._ring_batch(attention_mod.BATCH if due else attention_mod.BELL, ready)
         elif changed:
             self.cards_changed()
         if self._batch_toast is not None and not any(
                 key in self.sessions and self.needs_you(self.sessions[key]) for key in self._batch_rung):
             self._drop_batch_toast()  # all it called you for is answered
 
-    def _ring_batch(self, how: str) -> None:
-        """One ring and one toast for the sessions held, and none held after. At the batch time (`how` BATCH), the
-        toast is the batch's, "3 decisions waiting", which opens the decisions screen; rung at once, one session
-        has its own alert. Not one you're looking at: the one you're on, or its card on the decisions screen."""
-        held = sorted(self._held, key=lambda key: self._held[key])
-        self._held.clear()
+    def _ring_batch(self, how: str, ready: list[str]) -> None:
+        """One ring and one toast for the held sessions that are `ready`, which aren't held after. At the batch time
+        (`how` BATCH), the toast is the batch's, "3 decisions waiting", which opens the decisions screen; rung at
+        once, one session has its own alert. Not one you're looking at: the one you're on, or its card on the
+        decisions screen."""
+        held = sorted(ready, key=lambda key: self._held[key])
+        for key in held:
+            del self._held[key]
         here = self._focused_session()
         listing = isinstance(self.screen, DecisionsScreen)
         cards = {key: self.card_for(key) for key in held}
@@ -4921,7 +4956,11 @@ class AgentlensApp(App):
 
     def batch_line(self) -> str:
         """What the decisions screen's top line says while batched: what's held and when the next batch is, by
-        the clock. Empty while it rings at once."""
+        the clock. With quiet alerts, how many wait for you to pause, or to be done with what's in front. Empty while
+        it rings at once."""
+        if self.quiet():
+            until = f"until you're done with {self.front_name()}" if self.front else "until you pause"
+            return f"{len(self._held)} held {until}" if self._held else ""
         at = self._next_batch
         if not self.batch_schedule().batched or at is None:
             return ""
@@ -4939,15 +4978,83 @@ class AgentlensApp(App):
         if self.decisions_on() and not isinstance(self.screen, (DecisionsScreen, ModalScreen)):
             self.push_screen(DecisionsScreen())
 
+    # Quiet alerts -------------------------------------------------------------------------------
+
+    def quiet(self) -> bool:
+        """Whether the sessions agentlens runs call you only when needed, once you pause: as batching, only with
+        decision cards on, which say what a session needs."""
+        return self.config.decision_cards and self.config.quiet_alerts
+
+    def wrote(self, key: str) -> None:
+        """You're writing to this session: with quiet alerts, the others don't ring for a few minutes."""
+        self._wrote = (key, datetime.now(timezone.utc))
+
+    def held_back(self, key: str, now: datetime | None = None) -> bool:
+        """Whether, with quiet alerts, a session that needs you waits: you're on another, by what you put in front or
+        by what you've just written."""
+        if self.front and not self.in_front(key):
+            return True
+        return batching.writing_elsewhere(self._wrote, key, now or datetime.now(timezone.utc))
+
+    def done(self, s: LiveSession) -> bool:
+        """Whether, with quiet alerts, its turn ended with nothing that waits on you."""
+        driven = self.driven.get(s.session_id)
+        return driven is not None and driven.finished and s.state == WAITING and self.quiet()
+
+    def in_front(self, key: str) -> bool:
+        """Whether a session is what you've put in front, or one of that goal's."""
+        found = self.goal_role(key)
+        return key == self.front or (found is not None and GOAL_VIEW + found[0].id == self.front)
+
+    def front_name(self) -> str:
+        """What's in front, as its pane is called: a goal by its name."""
+        if self.front.startswith(GOAL_VIEW):
+            return f"◆ {self._view_name(self.front)}"
+        s = self.sessions.get(self.front)
+        return shortened(pane_title(s, self.space_of.get(self.front, "")), 50) if s is not None else ""
+
+    def action_in_front(self) -> None:
+        """Put the session you're on, or its goal, in front: the wall shows only that, and what the others need waits.
+        Again, and they're back, and what waited calls you now, in one go."""
+        if not self.quiet():
+            self.notify(f"Pick quiet alerts first, in the settings ({keys_mod.name('settings')}) under Experimental, "
+                        "with decision cards on.", title="Nothing put in front", timeout=6)
+            return
+        if self.front:
+            self._wrote = None  # you're done with it: no pause to wait for
+            self._leave_front()
+            return
+        session = self._focused_session()
+        if session is None:
+            self.notify("Go to a session first.", timeout=3)
+            return
+        found = self.goal_role(session.session_id)
+        self.front = GOAL_VIEW + found[0].id if found is not None else session.session_id
+        self._apply_visibility()
+        self.cards_changed()
+
+    def _leave_front(self) -> None:
+        if not self.front:
+            return
+        self.front = ""
+        self._apply_visibility()
+        self._batch_check()
+        self.cards_changed()
+
     def needs_you(self, s: LiveSession) -> bool:
-        """Whether it waits on you, and you haven't read it since it started to. One a program runs
+        """Whether it waits on you, and you haven't read it since it started to. Not one that's just done, with quiet
+        alerts on."""
+        return self.unread(s) and not self.done(s)
+
+    def unread(self, s: LiveSession) -> bool:
+        """Whether its turn ended, or it asks something, and you haven't read it since. One a program runs
         waits on that program, even for a question or a permission."""
         return s.state in NEEDS_YOU and not s.by_program and not self.read.has_read(s.session_id, s.since)
 
     def mark_read(self, s: LiveSession) -> None:
         """You've had this session in front of you while it needs you: it stops counting as needing
         you, and its pane dims, until it next starts to."""
-        if not self.needs_you(s):
+        if not self.unread(s):
             return
         self.read.mark(s.session_id, s.since)
         for pane in self.screen_stack[0].query(SessionPane):  # the wall's, also from a zoom
@@ -4974,10 +5081,13 @@ class AgentlensApp(App):
 
     def action_jump(self) -> None:
         """Go to a session that needs you: the newest alert you haven't followed, else the next
-        session that needs you after the one you're in, in wall order."""
+        session that needs you after the one you're in, in wall order. With one in front, going to another
+        lets the rest back."""
         current = self._focused_session(strict=True)
         here = current.session_id if current else None
         waiting = [sid for sid, s in self.sessions.items() if self.needs_you(s) and sid != here]
+        # With quiet alerts, those that have just finished come after all that wait on you.
+        waiting = waiting or [sid for sid, s in self.sessions.items() if self.unread(s) and sid != here]
         if not waiting:
             self.notify("Nothing else needs you right now.", timeout=3)
             return
@@ -4990,6 +5100,11 @@ class AgentlensApp(App):
             target = min(waiting, key=lambda sid: (order.index(sid) - start - 1) % len(order))
         self.action_open_session(target)
 
+    def action_open_finished(self) -> None:
+        """Go to the first session that has finished, from the count at the top of the wall."""
+        if sid := next((sid for sid in self.sessions if sid in self._finished), None):
+            self.action_open_session(sid)
+
     def action_open_session(self, session_id: str) -> None:
         """Open a session full size from wherever you are; Esc then goes back to its pane."""
         session = self.sessions.get(session_id)
@@ -4997,11 +5112,13 @@ class AgentlensApp(App):
             self.notify("That session isn't open any more.", timeout=3)
             return
         self.visited(session_id)
+        if self.front and not self.in_front(session_id):
+            self._leave_front()  # you've gone to another
         if isinstance(self.screen, ZoomScreen) and self.screen.session_id == session_id:
             return
         while len(self.screen_stack) > 1:
             self.pop_screen()
-        if not self._in_view(session_id):
+        if not self.front and not self._in_view(session_id):
             self._set_space(self.space_of.get(session_id, ALL))
         if self.only_needs_you and not self.needs_you(session):
             self.action_toggle_filter()
@@ -5141,6 +5258,8 @@ class AgentlensApp(App):
         self._set_space(event.node.data)
 
     def _set_space(self, name: str | None) -> None:
+        if name:
+            self._leave_front()  # you're looking at others
         if not name or name == self.current_space:
             return
         self.current_space = name
@@ -5158,6 +5277,8 @@ class AgentlensApp(App):
         """Whether a session's pane shows on the wall: in the view you're in, past the filters, and as goals, not
         sessions has it (on_wall)."""
         s = self.sessions.get(session_id)
+        if self.front:  # only that, whichever space it's in; a goal, as much of it as showed before
+            return s is not None and self.in_front(session_id) and self.on_wall(session_id)
         return (s is not None and self._in_view(session_id) and (not self.only_needs_you or self.needs_you(s))
                 and (not self.only_working or s.state in AT_WORK) and self.on_wall(session_id))
 
@@ -5175,15 +5296,20 @@ class AgentlensApp(App):
         sessions = list(self.sessions.values())
         needing = frozenset(sid for sid, s in self.sessions.items() if self.needs_you(s))
         needs = len(needing)
+        finished = frozenset(sid for sid, s in self.sessions.items() if self.done(s) and self.unread(s))
         working = sum(1 for s in sessions if s.state == WORKING)
         background = sum(1 for s in sessions if s.state == BACKGROUND)
         read_only = sum(1 for s in sessions if s.provider != providers.CLAUDE and s.session_id not in self.driven)
-        if needing != self._needing:
-            self._needing = needing
+        if (needing, finished) != (self._needing, self._finished):
+            self._needing, self._finished = needing, finished
             self.refresh_bindings()  # show or hide j in the footer
         text = Text()
         # Clickable while it counts something, like j.
         text.append(f"{needs} need you", style=Style(bold=True, meta={"@click": "app.jump"}) if needs else "dim")
+        if finished:  # quiet alerts: done, with nothing for you to decide or do
+            text.append("  ·  ")
+            text.append(f"✓ {len(finished)} finished", style=Style(color=self.palette.claude, bold=True,
+                                                                   meta={"@click": "app.open_finished"}))
         text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only} open")
         if read_only:  # recent: whether they're open isn't known
             text.append(f"  ·  {read_only} from Codex")
@@ -5212,13 +5338,18 @@ class AgentlensApp(App):
             elif machine.status == remote_mod.CONNECTING:
                 text.append(f"  ·  connecting to {machine.name}…", style="dim")
         where = Text()
-        if self.current_space.startswith(GOAL_VIEW):
+        if self.front:
+            others = sum(1 for sid in needing if not self.in_front(sid))
+            where.append(f"in front: {self.front_name()}", style="bold")
+            where.append(f"{f'  ·  {others} waiting' if others else ''}  ·  {keys_mod.name('in-front')} lets the rest "
+                         "back", style="dim")
+        elif self.current_space.startswith(GOAL_VIEW):
             where.append(f"coordinator: ◆ {self._view_name(self.current_space)}", style="bold")
         elif self.current_space.startswith(MACHINE_VIEW):
             where.append(f"machine: {self._view_name(self.current_space)}", style="bold")
         elif self.current_space != ALL:
             where.append(f"space: {self.current_space}", style="bold")
-        if self.only_needs_you or self.only_working:
+        if (self.only_needs_you or self.only_working) and not self.front:
             hidden = (f"need you ({keys_mod.name('toggle-filter')})" if self.only_needs_you
                       else f"are working ({keys_mod.name('toggle-working')})")
             where.append(f"{'   ' if where else ''}showing only sessions that {hidden}", style="italic")
@@ -6032,12 +6163,14 @@ class AgentlensApp(App):
         lead = found is not None and found[1] is None
         if not (self.config.decision_cards or lead and self.goal_mode()):
             return []
-        return [coordinator_mod.CARD_INSTRUCTIONS if lead else decisions_mod.INSTRUCTION]
+        if lead:
+            return [coordinator_mod.CARD_INSTRUCTIONS]
+        return [decisions_mod.INSTRUCTION, *([decisions_mod.QUIET] if self.quiet() else [])]
 
     def _use_cards(self, driven: DrivenSession) -> None:
         """A session takes your decision-cards setting: it reads a card at the end of each reply, and has autopilot
         fill one in. What Claude Code is told comes as it next starts (_card_instructions)."""
-        driven.decision_cards = self.config.decision_cards
+        driven.decision_cards, driven.quiet_alerts = self.config.decision_cards, self.quiet()
         if not self.config.decision_cards:
             driven.card = None
 

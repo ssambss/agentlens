@@ -193,10 +193,13 @@ class Tracker:
     def _record(self, kind: str, at: datetime | None = None, **fields: Any) -> dict:
         return record(kind, self.session.key, at=at, **fields)
 
-    def moved(self, before: str, after: str, at: datetime) -> None:
-        """Its state changed. A session that has just started is ready, not waiting on an answer."""
+    def moved(self, before: str, after: str, at: datetime, calls: bool = True) -> None:
+        """Its state changed. A session that has just started is ready, not waiting on an answer. `calls`: not one
+        that has just finished, with quiet alerts on: nothing in it waits on you."""
         needs = self.needs_you
-        if after in needs and before not in needs and before != self.starting:
+        if not calls:
+            self.asked = None
+        elif after in needs and before not in needs and before != self.starting:
             self.asked = at
             self._record(NEEDS, at=at, state=after)
         elif after not in needs:

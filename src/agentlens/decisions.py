@@ -112,6 +112,11 @@ A reply that asks them nothing has no card. When you ask with AskUserQuestion in
 working on and what happened in the question, briefly, and in each option's description what it leads to and \
 whether it can be undone; add "(Recommended)" to the label of the one you recommend."""
 
+# With quiet alerts on too: a reply without a card is taken as done.
+QUIET = """The user is called only for a reply that ends with a card. So when you can't go on until they do something \
+themselves, such as sign in or restart an app, put that as the card too, with no options. A reply with no card says \
+you're done and nothing waits on them."""
+
 # A goal's lead gives these with ask_you, and autopilot when it writes one: the card as the decisions screen shows it.
 FIELDS = {
     "goal": {"type": "string", "description": "What it's working on, in a line: the goal or the task, not this "
@@ -269,6 +274,14 @@ EACH_TIME_OPTIONS = [PERMISSION_OPTIONS[0], Option("Allow", "the same as 1: it a
                      PERMISSION_OPTIONS[2]]
 PLAN_OPTIONS = [Option("Approve and start", "Claude starts the work as the plan says"),
                 Option("Keep planning", "Claude goes on planning; type what to change instead to say what")]
+
+
+def asks(reply: str) -> bool:
+    """Whether a reply without a card still seems to ask something, by its last paragraphs. Only a guess, for a turn
+    that nothing else has read: taken as asking, it calls you, as it always did."""
+    prose = re.sub(r"```.*?(?:```|$)|`[^`]*`|https?://[^ )>]+", "", reply, flags=re.DOTALL)
+    paragraphs = [p for p in prose.split("\n\n") if p.strip()]
+    return any("?" in p for p in paragraphs[-3:])
 
 
 def last_said(reply: str, chars: int = HAPPENED_CHARS) -> str:

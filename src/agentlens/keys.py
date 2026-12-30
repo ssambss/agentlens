@@ -82,6 +82,8 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
         Action("move-down", "down", "the session below"),
         Action("toggle-filter", "f", "show only sessions that need you"),
         Action("toggle-working", "F", "show only sessions that are working, or waiting on their own subagents"),
+        Action("in-front", "z", "put this session, or its goal, in front: the others wait until you press it again, or "
+               "go to another (experimental, quiet alerts in settings)"),
         Action("space-prev", "left_square_bracket", "previous space (the coordinators come after the spaces)"),
         Action("space-next", "right_square_bracket", "next space, then each coordinator's sessions"),
         Action("refresh", "r", "refresh now; in History, the report screens and usage, read them again",
@@ -145,7 +147,8 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
                "the how and the notes along the way, and what its discussions came to (experimental, in settings)"),
         Action("journey-sum-up", "s", "in Journey: ask the session where you left off, and to sum up what you've discussed",
                frozenset({"journey"})),
-        Action("jump", "j", "go to a session that needs you: the newest alert first, then each in turn"),
+        Action("jump", "j", "go to a session that needs you: the newest alert first, then each in turn; with quiet "
+               "alerts, then those that finished"),
         Fixed("ctrl+p", "search all commands by name"),
         Action("show-keys", "question_mark", "this list"),
         Fixed("esc", "back, or leave a text box"),

@@ -36,6 +36,7 @@ NAMES = {
     "new_offers_goal": "whether the new-session dialog starts goals too", "decision_cards": "decision cards",
     "journey": "the journey",
     "batch_minutes": "when alerts are batched", "batch_times": "the times of day alerts are batched for",
+    "quiet_alerts": "quiet alerts",
     "goals": "goals", "goals_not_sessions": "goals, not sessions",
     "style": "style", "mute": "muted rules",
     "thresholds": "rule thresholds",

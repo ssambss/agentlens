@@ -11,6 +11,12 @@ Some ring at once anyway:
   them back only wastes your time.
 
 Sessions in a terminal or an editor aren't batched: they ring as they always did.
+
+Quiet alerts, the other way to be called less, go by you rather than by the clock:
+- one that has just finished, with nothing for you to decide or do, doesn't ring: it gets a mark (✓) on the wall;
+- one that needs you rings once you haven't written to another session for PAUSE;
+- with a session or a goal in front (z), the others wait until you're done with it.
+An urgent card rings at once here too.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from datetime import datetime, timedelta
 INTERVALS = {15: "every 15 minutes", 30: "every 30 minutes", 60: "every hour", 120: "every 2 hours"}
 DAY = 24 * 60
 TIME = re.compile(r"^([01]?\d|2[0-3])(?::([0-5]\d))?$")  # 9, 9:00, 09:00, 14:30
+PAUSE = timedelta(minutes=3)  # quiet alerts: this long since you wrote to a session, you're free for another
 TICK_SECONDS = 2.0  # how often the app looks whether a batch is due
 
 
@@ -104,6 +111,12 @@ def from_yaml(value: object) -> str | None:
 def rings_at_once(batched: bool, urgent: bool, anything_at_work: bool) -> bool:
     """Whether a session agentlens runs that starts needing you rings now, rather than waiting for the batch."""
     return not batched or urgent or not anything_at_work
+
+
+def writing_elsewhere(wrote: tuple[str, datetime] | None, session: str, now: datetime) -> bool:
+    """Whether you're in the middle of something with a session other than this one. `wrote`: the session you last
+    wrote to, and when. That one's own answer is no interruption."""
+    return wrote is not None and wrote[0] != session and now - wrote[1] < PAUSE
 
 
 def listed(words: list[str]) -> str:

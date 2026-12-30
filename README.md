@@ -110,6 +110,7 @@ never shows a time.
 | arrows, Enter, Esc | move between panes, zoom in, go back. Zoomed in, `→` reaches the files and subagents |
 | `j`, `f` | go to a session that needs you; show only those |
 | `F` | show only sessions that are working, or waiting on their own subagents: not the idle, not those waiting on you |
+| `z` | put this session, or its goal, in front while the others wait, and let them back: [quiet alerts](#quiet-alerts), experimental |
 | `[` `]`, `g` | previous / next space; move a session to a space |
 | `E`, `y` | open the session's repo or worktree in your editor; copy Claude's last reply |
 | `w` | close a session you're done with (`w` again confirms): a background one stops, one in a terminal or an editor is hidden |
@@ -193,7 +194,8 @@ Everything else is on the settings screen (`,`), saved as you pick:
 - **Experimental**: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you, [batched alerts](#batched-alerts),
+  [decision cards](#decision-cards) for their questions to you, [quiet](#quiet-alerts) or
+  [batched alerts](#batched-alerts),
   the [journey](#journey) of a session, for how its work changed the project,
   [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
   [Codex's sessions](#codexs-sessions) beside Claude Code's, and
@@ -794,6 +796,35 @@ yours got it moving, you get one suggestion with both side by side, how you coul
 question to ask yourself before you send. It can only learn from times you found the better wording
 yourself. A look asks your program twice, once for each. Suggestions stay in `~/.agentlens/noticed.json` on your computer.
 
+### Quiet alerts
+
+With decision cards on, a session that has just finished calls you as loudly as one that can't go
+on without you, and either can come while you're writing to a third. Quiet alerts call you only
+for what waits on you, and only once you've paused. Pick them in the settings, under
+Experimental, below decision cards: **Alerts**, *Quiet: only when you're needed, once you pause*.
+
+- **Finished isn't a call.** A turn that ends with nothing for you to decide or do gets a mark:
+  `✓ finished` on its pane, and `✓ 2 finished` in the line at the top. Read it when you like: `j`
+  goes to those too, once nothing needs you.
+- **A call waits until you pause.** While you write to one session, the others don't ring. Once you
+  haven't written to another for three minutes, one bell and one toast cover all that waited. The
+  answer from the session you're writing to still rings as it comes, and an urgent card always does.
+- **`z` puts one in front.** The wall shows only the session you're on, or its goal, and the
+  others wait however long you take, urgent cards aside. The top line says how many wait on you,
+  and `b` lists their decisions. `z` again, or going to another session or a space, lets them
+  back, and what waited rings then, in one go.
+
+Whether a turn is finished is autopilot's reading of it, when [autopilot](#autopilot) reads that
+session. Otherwise it goes by the reply: no decision card, no question near its end and no error.
+Restarting a program to get what was built, or trying it out, doesn't count as waiting on you.
+Sessions are told to end with a card whenever something waits on you, also when it's only a thing to
+do, like signing in. Claude Code hears that as it starts, so sessions already running hear it
+the next time they start.
+
+Only the sessions agentlens runs here go quiet. Those in a terminal, in an editor or on another
+machine call you as they always did. In the [measures](#measures), a finished turn isn't an
+interruption and has no response time.
+
 ### Batched alerts
 
 With decision cards on, each session that starts needing you calls you at once: a bell, and a
@@ -893,7 +924,8 @@ Approvals                 12             15             plans approved, options 
 ```
 
 - **Interruptions** are the times agentlens called you: a bell and a toast when a session
-  starts to need you while you're elsewhere, or one for a whole [batch](#batched-alerts). An
+  starts to need you while you're elsewhere, or one for a whole [batch](#batched-alerts) or for
+  all that waited until you [paused](#quiet-alerts). An
   hour is per hour agentlens was open, which it notes every five minutes while it is: time your
   PC slept isn't counted.
 - **Response time** runs from a session starting to need you (its turn ended, a question, a

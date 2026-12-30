@@ -304,6 +304,7 @@ class ComposerInput(ImageInput):
             event.prevent_default()
             composer.menu_key(event.key)
             return
+        self.app.wrote(self.session_key)  # type: ignore[attr-defined]
         await super()._on_key(event)
 
 
@@ -678,6 +679,7 @@ class Composer(Vertical):
     def _submitted(self, event: MessageBox.Submitted) -> None:
         text = event.value
         event.box.value = ""
+        self.app.wrote(self.key)  # type: ignore[attr-defined]
         self.app.composer_submit(self.key, text)  # type: ignore[attr-defined]
 
 

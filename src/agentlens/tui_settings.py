@@ -36,6 +36,7 @@ AUTO_EDITOR = ""  # the editor option for $VISUAL, $EDITOR or the first one inst
 OWN_EDITOR = "own"  # the editor option for a command of your own
 JUDGE = ""  # the style option that leaves it to agentlens, from your sessions
 AT_TIMES = "times"  # the alerts option for batches at times of day you type
+QUIET = "quiet"  # the alerts option for quiet alerts, which go by you rather than the clock
 AS_ANY, AS_ANY_LABEL = "", "As above"  # a project's tasks go to the program any task does
 TURN_CHOICES = [("No limit", 0), ("5 turns", 5), ("10 turns", 10), ("20 turns", 20), ("50 turns", 50)]
 USAGE_CHOICES = [("Off", 0.0), ("Every minute", 1.0), ("Every 2 minutes", 2.0), ("Every 5 minutes", 5.0),
@@ -269,7 +270,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             if cfg.batch_minutes and cfg.batch_minutes not in batching.INTERVALS:
                 batches.append((f"Batched, every {cfg.batch_minutes} minutes", cfg.batch_minutes))
             batches.append(("Batched, at times you pick", AT_TIMES))
-            picked = AT_TIMES if cfg.batch_times else cfg.batch_minutes
+            batches.insert(1, ("Quiet: only when you're needed, once you pause", QUIET))
+            picked = QUIET if cfg.quiet_alerts else AT_TIMES if cfg.batch_times else cfg.batch_minutes
             yield row("Alerts", Select(batches, value=picked, allow_blank=False, compact=True, id="set-batch",
                                        disabled=not cfg.decision_cards))
             times = row("", TextInput(" ".join(cfg.batch_times), placeholder="9:00 12:00 15:30", compact=True,
@@ -631,13 +633,16 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         at_times = event.value == AT_TIMES
         self.query_one("#set-batch-own").display = at_times
         cfg = self._app.config
-        if at_times:
+        if event.value == QUIET:
+            if not cfg.quiet_alerts:
+                self._app.change_batch(0, [], quiet=True)
+        elif at_times:
             typed = batching.parse_times(self.query_one("#set-batch-times", Input).value)
-            if typed and typed != cfg.batch_times:
+            if typed and (cfg.quiet_alerts or typed != cfg.batch_times):
                 self._app.change_batch(0, typed)
             elif not typed:
                 self.query_one("#set-batch-times", Input).focus()  # nothing to batch at until you type the times
-        elif (event.value, []) != (cfg.batch_minutes, cfg.batch_times):
+        elif cfg.quiet_alerts or (event.value, []) != (cfg.batch_minutes, cfg.batch_times):
             self._app.change_batch(int(event.value), [])  # type: ignore[arg-type]
         self._show_batch()
 
@@ -660,11 +665,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 "bell and one toast call you for them all. Batches go by the clock: every 30 minutes is at :00 and "
                 ":30. A card marked urgent, and any while nothing of yours is at work, call you at once anyway, as "
                 f"sessions in a terminal or an editor always do. {cards} opens the list any time.")
+        if select.value == QUIET:
+            front, jump = keys_mod.name("in-front"), keys_mod.name("jump")
+            note = ("With decision cards on, a session agentlens runs calls you only when something waits on you, and "
+                    f"once you haven't written to another for {int(batching.PAUSE.total_seconds() // 60)} minutes. "
+                    "Until then its card waits in Decisions "
+                    f"({cards}). One that has just finished doesn't call: it gets a ✓, and {jump} goes to it once "
+                    f"nothing else needs you. {front} puts the session you're on, or its goal, in front: the wall "
+                    "shows only that, and the rest wait until you press it again. A card marked urgent calls you at "
+                    "once anyway, as sessions in a terminal or an editor always do.")
         # What's in effect first, and before that, why what you're typing isn't yet.
         schedule = self._app.batch_schedule()
         if schedule.batched:
             note = f"Batched {schedule.describe()}. " + note
-        elif not cfg.decision_cards and (cfg.batch_minutes or cfg.batch_times):
+        elif not cfg.decision_cards and (cfg.batch_minutes or cfg.batch_times or cfg.quiet_alerts):
             note = "Off while decision cards are: it calls you at once. " + note
         if select.value == AT_TIMES:
             typed = batching.parse_times(self.query_one("#set-batch-times", Input).value)

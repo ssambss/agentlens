@@ -80,6 +80,10 @@ HEADER = """\
 #   rings at once (0 and no times), or batched: every batch_minutes on the clock (30: at :00 and :30), or
 #   at batch_times of day ["9:00", "12:30"], which go first. Urgent cards, and any while nothing of yours
 #   is at work, ring at once anyway. Experimental.
+# quiet_alerts: with decision cards on, a session agentlens runs calls you only when something waits on you, and only
+#   once you haven't written to another for a few minutes; one that's just done gets a mark. z puts a session or
+#   a goal in front, and the rest wait until you're done with it. An urgent card rings at once anyway. It goes
+#   before batch_minutes and batch_times. Experimental.
 # providers: whose sessions show: claude (Claude Code), codex, or both. agentlens only reads Codex's, through
 #   Codex's own app-server; one that isn't listed is never looked for. Experimental. This PC's alone: it isn't
 #   in an export. codex_path: the codex to run, if it isn't on your PATH or the desktop app's.
@@ -244,7 +248,7 @@ PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times",
             "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
             "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "new_offers_goal", "decision_cards",
-            "batch_minutes", "batch_times", "journey")
+            "batch_minutes", "batch_times", "quiet_alerts", "journey")
 # `notice` isn't among them either: it has your conversations read, so it's turned on where they are.
 
 
@@ -327,6 +331,9 @@ class Config:
     # ("9:00"), which go first. 0 and none: at once (agentlens.batching).
     batch_minutes: int = 0
     batch_times: list[str] = field(default_factory=list)
+    # Experimental, with decision cards on: called only when something waits on you, once you pause
+    # (agentlens.batching).
+    quiet_alerts: bool = False
     spaces: list[Space] = field(default_factory=list)
     # Sessions agentlens runs, restored (paused) on the next launch until you end or detach them.
     driven_sessions: list[dict] = field(default_factory=list)
@@ -481,6 +488,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         batch_minutes=_days(data.get("batch_minutes"), defaults.batch_minutes),
         batch_times=[t for v in (data.get("batch_times") or []) if (t := batching.from_yaml(v)) is not None]
         if isinstance(data.get("batch_times"), list) else [],
+        quiet_alerts=bool(data.get("quiet_alerts", defaults.quiet_alerts)),
         spaces=spaces,
         driven_sessions=[
             # Not "autopilot": saved before the setting was for every session, that was the setting's.

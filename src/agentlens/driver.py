@@ -269,6 +269,10 @@ class DrivenSession:
         # for it, until a message goes to it or another turn starts. The app lists it while it waits on you.
         self.decision_cards = False
         self.card: decisions_mod.Card | None = None
+        # Quiet alerts (the setting): whether the turn that last ended left you nothing to decide or do, so it's marked
+        # rather than calling you. By autopilot, when it read the turn; else by the reply having no card nor question.
+        self.quiet_alerts = False
+        self.finished = False
         self.on_turn_end: Callable[[DrivenSession, bool, str, str], tuple[bool, str] | None] | None = None
         # And what it does when Claude Code stops under it, paused now: given whether that cut off a turn (one you
         # hadn't stopped, so no result comes for it), whether that turn was yours, Claude's reply so far, and why.
@@ -570,6 +574,7 @@ class DrivenSession:
     def call_you(self, detail: str) -> None:
         """Have it wait on you, with `detail` under its title: the coordinator's, for one of a goal's sessions
         that nothing else would bring back. One that's paused stays so, and starts its program when you type."""
+        self.finished = False
         self._set(WAITING, detail[:200])
 
     # Autopilot --------------------------------------------------------------------------
@@ -622,7 +627,7 @@ class DrivenSession:
         # With decision cards on, a reply that has none gets one from the same call, should it be yours.
         card = self.decision_cards and self.card is None
         return await asyncio.to_thread(autopilot_mod.decide, level, title, events, reply, self.cli_path, card=card,
-                                       learned=self.learned())
+                                       learned=self.learned(), done=card and self.quiet_alerts)
 
     async def _pilot(self) -> None:
         """Have autopilot answer the turn that has just ended, or leave it for you saying why. It reads the
@@ -675,6 +680,7 @@ class DrivenSession:
             note, detail = "", decision.reason or "turn finished"
         if note:
             self._note(note)
+        self.finished = decision is not None and decision.done and self.card is None
         self._set(WAITING, detail[:200])
 
     def _time_the_quiet(self) -> None:
@@ -820,6 +826,9 @@ class DrivenSession:
             self._set(WORKING, "autopilot is reading the reply")
             self._piloting = asyncio.ensure_future(self._pilot())
         else:
+            reply = self._reply()
+            self.finished = (self.decision_cards and self.card is None and errors is None and not self._interrupted
+                             and bool(reply) and not decisions_mod.asks(reply))
             self._set(WAITING, "turn finished")
         self._interrupted = False
 
@@ -901,9 +910,11 @@ class DrivenSession:
     def _set(self, state: str, detail: str) -> None:
         self._stop_waiting()  # a new turn, your message, closing or stopping: whatever it is, it's not that wait
         now = datetime.now(timezone.utc)
+        if state != WAITING:
+            self.finished = False
         if state != self.state:
             self.since = now
-            self.attention.moved(self.state, state, now)
+            self.attention.moved(self.state, state, now, calls=not (self.finished and self.quiet_alerts))
         if state == WORKING and self.turn_started is None:
             self.turn_started, self.turn_tokens, self._streamed = now, 0, {}
         elif state in (PAUSED, ENDED, FAILED):
