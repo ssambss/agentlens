@@ -2529,6 +2529,7 @@ class AgentlensApp(App):
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
         self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
         self._noticing = False  # a look for ways you could work with your agents better is under way
+        self._named: set[str] = set()  # the providers whose earlier suggestions this launch has had named
         self._cards_seen: tuple[tuple[str, str], ...] = ()  # the open cards as last shown: id and question
         self.card_sources.append(self._goal_summary_cards)  # goals, not sessions: each goal's summary, at its end
         self.card_sources.append(self._task_cards)  # tasks handed over: each that waits on you
@@ -6176,10 +6177,16 @@ class AgentlensApp(App):
         found, self._noticing = 0, True
         try:
             for provider in (providers.CLAUDE, providers.CODEX):
-                if (self.config.notice and self.config.shows(provider)
-                        and noticing.due(provider, datetime.now(timezone.utc))):
-                    program = self.config.codex_path if provider == providers.CODEX else self.config.cli_path
+                if not (self.config.notice and self.config.shows(provider)):
+                    continue
+                program = self.config.codex_path if provider == providers.CODEX else self.config.cli_path
+                if noticing.due(provider, datetime.now(timezone.utc)):
                     found += await self._look(noticing.command(provider, self.root, program))
+                if provider not in self._named and noticing.unnamed(provider):
+                    self._named.add(provider)  # tried once a launch: until it works, the list makes do without
+                    await self._look(noticing.command(provider, self.root, program, names=True))
+                if isinstance(self.screen, AdaptationsScreen) and not self.screen.editing:
+                    self.screen.paint()
         finally:
             self._noticing = False
         if found:

@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,8 @@ SCHEMA = {
     "properties": {"found": {"type": "array", "items": {
         "type": "object",
         "properties": {
+            "what": {"type": "string"},
+            "why": {"type": "string"},
             "insight": {"type": "string"},
             "tip": {"type": "string"},
             "adaptation": {"type": "string"},
@@ -70,10 +72,16 @@ SCHEMA = {
                 "properties": {"message": {"type": "integer"}, "quote": {"type": "string"}},
                 "required": ["message", "quote"], "additionalProperties": False}},
         },
-        "required": ["insight", "tip", "adaptation", "evidence"], "additionalProperties": False}}},
+        "required": ["what", "why", "insight", "tip", "adaptation", "evidence"], "additionalProperties": False}}},
     "required": ["found"],
     "additionalProperties": False,
 }
+
+SHORT = """\
+what: the adaptation as an order to the session, in at most 8 words, the person being "the user" or "their", like \
+"Say back the rule behind an example".
+why: what the person does that it's there for, in at most 14 words, to them as "you", like "You give one case, and the \
+rule comes a message later". The habit, not the benefit."""
 
 ASK = f"""\
 agentlens runs this for the user, who turned on "Notice how I could work better" in its settings. Below are messages \
@@ -101,6 +109,7 @@ tip: what they could do themselves next time, in one concrete sentence.
 adaptation: what their agent sessions could be told so this costs less, as an instruction to the agent in one to three \
 sentences: when it applies, and what to do. Refer to the person as "the user". It goes to sessions on any work, so \
 name no project, person, company or product.
+{SHORT}
 evidence: {OCCASIONS} to 5 messages that show it: the message's number, and a quote of up to 200 characters copied from \
 that message exactly, not from the reply before it."""
 
@@ -116,7 +125,9 @@ FRAMING_SCHEMA = _object(
     stuck={"type": "array", "items": _object(first=_NUMBER, first_quote=_TEXT, turn=_NUMBER, turn_quote=_TEXT,
                                              better=_TEXT)},
     straight={"type": "array", "items": _object(message=_NUMBER, quote=_TEXT)},
-    learning=_TEXT, ask_yourself=_TEXT, adaptation=_TEXT)
+    what=_TEXT, why=_TEXT, learning=_TEXT, ask_yourself=_TEXT, adaptation=_TEXT)
+
+NAMES_SCHEMA = _object(names={"type": "array", "items": _object(number=_NUMBER, what=_TEXT, why=_TEXT)})
 
 FRAMING = f"""\
 agentlens runs this for the user, who turned on "Notice how I could work better" in its settings. Below are messages \
@@ -139,6 +150,7 @@ ask_yourself: one short question they could ask themselves before sending.
 adaptation: what their agent sessions could be told so such a framing costs less, as an instruction to the agent in \
 one to three sentences: when it applies, and what to do. Refer to the person as "the user". It goes to sessions on any \
 work, so name no project, person, company or product.
+{SHORT}
 
 Leave stuck empty when fewer than {CASES} cases are clear, or when the known ones below cover the lesson already, even \
 in other words. That is a good answer. Judge the framing, never them as a person, their spelling or language."""
@@ -183,6 +195,8 @@ class Noticed:
     shared: bool = False  # its adaptation names no project of yours, so another provider's look is told it
     cases: list[Case] = field(default_factory=list)  # a lesson on how you frame things has these, and its `tip` is a
     # question to ask yourself; its quotes are of framings that worked at once
+    what: str = ""  # its adaptation in a few words, and
+    why: str = ""  # why it's worth it: all the list shows of it
 
 
 @dataclass
@@ -202,7 +216,8 @@ def path() -> Path:
 def load(file: Path | None = None) -> Record:
     try:
         data = json.loads((file or path()).read_text(encoding="utf-8"))
-        found = [Noticed(**{**n, "quotes": [Quote(**q) for q in n["quotes"]],
+        ours = {f.name for f in fields(Noticed)}  # a newer agentlens may keep more: left out, not a file that's broken
+        found = [Noticed(**{**{k: v for k, v in n.items() if k in ours}, "quotes": [Quote(**q) for q in n["quotes"]],
                             "cases": [Case(**c) for c in n.get("cases", [])]}) for n in data["noticed"]]
         return Record(found, dict(data["looked"]), dict(data["tried"]), dict(data["failed"]))
     except (OSError, ValueError, KeyError, TypeError):
@@ -363,6 +378,10 @@ def _quoted(number: Any, quote: Any, said: list[Said]) -> Quote | None:
     return None
 
 
+def _short(item: dict) -> dict[str, str]:
+    return {key: " ".join(str(item.get(key) or "").split())[:160] for key in ("what", "why")}
+
+
 def lesson(answer: Any, said: list[Said], provider: str, now: datetime, before: Iterable[Noticed] = ()) -> list[Noticed]:
     """The lesson on how you frame things, if the cases hold: both quotes are yours, the one that got it moving came
     later in the same session, and there are enough you haven't been shown."""
@@ -381,7 +400,7 @@ def lesson(answer: Any, said: list[Said], provider: str, now: datetime, before: 
         return []
     worked = [q for s in answer.get("straight") or [] if (q := _quoted(s.get("message"), s.get("quote"), said))]
     return [Noticed(provider, *texts, worked[:2], now.isoformat(), cases=list(cases.values())[:4],
-                    shared=not names_a_project(texts[2], (s.cwd for s in said)))]
+                    shared=not names_a_project(texts[2], (s.cwd for s in said)), **_short(answer))]
 
 
 def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[Noticed]:
@@ -397,7 +416,7 @@ def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[
         if (all(texts) and len(texts[2]) <= adaptations.CHARS and len(quotes) >= OCCASIONS
                 and len({said[n - 1].session for n in quotes}) >= SESSIONS):
             found.append(Noticed(provider, *texts, list(quotes.values()), now.isoformat(),
-                                 shared=not names_a_project(texts[2], (s.cwd for s in said))))
+                                 shared=not names_a_project(texts[2], (s.cwd for s in said)), **_short(item)))
     return found[:MOST_FOUND]
 
 
@@ -488,9 +507,29 @@ def look(provider: str, said: Callable[[datetime], list[Said]], ask: Callable[[s
     return found
 
 
-def command(provider: str, root: Path, program: str | None) -> list[str]:
-    """The look, as a program of its own."""
-    return [sys.executable, "-m", "agentlens.noticing", provider, "--root", str(root),
+def unnamed(provider: str, file: Path | None = None) -> list[Noticed]:
+    """Suggestions found before they came with a few words for the list."""
+    return [n for n in waiting(file) if n.provider == provider and not n.what]
+
+
+def name(provider: str, ask: Callable[[str, dict], Any], file: Path | None = None) -> None:
+    """Have a provider's own program put its unnamed suggestions in a few words."""
+    found = unnamed(provider, file)
+    listed = "\n\n".join(f"[{i}] insight: {n.insight}\nadaptation: {n.adaptation}" for i, n in enumerate(found, 1))
+    answer = ask("Below are suggestions on how a person could work with their coding agents better, each with the "
+                 "adaptation their sessions would be told. Put each in a few words for a list. Use no tools.\n\n"
+                 f"number: the suggestion's.\n{SHORT}\n\n{listed}", NAMES_SCHEMA)
+    names = {n.get("number"): _short(n) for n in answer.get("names") or []} if isinstance(answer, dict) else {}
+    record = load(file)
+    for i, n in enumerate(found, 1):
+        if n in record.noticed and names.get(i, {}).get("what"):  # still there: you may have settled it meanwhile
+            record.noticed[record.noticed.index(n)] = replace(n, **names[i])
+    save(record, file)
+
+
+def command(provider: str, root: Path, program: str | None, names: bool = False) -> list[str]:
+    """The look, as a program of its own; `names`: only to name what it found before."""
+    return [sys.executable, "-m", "agentlens.noticing", provider, "--root", str(root), *(["--names"] if names else []),
             *(["--program", program] if program else [])]
 
 
@@ -500,8 +539,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("provider", choices=[providers.CLAUDE, providers.CODEX])
     parser.add_argument("--root", type=Path, required=True, help="Claude Code's transcripts")
     parser.add_argument("--program", help="the claude or codex to run, if not the one found")
+    parser.add_argument("--names", action="store_true", help="only put earlier suggestions in a few words")
     given = parser.parse_args(argv)
     try:
+        if given.names:
+            asks = ask_claude if given.provider == providers.CLAUDE else ask_codex
+            name(given.provider, lambda text, schema: asks(text, schema, given.program))
+            return 0
         if given.provider == providers.CLAUDE:
             found = look(given.provider, lambda since: from_claude(given.root, since),
                          lambda text, schema: ask_claude(text, schema, given.program))
@@ -514,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
                              lambda text, schema: ask_codex(text, schema, given.program))
             finally:
                 reader.close()
-    except RuntimeError as e:
+    except (OSError, ValueError, RuntimeError) as e:
         print(e, file=sys.stderr)
         return 1
     print(len(found))

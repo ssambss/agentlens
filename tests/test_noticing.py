@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,7 +19,7 @@ from agentlens.tui import AdaptationsScreen
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
 FOUND = Noticed("claude", "You say it late.", "Say it first.", "Ask the user first.", [Quote("2026-12-29", "no, I meant")],
-                NOW.isoformat())
+                NOW.isoformat(), what="Ask first", why="It comes late.")
 
 
 def messages(count, sessions=2):
@@ -140,6 +141,23 @@ def test_a_look_that_fails_says_why_and_is_tried_again_the_next_day(isolated_hom
     assert noticing.due("codex", NOW + timedelta(days=1))
 
 
+def test_suggestions_from_before_are_named_by_their_own_providers_program(isolated_home):
+    old, codex = replace(FOUND, what="", why=""), replace(FOUND, provider="codex", insight="Codex's", what="")
+    keep(old, codex)
+    asked = []
+
+    def ask(text, schema):
+        asked.append(text)
+        return {"names": [{"number": 1, "what": "Ask first", "why": "It comes late."}, {"number": 9, "what": "x", "why": "y"}]}
+
+    noticing.name("claude", ask)
+    assert "Codex's" not in asked[0] and noticing.load().noticed == [FOUND, codex]
+    assert noticing.unnamed("claude") == [] and noticing.unnamed("codex") == [codex]
+    data = json.loads(noticing.path().read_text(encoding="utf-8"))  # what a newer agentlens keeps doesn't lose the file
+    noticing.path().write_text(json.dumps({**data, "noticed": [{**n, "later": 1} for n in data["noticed"]]}), encoding="utf-8")
+    assert noticing.load().noticed == [FOUND, codex]
+
+
 def test_codexs_conversations_are_read_whole_through_codex():
     server, now = FakeServer(), datetime.now(timezone.utc)
     items = [item for n in range(400) for item in (typed(f"thing {n}"), replied("Done."))]  # more than the wall shows
@@ -202,9 +220,11 @@ def test_a_lesson_shows_both_wordings_and_is_accepted_as_any_suggestion(projects
         async with app.run_test(size=(140, 50)) as pilot:
             app.push_screen(AdaptationsScreen())
             await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
-            shown = str(app.screen.query_one("#adaptations-list").get_option_at_index(0).prompt)
-            assert all(part in shown for part in ("ask yourself: What do I want?", "began: “which cars”",
-                                                  "moving: “no shifter”", "How do I drive these?", "at once: “how is”"))
+            await pilot.press("d")
+            await until(pilot, lambda: "which cars" in str(app.screen.query_one("#adaptations-full", Static).render()))
+            shown = str(app.screen.query_one("#adaptations-full", Static).render())
+            assert all(part in shown for part in ("Ask yourself before you send\nWhat do I want?", "began: which cars",
+                                                  "moving: no shifter", "How do I drive these?", "Worked at once"))
             await pilot.press("space")
             await until(pilot, lambda: adaptations.load() == [Adaptation("Ask for the goal.", "You start from a fix.")])
 
@@ -213,7 +233,7 @@ def test_a_lesson_shows_both_wordings_and_is_accepted_as_any_suggestion(projects
 
 def test_a_suggestion_is_accepted_changed_first_or_dismissed_for_good(projects, tmp_path, isolated_home):
     app, _, _ = app_with_session(projects, tmp_path, {})
-    second, third = (Noticed("codex", f"You {n}.", "Tip.", f"Do {n}.", [], NOW.isoformat()) for n in ("two", "three"))
+    second, third = (Noticed("codex", f"You {n}.", "Tip.", f"Do {n}.", [], NOW.isoformat(), what=n) for n in ("two", "three"))
     keep(FOUND, second, third)
     adaptations.change(None, Adaptation("Be brief."))
 
@@ -221,12 +241,17 @@ def test_a_suggestion_is_accepted_changed_first_or_dismissed_for_good(projects, 
         async with app.run_test(size=(140, 50)) as pilot:
             app.push_screen(AdaptationsScreen())
             await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
-            shown = str(app.screen.query_one("#adaptations-list").get_option_at_index(0).prompt)
+            listed = str(app.screen.query_one("#adaptations-list").get_option_at_index(1).prompt)
+            assert listed.split("\n") == [f"     {FOUND.what}", f"     {FOUND.why}", ""]  # what and why, and no more
+            details = app.screen.query_one("#adaptations-details")
+            assert not details.display
+            await pilot.press("d")
+            await until(pilot, lambda: details.display)
+            shown = str(app.screen.query_one("#adaptations-full", Static).render())
             assert all(part in shown for part in (FOUND.insight, FOUND.tip, FOUND.adaptation, "no, I meant", "Claude Code"))
-            assert "isn't looking" in str(app.screen.query_one("#adaptations-head", Static).render())
             assert "Ask the user" not in adaptations.instruction()  # nobody is told until you accept it
             await pilot.press("space")
-            await until(pilot, lambda: adaptations.load()[1:] == [Adaptation(FOUND.adaptation, FOUND.insight)])
+            await until(pilot, lambda: adaptations.load()[1:] == [Adaptation(FOUND.adaptation, FOUND.why, name=FOUND.what)])
             await pilot.press("enter")
             await until(pilot, lambda: app.screen.editing)
             app.screen.query_one("#adaptations-text", Input).value = "Do it my way."

@@ -765,7 +765,8 @@ describe the end result late. They're personal. agentlens comes with none and ad
 they stay in `~/.agentlens/adaptations.yaml` on your computer, and an export of the settings leaves
 them out.
 
-Open them with Yours… next to Adaptations in the settings, or from the command palette: `space`
+Open them with Yours… next to Adaptations in the settings, or from the command palette. Each shows
+what it does and why, a line each, and `d` shows the one you're on in full, below the list. `space`
 switches one on or off, `enter` changes it, `n` writes one and `x` deletes it. A session gets a
 change when its program next starts. Where one differs from what agentlens tells sessions anyway, as
 with the journey, yours counts. A coordinator's lead gets them too, since it's the one that talks to
@@ -774,8 +775,8 @@ you; the sessions doing its tasks, and tasks handed over, don't.
 agentlens can also suggest them. With "Notice how I could work better" on (settings, next to
 Adaptations), it reads what you typed to your sessions in the last month, about once a week and once
 you've written at least 40 messages since the last time, and looks for patterns that cost you
-something: a round trip, rework, a wait. What it finds comes first in the list, each with the
-messages that show it, what you could do yourself, and what sessions would be told. `space` accepts
+something: a round trip, rework, a wait. What it finds comes first in the list, and `d` shows
+the messages behind it, what you could do yourself, and what sessions would be told. `space` accepts
 one, `enter` lets you change it first, `x` dismisses it for good. Quotes are checked against what you
 wrote, and a pattern without at least three, from two sessions, is dropped. Your Claude Code sessions
 are read by your `claude` and your Codex ones by your `codex`, never the other way round, and both

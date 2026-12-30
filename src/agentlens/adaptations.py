@@ -32,6 +32,7 @@ class Adaptation:
     text: str  # what sessions are told
     why: str = ""  # what it's there for, for you: sessions aren't told
     on: bool = True
+    name: str = ""  # what it does in a few words, for the list; empty, the start of the text stands in
 
 
 class Unreadable(ValueError):
@@ -58,7 +59,8 @@ def load(file: Path | None = None) -> list[Adaptation]:
         return []
     if not isinstance(data, list):
         raise Unreadable(f"{file.name} isn't a list of adaptations.")
-    found = [Adaptation(_line(d.get("text")), _line(d.get("why")), d.get("on") is not False)
+    found = [Adaptation(_line(d.get("text")), _line(d.get("why")), d.get("on") is not False,
+                        _line(d.get("name")))
              for d in data if isinstance(d, dict)]
     return [a for a in found if a.text]
 

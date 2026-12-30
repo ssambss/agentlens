@@ -4,36 +4,49 @@ one. What you do here is saved at once.
 
 What agentlens noticed by itself (agentlens.noticing) comes first, as suggestions with the messages that led to them:
 space accepts one as it is, Enter lets you change it first, x dismisses it for good.
+
+The list has only what and why, a line each. d shows the one you're on in full, below it.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.containers import VerticalScroll
 from textual.widgets import Header, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from agentlens import adaptations, keys as keys_mod, noticing, providers
+from agentlens import adaptations, noticing, providers
 from agentlens.adaptations import Adaptation
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind
 from agentlens.noticing import Noticed
 from agentlens.textbox import TextInput
-from agentlens.tui_settings import tilde
+
+
+def _first(text: str) -> str:
+    """Its first sentence: the list cuts it to a line."""
+    return re.split(r"(?<=[.:?!])\s", text, maxsplit=1)[0]
 
 
 class AdaptationsScreen(PacedScreen):
     TITLE = "Your adaptations"
     SUB_TITLE = ""
-    BINDINGS = [Binding("escape", "back", "Back"), bind("adaptation-switch", "switch", "On or off"),
-                bind("adaptation-add", "add", "Write one"), bind("adaptation-delete", "delete", "Delete")]
+    BINDINGS = [Binding("escape", "back", "Back"), bind("adaptation-switch", "switch", "Accept, on or off"),
+                bind("adaptation-details", "details", "Details"),
+                bind("adaptation-add", "add", "Write one"), bind("adaptation-delete", "delete", "Dismiss, delete")]
     DEFAULT_CSS = """
     #adaptations-head { padding: 0 1; }
-    #adaptations-list { height: 1fr; }
+    #adaptations-list { height: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
+    #adaptations-list > .option-list--option-highlighted, #adaptations-list:focus > .option-list--option-highlighted {
+        color: $foreground; background: $primary 20%; text-style: none; }
+    #adaptations-list > .option-list--option-disabled { color: $primary; }
+    #adaptations-details { height: auto; max-height: 60%; border-top: solid $primary; padding: 0 1; }
     """
 
     def __init__(self) -> None:
@@ -43,6 +56,7 @@ class AdaptationsScreen(PacedScreen):
         self.accepting: Noticed | None = None  # the one the boxes are to accept, once you've changed it
         self.broken = ""  # why the file can't be read
         self.editing = False
+        self.details = False  # whether the one you're on shows in full
         self.old: Adaptation | None = None  # the one the boxes change; None, they write a new one
 
     def compose(self) -> ComposeResult:
@@ -51,6 +65,8 @@ class AdaptationsScreen(PacedScreen):
         yield Header(show_clock=True)
         yield Static(id="adaptations-head")
         yield OptionList(id="adaptations-list")
+        with VerticalScroll(id="adaptations-details"):
+            yield Static(id="adaptations-full")
         yield TextInput(id="adaptations-text", placeholder="What sessions should do, like: say first what I'll be able "
                                                            "to do when it's done")
         yield TextInput(id="adaptations-why", placeholder="Why, for you (sessions aren't told). Enter saves both, Esc "
@@ -63,7 +79,7 @@ class AdaptationsScreen(PacedScreen):
         self.query_one("#adaptations-list", OptionList).focus()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if action in ("add", "switch", "delete"):  # in the boxes, the keys type
+        if action in ("add", "switch", "delete", "details"):  # in the boxes, the keys type
             return not self.editing and not self.broken and (action == "add" or bool(self.suggested or self.listed))
         return True
 
@@ -74,90 +90,112 @@ class AdaptationsScreen(PacedScreen):
             self.listed, self.broken = [], str(e)
         record = noticing.load()
         self.suggested = [] if self.broken else [n for n in record.noticed if n.state == noticing.NEW]
-        head = Text("How agentlens adapts to you\n", style="bold")
-        head.append("What the sessions it runs are told because of how you work, and why. They're yours alone: "
-                    "agentlens comes with none, adds none without you, and an export of the settings leaves them out. A "
-                    "session gets a change when its program next starts.", style="dim")
-        head.append(f"\n{keys_mod.name('adaptation-switch')} switches the one you're on, Enter changes it, "
-                    f"{keys_mod.name('adaptation-add')} writes one, {keys_mod.name('adaptation-delete')} deletes it. "
-                    f"Kept in {tilde(adaptations.path())}.", style="dim")
-        if self.suggested:
-            head.append(f"\nSuggestions come first. {keys_mod.name('adaptation-switch')} accepts the one you're on, Enter "
-                        f"lets you change it first, {keys_mod.name('adaptation-delete')} dismisses it for good. No "
-                        "session is told about one until you accept it.")
-        head.append(f"\n{self._looks(record)}", style="dim")
-        if self.broken:
-            head.append(f"\n{self.broken} Fix it in the file: nothing is changed here until then.", style="bold")
-        elif not self.listed and not self.suggested:
-            head.append("\nNone yet.", style="dim")
-        self.query_one("#adaptations-head", Static).update(head)
+        self.query_one("#adaptations-head", Static).update(self._head(record))
         listing = self.query_one("#adaptations-list", OptionList)
-        was = listing.highlighted
+        was = self._at()
         listing.clear_options()
-        rows = [*map(self._suggestion, self.suggested), *map(self._shown, self.listed)]
-        listing.add_options([Option(text, id=str(i)) for i, text in enumerate(rows)])
+        rows = [self._row("", n.what or n.adaptation, n.why or n.insight) for n in self.suggested]
+        rows += [self._row("on" if a.on else "off", a.name or a.text, a.why) for a in self.listed]
+        options = [Option(text, id=str(i)) for i, text in enumerate(rows)]
+        if self.suggested:
+            options.insert(len(self.suggested), Option(self._heading("In use" if self.listed else ""), disabled=True))
+            options.insert(0, Option(self._heading("Suggested"), disabled=True))
+        listing.add_options(options)
         listing.display = bool(rows)
         if rows:
-            listing.highlighted = min(was or 0, len(rows) - 1)
+            listing.highlighted = listing.get_option_index(str(min(was or 0, len(rows) - 1)))
+        self._paint_details()
         self.refresh_bindings()
 
-    def _looks(self, record: noticing.Record) -> str:
-        """When agentlens last looked for suggestions, and what stopped it."""
-        config = self.app.config
-        if not config.notice:
-            return "agentlens isn't looking for suggestions: that's next to Adaptations in the settings."
-        said = []
-        for provider in config.providers:
-            looked, failed = record.looked.get(provider), record.failed.get(provider)
-            tried = record.tried.get(provider)
-            when = (f"last read {looked[:10]}" if looked else "too few messages from you yet, or being read now"
-                    if tried and not failed else "not read yet")
-            said.append(f"{providers.get(provider).name}: {when}" + (f" (the last try failed: {failed})" if failed else ""))
-        return "Looking for suggestions about once a week. " + "; ".join(said) + "."
+    def _head(self, record: noticing.Record) -> Text:
+        if self.broken:
+            return Text(f"{self.broken} Fix it in the file: nothing is changed here until then.", style="bold")
+        head = Text("What your sessions are told because of how you work. Enter changes the one you're on.", style="dim")
+        if not self.listed and not self.suggested:
+            head.append(" None yet.")
+        for provider in self.app.config.providers if self.app.config.notice else ():
+            if failed := record.failed.get(provider):
+                head.append(f"\nLooking for suggestions in {providers.get(provider).name} failed: {failed}")
+        return head
 
     @staticmethod
-    def _suggestion(n: Noticed) -> Text:
-        text = Text("[suggested]  ", style="bold")
-        text.append(n.insight)
-        if n.cases:
-            return AdaptationsScreen._lesson(text, n)
-        text.append(f"\n      You could: {n.tip}\n      Sessions would be told: {n.adaptation}", style="not bold")
-        text.append(f"\n      From what you wrote in {providers.get(n.provider).name}:", style="not bold dim")
-        for quote in n.quotes:
-            text.append(f"\n        {quote.at}  “{quote.text}”", style="not bold dim")
-        text.append("\n")
+    def _heading(text: str) -> Text:
+        return Text(text, style="bold")
+
+    @staticmethod
+    def _row(state: str, what: str, why: str) -> Text:
+        """What and why, a line each: the rest is a key away."""
+        text = Text(f"{state:<5}", style="dim" if state == "off" else "bold")
+        text.append(_first(what), style="not bold dim" if state == "off" else "bold")
+        text.append(f"\n     {_first(why) or 'No reason given'}\n", style="not bold dim")
         return text
 
+    def _paint_details(self) -> None:
+        """The one you're on in full, while you want to see it."""
+        n, a = self._suggested_on(), self._on()
+        box = self.query_one("#adaptations-details", VerticalScroll)
+        box.display = self.details and not self.editing and (n is not None or a is not None)
+        if box.display:
+            self.query_one("#adaptations-full", Static).update(self._full(n) if n else self._own(a))
+            box.scroll_home(animate=False)
+
     @staticmethod
-    def _lesson(text: Text, n: Noticed) -> Text:
-        """One on how you frame things: your first wording, the one that got it moving, and a better first one."""
-        text.append(f"\n      Before you send, ask yourself: {n.tip}", style="bold")
-        text.append(f"\n      Sessions would be told: {n.adaptation}", style="not bold")
-        text.append(f"\n      From what you wrote in {providers.get(n.provider).name}:", style="not bold dim")
+    def _part(text: Text, label: str, body: str) -> None:
+        text.append(f"{label}\n", style="bold")
+        text.append(f"{body}\n\n")
+
+    def _own(self, a: Adaptation) -> Text:
+        text = Text()
+        self._part(text, "Sessions are told", a.text)
+        self._part(text, "Why", a.why or "No reason given")
+        return text
+
+    def _full(self, n: Noticed) -> Text:
+        text = Text()
+        self._part(text, "Why", n.insight)
+        self._part(text, "Ask yourself before you send" if n.cases else "What you could do", n.tip)
+        self._part(text, "Sessions would be told", n.adaptation)
+        said = providers.get(n.provider).name
         for case in n.cases:
-            text.append(f"\n        {case.at}  You began: “{case.first}”", style="not bold dim")
-            text.append(f"\n          What got it moving: “{case.turn}”", style="not bold dim")
-            text.append(f"\n          It could have begun: {case.better}", style="not bold")
-        for quote in n.quotes:
-            text.append(f"\n        {quote.at}  Worked at once: “{quote.text}”", style="not bold dim")
-        text.append("\n")
+            text.append(f"From {said}, {case.at}\n", style="bold")
+            for label, words in (("You began", case.first), ("Got it moving", case.turn), ("Better start", case.better)):
+                text.append(f"{label}: ", style="dim")
+                text.append(f"{words}\n")
+            text.append("\n")
+        if n.quotes:
+            text.append("Worked at once\n" if n.cases else f"What you wrote in {said}\n", style="bold")
+            for quote in n.quotes:
+                text.append(f"{quote.at}  ", style="dim")
+                text.append(f"{quote.text}\n")
         return text
 
-    @staticmethod
-    def _shown(a: Adaptation) -> Text:
-        text = Text("[on]  " if a.on else "[off] ", style="bold" if a.on else "dim")
-        text.append(a.text, style="not bold" if a.on else "dim")
-        text.append(f"\n      Why: {a.why or 'not said'}\n", style="not bold dim")
-        return text
+    def _at(self) -> int | None:
+        """Which one you're on: the suggestions, then your adaptations."""
+        listing = self.query_one("#adaptations-list", OptionList)
+        if listing.highlighted is None:
+            return None
+        found = listing.get_option_at_index(listing.highlighted).id
+        return int(found) if found is not None else None
+
+    @on(OptionList.OptionHighlighted, "#adaptations-list")
+    def _moved(self) -> None:
+        self._paint_details()
+
+    def action_details(self) -> None:
+        self.details = not self.details
+        self._paint_details()
 
     def _on(self) -> Adaptation | None:
-        at = self.query_one("#adaptations-list", OptionList).highlighted
-        at = -1 if at is None else at - len(self.suggested)
+        at = -1 if (at := self._at()) is None else at - len(self.suggested)
         return self.listed[at] if 0 <= at < len(self.listed) else None
 
     def _suggested_on(self) -> Noticed | None:
-        at = self.query_one("#adaptations-list", OptionList).highlighted
+        at = self._at()
         return self.suggested[at] if at is not None and at < len(self.suggested) else None
+
+    @staticmethod
+    def _offered(n: Noticed) -> Adaptation:
+        return Adaptation(n.adaptation, n.why or n.insight, name=n.what)
 
     def _accept(self, n: Noticed, a: Adaptation) -> bool:
         if not self._change(None, a):
@@ -184,7 +222,7 @@ class AdaptationsScreen(PacedScreen):
 
     def action_switch(self) -> None:
         if (n := self._suggested_on()) is not None:
-            self._accept(n, Adaptation(n.adaptation, n.insight))
+            self._accept(n, self._offered(n))
         elif (a := self._on()) is not None:
             self._change(a, replace(a, on=not a.on))
 
@@ -193,15 +231,15 @@ class AdaptationsScreen(PacedScreen):
             self._settle(n, noticing.DISMISSED)
             self.notify("It won't be suggested again.", title="Suggestion dismissed", timeout=4)
         elif (a := self._on()) is not None and self._change(a, None):
-            self.notify(a.text, title="Adaptation deleted", timeout=4)
+            self.notify(a.name or _first(a.text), title="Adaptation deleted", timeout=4)
 
     def action_add(self) -> None:
         self._open(None)
 
     @on(OptionList.OptionSelected, "#adaptations-list")
-    def _picked(self, event: OptionList.OptionSelected) -> None:
+    def _picked(self) -> None:
         if (n := self._suggested_on()) is not None:
-            self._open(Adaptation(n.adaptation, n.insight), n)
+            self._open(self._offered(n), n)
         else:
             self._open(self._on())
 
@@ -216,6 +254,8 @@ class AdaptationsScreen(PacedScreen):
         self.editing = shown
         for box in self.query(TextInput):
             box.display = shown
+        if self.is_mounted:
+            self._paint_details()
         self.refresh_bindings()
 
     @on(Input.Submitted, "#adaptations-text")
@@ -230,7 +270,9 @@ class AdaptationsScreen(PacedScreen):
             self.notify("Say what sessions should do, or press Esc.", timeout=4)
             self.query_one("#adaptations-text", TextInput).focus()
             return
-        now = Adaptation(text, why, self.old.on if self.old else True)
+        was = self._offered(self.accepting) if self.accepting else self.old
+        # Its few words go with the text they were for: change that, and the start of yours stands in.
+        now = Adaptation(text, why, was.on if was else True, was.name if was and was.text == text else "")
         if self._accept(self.accepting, now) if self.accepting else self._change(self.old, now):
             self._close()
 
