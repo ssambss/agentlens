@@ -64,6 +64,8 @@ SCHEMA = {
         "properties": {
             "what": {"type": "string"},
             "why": {"type": "string"},
+            "example": {"type": "string"},
+            "then": {"type": "string"},
             "insight": {"type": "string"},
             "tip": {"type": "string"},
             "adaptation": {"type": "string"},
@@ -72,7 +74,7 @@ SCHEMA = {
                 "properties": {"message": {"type": "integer"}, "quote": {"type": "string"}},
                 "required": ["message", "quote"], "additionalProperties": False}},
         },
-        "required": ["what", "why", "insight", "tip", "adaptation", "evidence"], "additionalProperties": False}}},
+        "required": ["what", "why", "example", "then", "insight", "tip", "adaptation", "evidence"], "additionalProperties": False}}},
     "required": ["found"],
     "additionalProperties": False,
 }
@@ -80,8 +82,13 @@ SCHEMA = {
 SHORT = """\
 what: the adaptation as an order to the session, in at most 8 words, the person being "the user" or "their", like \
 "Say back the rule behind an example".
-why: what the person does that it's there for, in at most 14 words, to them as "you", like "You give one case, and the \
-rule comes a message later". The habit, not the benefit."""
+why: what happens now, in at most 16 plain words, to them as "you", like "You ask for one small change, and what you \
+really meant comes a message later". Say who does what, so it makes sense with nothing else read: no abstract words such \
+as framing, principle, round or context. What happens, not the benefit.
+example, then: one moment that shows it, copied exactly from the quotes of the evidence, at most 14 words each. \
+example: what they wrote. then: what they wrote later that got it moving, empty when there's no such message. Pick the \
+moment, and the part of each message, whose words alone show it to somebody who has forgotten the conversation: put \
+side by side, the two should make plain what the first left out."""
 
 ASK = f"""\
 agentlens runs this for the user, who turned on "Notice how I could work better" in its settings. Below are messages \
@@ -125,9 +132,10 @@ FRAMING_SCHEMA = _object(
     stuck={"type": "array", "items": _object(first=_NUMBER, first_quote=_TEXT, turn=_NUMBER, turn_quote=_TEXT,
                                              better=_TEXT)},
     straight={"type": "array", "items": _object(message=_NUMBER, quote=_TEXT)},
-    what=_TEXT, why=_TEXT, learning=_TEXT, ask_yourself=_TEXT, adaptation=_TEXT)
+    what=_TEXT, why=_TEXT, example=_TEXT, then=_TEXT, learning=_TEXT, ask_yourself=_TEXT, adaptation=_TEXT)
 
-NAMES_SCHEMA = _object(names={"type": "array", "items": _object(number=_NUMBER, what=_TEXT, why=_TEXT)})
+NAMES_SCHEMA = _object(names={"type": "array", "items": _object(number=_NUMBER, what=_TEXT, why=_TEXT, example=_TEXT,
+                                                                 then=_TEXT)})
 
 FRAMING = f"""\
 agentlens runs this for the user, who turned on "Notice how I could work better" in its settings. Below are messages \
@@ -196,7 +204,8 @@ class Noticed:
     cases: list[Case] = field(default_factory=list)  # a lesson on how you frame things has these, and its `tip` is a
     # question to ask yourself; its quotes are of framings that worked at once
     what: str = ""  # its adaptation in a few words, and
-    why: str = ""  # why it's worth it: all the list shows of it
+    why: str = ""  # what happens now, and
+    like: str = ""  # a moment of yours that shows it: all the list has of it
 
 
 @dataclass
@@ -378,8 +387,21 @@ def _quoted(number: Any, quote: Any, said: list[Said]) -> Quote | None:
     return None
 
 
-def _short(item: dict) -> dict[str, str]:
-    return {key: " ".join(str(item.get(key) or "").split())[:160] for key in ("what", "why")}
+def _in_short(n: Noticed, item: dict) -> Noticed:
+    """With the few words the list has of it. Its example is checked too: what isn't in its quotes gives way to one."""
+    what, why, example, then = (" ".join(str(item.get(key) or "").split())[:160]
+                                for key in ("what", "why", "example", "then"))
+    began = [case.first for case in n.cases] or [quote.text for quote in n.quotes]
+
+    def yours(text: str, among: list[str]) -> bool:
+        return bool(_plain(text)) and any(_plain(text) in _plain(quote) for quote in among)
+
+    if not yours(example, began):
+        example, then = (began or [""])[0], n.cases[0].turn if n.cases else ""
+    elif not yours(then, [case.turn for case in n.cases if yours(example, [case.first])]):
+        then = ""
+    like = f"“{example}”" + (f" → “{then}”" if then else "") if example else ""
+    return replace(n, what=what, why=why, like=like)
 
 
 def lesson(answer: Any, said: list[Said], provider: str, now: datetime, before: Iterable[Noticed] = ()) -> list[Noticed]:
@@ -399,8 +421,8 @@ def lesson(answer: Any, said: list[Said], provider: str, now: datetime, before: 
     if not all(texts) or len(texts[2]) > adaptations.CHARS or len(cases) < CASES:
         return []
     worked = [q for s in answer.get("straight") or [] if (q := _quoted(s.get("message"), s.get("quote"), said))]
-    return [Noticed(provider, *texts, worked[:2], now.isoformat(), cases=list(cases.values())[:4],
-                    shared=not names_a_project(texts[2], (s.cwd for s in said)), **_short(answer))]
+    return [_in_short(Noticed(provider, *texts, worked[:2], now.isoformat(), cases=list(cases.values())[:4],
+                    shared=not names_a_project(texts[2], (s.cwd for s in said))), answer)]
 
 
 def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[Noticed]:
@@ -415,8 +437,8 @@ def proven(answer: Any, said: list[Said], provider: str, now: datetime) -> list[
                 quotes.setdefault(e["message"], quote)
         if (all(texts) and len(texts[2]) <= adaptations.CHARS and len(quotes) >= OCCASIONS
                 and len({said[n - 1].session for n in quotes}) >= SESSIONS):
-            found.append(Noticed(provider, *texts, list(quotes.values()), now.isoformat(),
-                                 shared=not names_a_project(texts[2], (s.cwd for s in said)), **_short(item)))
+            found.append(_in_short(Noticed(provider, *texts, list(quotes.values()), now.isoformat(),
+                                 shared=not names_a_project(texts[2], (s.cwd for s in said))), item))
     return found[:MOST_FOUND]
 
 
@@ -509,21 +531,24 @@ def look(provider: str, said: Callable[[datetime], list[Said]], ask: Callable[[s
 
 def unnamed(provider: str, file: Path | None = None) -> list[Noticed]:
     """Suggestions found before they came with a few words for the list."""
-    return [n for n in waiting(file) if n.provider == provider and not n.what]
+    return [n for n in waiting(file) if n.provider == provider and not (n.what and n.like)]
 
 
 def name(provider: str, ask: Callable[[str, dict], Any], file: Path | None = None) -> None:
     """Have a provider's own program put its unnamed suggestions in a few words."""
     found = unnamed(provider, file)
-    listed = "\n\n".join(f"[{i}] insight: {n.insight}\nadaptation: {n.adaptation}" for i, n in enumerate(found, 1))
+    listed = "\n\n".join("\n".join([
+        f"[{i}] insight: {n.insight}", f"adaptation: {n.adaptation}", "quotes of the evidence:",
+        *(f"- first: {case.first} | later: {case.turn}" for case in n.cases),
+        *(f"- {quote.text}" for quote in n.quotes if not n.cases)]) for i, n in enumerate(found, 1))
     answer = ask("Below are suggestions on how a person could work with their coding agents better, each with the "
                  "adaptation their sessions would be told. Put each in a few words for a list. Use no tools.\n\n"
                  f"number: the suggestion's.\n{SHORT}\n\n{listed}", NAMES_SCHEMA)
-    names = {n.get("number"): _short(n) for n in answer.get("names") or []} if isinstance(answer, dict) else {}
+    names = {n.get("number"): n for n in answer.get("names") or []} if isinstance(answer, dict) else {}
     record = load(file)
     for i, n in enumerate(found, 1):
         if n in record.noticed and names.get(i, {}).get("what"):  # still there: you may have settled it meanwhile
-            record.noticed[record.noticed.index(n)] = replace(n, **names[i])
+            record.noticed[record.noticed.index(n)] = _in_short(n, names[i])
     save(record, file)
 
 

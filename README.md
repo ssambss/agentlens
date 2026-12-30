@@ -766,7 +766,8 @@ they stay in `~/.agentlens/adaptations.yaml` on your computer, and an export of 
 them out.
 
 Open them with Yours… next to Adaptations in the settings, or from the command palette. Each shows
-what it does and why, a line each, and `d` shows the one you're on in full, below the list. `space`
+what it does and why, a line each, a suggestion with one example from your own messages, and `d`
+shows the one you're on in full, below the list. `space`
 switches one on or off, `enter` changes it, `n` writes one and `x` deletes it. A session gets a
 change when its program next starts. Where one differs from what agentlens tells sessions anyway, as
 with the journey, yours counts. A coordinator's lead gets them too, since it's the one that talks to

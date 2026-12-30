@@ -19,7 +19,8 @@ from agentlens.tui import AdaptationsScreen
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
 FOUND = Noticed("claude", "You say it late.", "Say it first.", "Ask the user first.", [Quote("2026-12-29", "no, I meant")],
-                NOW.isoformat(), what="Ask first", why="It comes late.")
+                NOW.isoformat(), what="Ask first", why="It comes late.",
+                like="“no, I meant”")
 
 
 def messages(count, sessions=2):
@@ -82,6 +83,11 @@ def test_a_lesson_on_framing_needs_two_turns_of_your_own_you_havent_been_shown(i
     assert [(c.first, c.turn) for c in found.cases] == [("I meant thing 0", "I meant thing 2"),
                                                        ("I meant thing 1", "I meant thing 3")]
     assert [q.text for q in found.quotes] == ["thing 4"] and found.tip == "What do I want?" and found.shared
+    assert found.like == "“I meant thing 0” → “I meant thing 2”"  # nothing given for it: the first case
+    (short,) = kept({**framed((1, 3), (2, 4)), "what": "Ask", "why": "x", "example": "meant thing 1", "then": "thing 3"})
+    assert short.like == "“meant thing 1” → “thing 3”"
+    (short,) = kept({**framed((1, 3), (2, 4)), "example": "meant thing 1", "then": "thing 2"})  # another case's
+    assert short.like == "“meant thing 1”"
     assert kept(framed((1, 3))) == []  # once
     assert kept(framed((1, 3), (3, 1))) == []  # it got moving before it was asked
     assert kept(framed((1, 3), (2, 3))) == []  # in another session
@@ -142,13 +148,14 @@ def test_a_look_that_fails_says_why_and_is_tried_again_the_next_day(isolated_hom
 
 
 def test_suggestions_from_before_are_named_by_their_own_providers_program(isolated_home):
-    old, codex = replace(FOUND, what="", why=""), replace(FOUND, provider="codex", insight="Codex's", what="")
+    old, codex = replace(FOUND, what="", why="", like=""), replace(FOUND, provider="codex", insight="Codex's", what="")
     keep(old, codex)
     asked = []
 
     def ask(text, schema):
         asked.append(text)
-        return {"names": [{"number": 1, "what": "Ask first", "why": "It comes late."}, {"number": 9, "what": "x", "why": "y"}]}
+        return {"names": [{"number": 1, "what": "Ask first", "why": "It comes late.",
+                           "example": "I never wrote this", "then": ""}, {"number": 9, "what": "x", "why": "y"}]}
 
     noticing.name("claude", ask)
     assert "Codex's" not in asked[0] and noticing.load().noticed == [FOUND, codex]
@@ -214,12 +221,15 @@ def test_it_looks_only_when_its_on_and_only_at_the_providers_you_show(projects, 
 def test_a_lesson_shows_both_wordings_and_is_accepted_as_any_suggestion(projects, tmp_path, isolated_home):
     app, _, _ = app_with_session(projects, tmp_path, {})
     keep(Noticed("claude", "You start from a fix.", "What do I want?", "Ask for the goal.", [Quote("2026-12-29", "how is")],
-                 NOW.isoformat(), cases=[Case("2026-12-28", "which cars", "no shifter", "How do I drive these?")]))
+                 NOW.isoformat(), cases=[Case("2026-12-28", "which cars", "no shifter", "How do I drive these?")],
+                 like="“which cars” → “no shifter”"))
 
     async def go():
         async with app.run_test(size=(140, 50)) as pilot:
             app.push_screen(AdaptationsScreen())
             await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
+            listed = str(app.screen.query_one("#adaptations-list").get_option_at_index(1).prompt)
+            assert listed.split("\n")[2:] == ["     Like: “which cars”", "     Then: “no shifter”", ""]
             await pilot.press("d")
             await until(pilot, lambda: "which cars" in str(app.screen.query_one("#adaptations-full", Static).render()))
             shown = str(app.screen.query_one("#adaptations-full", Static).render())
@@ -242,7 +252,7 @@ def test_a_suggestion_is_accepted_changed_first_or_dismissed_for_good(projects, 
             app.push_screen(AdaptationsScreen())
             await until(pilot, lambda: isinstance(app.screen, AdaptationsScreen) and app.screen.suggested)
             listed = str(app.screen.query_one("#adaptations-list").get_option_at_index(1).prompt)
-            assert listed.split("\n") == [f"     {FOUND.what}", f"     {FOUND.why}", ""]  # what and why, and no more
+            assert listed.split("\n") == [f"     {FOUND.what}", f"     {FOUND.why}", f"     Like: {FOUND.like}", ""]
             details = app.screen.query_one("#adaptations-details")
             assert not details.display
             await pilot.press("d")

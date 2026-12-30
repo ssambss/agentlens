@@ -5,7 +5,7 @@ one. What you do here is saved at once.
 What agentlens noticed by itself (agentlens.noticing) comes first, as suggestions with the messages that led to them:
 space accepts one as it is, Enter lets you change it first, x dismisses it for good.
 
-The list has only what and why, a line each. d shows the one you're on in full, below it.
+The list has only what and why, a line each, and for a suggestion one moment of yours that shows it. d shows the one you're on in full, below it.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ class AdaptationsScreen(PacedScreen):
         listing = self.query_one("#adaptations-list", OptionList)
         was = self._at()
         listing.clear_options()
-        rows = [self._row("", n.what or n.adaptation, n.why or n.insight) for n in self.suggested]
+        rows = [self._row("", n.what or n.adaptation, n.why or n.insight, n.like) for n in self.suggested]
         rows += [self._row("on" if a.on else "off", a.name or a.text, a.why) for a in self.listed]
         options = [Option(text, id=str(i)) for i, text in enumerate(rows)]
         if self.suggested:
@@ -123,11 +123,16 @@ class AdaptationsScreen(PacedScreen):
         return Text(text, style="bold")
 
     @staticmethod
-    def _row(state: str, what: str, why: str) -> Text:
-        """What and why, a line each: the rest is a key away."""
+    def _row(state: str, what: str, why: str, like: str = "") -> Text:
+        """What and why, a line each, and for a suggestion a moment that shows it: the rest is a key away."""
         text = Text(f"{state:<5}", style="dim" if state == "off" else "bold")
         text.append(_first(what), style="not bold dim" if state == "off" else "bold")
-        text.append(f"\n     {_first(why) or 'No reason given'}\n", style="not bold dim")
+        text.append(f"\n     {_first(why) or 'No reason given'}\n", style="not bold")
+        if like:
+            first, _, then = like.partition(" → ")
+            text.append(f"     Like: {first}\n", style="not bold dim")
+            if then:
+                text.append(f"     Then: {then}\n", style="not bold dim")
         return text
 
     def _paint_details(self) -> None:
