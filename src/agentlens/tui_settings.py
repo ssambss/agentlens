@@ -16,12 +16,12 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
-from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file
+from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file, setups
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
 from agentlens import coordinator as coordinator_mod, exchange, noticing, tasks as tasks_mod, workers as workers_mod
@@ -31,6 +31,7 @@ from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
 from agentlens.tui_keys import KeysScreen
 
 OWN_COLORS = "own"  # the colours option for colours you picked one by one, or set in the file
+OWN_SETUP = "own"  # the setup option for a mix of your own, from the switches under Advanced
 OWN_KEYS = "own"  # the keys option for keys you changed one by one
 AUTO_EDITOR = ""  # the editor option for $VISUAL, $EDITOR or the first one installed
 OWN_EDITOR = "own"  # the editor option for a command of your own
@@ -82,7 +83,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     # until you ask for it (and shows while they're on, to turn them off).
     BINDINGS = [Binding("escape", "close", "Close"), keys_mod.binding("settings", "close", "Close"),
                 Binding("ctrl+d", "show_findings", "Findings and advice", show=False)]
-    AUTO_FOCUS = "#set-theme"  # not the app's: there are no session panes here
+    AUTO_FOCUS = "#set-setup"  # not the app's: there are no session panes here
 
     def __init__(self) -> None:
         super().__init__()
@@ -90,6 +91,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._transfer_path = tilde(settings_file.default_path())
         self._transfer_note = TRANSFER_NOTE
         self._replacing: Path | None = None  # a file that isn't an export, to replace if you press Export again
+        self._own_setup: dict[str, Any] | None = None  # your own mix, to go back to after trying a setup
+        self._advanced: bool | None = None  # whether the switches show, once you've said; kept as the screen redraws
         self._listed: list[str] = []  # the projects there are to pick from for who does their tasks
 
     @property
@@ -128,6 +131,13 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield Label(Text("Settings", style="bold"))
             yield Static(Text(f"Saved as you change them, in {tilde(cfg.path or config_mod.config_path())}",
                               style="dim"))
+
+            yield Label("How much agentlens does for you", classes="settings-section")
+            if setups.of(cfg) is None:
+                self._own_setup = setups.current(cfg)
+            yield row("Setup", Select(self._setup_choices(), value=setups.of(cfg) or OWN_SETUP, allow_blank=False,
+                                      compact=True, id="set-setup"))
+            yield Static(id="set-setup-note", classes="settings-note")
 
             yield Label("Look", classes="settings-section")
             yield row("Theme", Select(themes, value=app.theme, allow_blank=False, compact=True, id="set-theme"))
@@ -191,164 +201,170 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                       Button("Change a key…", compact=True, id="set-keys-list"))
             yield Static(id="set-keys-note", classes="settings-note")
 
-            yield Label("Experimental", classes="settings-section")
-            switch = [
-                row("Screens", Checkbox("Findings and advice", cfg.findings_and_advice, compact=True,
-                                        id="set-findings")),
-                Static(f"Report ({keys_mod.name('report')}), Profile ({keys_mod.name('profile')}), Rules "
-                       f"({keys_mod.name('rules')}) and Advice ({keys_mod.name('advise')}): what your history "
-                       "says about how you work, and advice from Claude on it. Early versions.",
-                       classes="settings-note"),
-            ]
-            for widget in switch:
-                widget.add_class("findings-switch")
-                widget.display = cfg.findings_and_advice
-                yield widget
-            yield row("Sessions from", Select([(label, picked) for picked, label in providers.choices().items()],
-                                              value=tuple(cfg.providers), allow_blank=False, compact=True,
-                                              id="set-providers"))
-            for p in self._others():
-                own = row(p.name, TextInput(cfg.program(p.id) or "", placeholder=f"empty: {p.found}", compact=True,
-                                            id=f"set-{p.id}-path", classes="set-program"), id=f"set-{p.id}-own")
-                own.display = cfg.shows(p.id)
+            yield Label("Advanced", classes="settings-section")
+            yield row("Switches", Button("", compact=True, id="set-advanced-toggle"))
+            yield Static("Each feature a setup turns on, by itself, and what no setup does: Codex's sessions, tasks from "
+                         "other programs, and suggestions from how you work. Most are experimental.",
+                         classes="settings-note")
+            # Closed while a setup says it all. Open on a mix of your own, or as you left it here.
+            with Vertical(id="set-advanced"):
+                switch = [
+                    row("Screens", Checkbox("Findings and advice", cfg.findings_and_advice, compact=True,
+                                            id="set-findings")),
+                    Static(f"Report ({keys_mod.name('report')}), Profile ({keys_mod.name('profile')}), Rules "
+                           f"({keys_mod.name('rules')}) and Advice ({keys_mod.name('advise')}): what your history "
+                           "says about how you work, and advice from Claude on it. Early versions.",
+                           classes="settings-note"),
+                ]
+                for widget in switch:
+                    widget.add_class("findings-switch")
+                    widget.display = cfg.findings_and_advice
+                    yield widget
+                yield row("Sessions from", Select([(label, picked) for picked, label in providers.choices().items()],
+                                                  value=tuple(cfg.providers), allow_blank=False, compact=True,
+                                                  id="set-providers"))
+                for p in self._others():
+                    own = row(p.name, TextInput(cfg.program(p.id) or "", placeholder=f"empty: {p.found}", compact=True,
+                                                id=f"set-{p.id}-path", classes="set-program"), id=f"set-{p.id}-own")
+                    own.display = cfg.shows(p.id)
+                    yield own
+                    if p.id in providers.drivable():
+                        drive = row(f"{p.name}'s sessions", Select([
+                            (f"Read only: you type to them in {p.name}", "read"),
+                            ("Run here too: type, answer, start, continue", "run")],
+                            value="run" if p.id in cfg.drive else "read", allow_blank=False, compact=True,
+                            id=f"set-{p.id}-drive", classes="set-drive"), id=f"set-{p.id}-drive-row")
+                        drive.display = cfg.shows(p.id)
+                        yield drive
+                yield Static(" ".join(["Whose sessions are on the wall and in History.",
+                                       *(p.about for p in self._others() if p.about),
+                                       "Run here, n starts one in a pane you type into, and History or "
+                                       f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals "
+                                       "and questions in the pane, as Claude Code's are."]), classes="settings-note")
+                pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
+                yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
+                                              allow_blank=False, compact=True, id="set-autopilot"))
+                yield Static("For every session agentlens runs, from its next turn. When a turn ends, a model reads "
+                             "the reply with the session before it and answers it the way you would, or leaves it "
+                             "for you, saying what it needs. Questions, permission prompts and plans are always yours. "
+                             f"{keys_mod.name('autopilot')} gives the session you're on its own, and its border says so. "
+                             "Each check sends that reply and the session to the program the session runs in: your own "
+                             "claude, on Sonnet, or your own codex.",
+                             classes="settings-note")
+                yield row("", Checkbox("Learn from answers you mark wrong", cfg.autopilot_learns, compact=True,
+                                       id="set-autopilot-learns"))
+                yield Static(f"In what autopilot answered ({keys_mod.name('autopilot-log')}), {keys_mod.name('mark')} on "
+                             "an answer asks for a line on what made it yours. The session's program turns it into a short "
+                             "rule that keeps that condition, merged with the others, for that repository or every session, and each "
+                             "check gets them. They only ever leave more to you, and when a check can't tell whether one "
+                             "holds, the turn is yours. "
+                             f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
+                             "~/.agentlens/autopilot-rules.txt too. The answer and your line go to your own claude, or "
+                             "your codex for a Codex session. The rules go with every check they're for, in both, so a "
+                             "mark in one session shapes answers in others.",
+                             classes="settings-note")
+                new_key, goal_key = keys_mod.name("new-session"), keys_mod.name("new-goal")
+                yield row("Goals", Checkbox("Coordinator", cfg.coordinator, compact=True, id="set-coordinator"),
+                          Checkbox(f"{new_key} starts them too", cfg.new_offers_goal, compact=True, id="set-new-goal",
+                                   disabled=not cfg.coordinator))
+                yield Static(f"{goal_key} starts a goal: a lead Claude plans it, starts a session for "
+                             f"each part, and keeps them going, in the space you're in. It reads the repository but changes "
+                             f"nothing itself. How much it decides follows your autopilot level: on autonomous it starts "
+                             f"the sessions itself, else it shows you the plan first. At most {coordinator_mod.AT_ONCE} "
+                             f"run at once and {coordinator_mod.PER_GOAL} per goal, and none start past "
+                             f"{coordinator_mod.USAGE_STOP:.0%} of your five-hour window. With {new_key} starts them too, "
+                             f"{new_key}'s dialog has a session or a goal to pick at the top (Ctrl+G switches); without it, "
+                             f"{new_key} is for sessions and {goal_key} for goals.", classes="settings-note")
+                yield row("Questions", Checkbox("Decision cards", cfg.decision_cards, compact=True,
+                                                id="set-decision-cards"))
+                yield Static(f"Each question a session agentlens runs puts to you comes as a card: what the session is "
+                             "for, what happened, the options and what each leads to, a recommendation, and whether it "
+                             f"can be undone. {keys_mod.name('decisions')} lists them, oldest first, to answer without "
+                             "opening the session. Sessions are told the card's shape in their system prompt, from when "
+                             "Claude Code next starts for them; a goal's lead fills it in when it asks you. With "
+                             "autopilot on, a turn it leaves you whose reply has no card gets one from the same check.",
+                             classes="settings-note")
+                batches = [("At once", 0)] + [(f"Batched, {label}", minutes)
+                                              for minutes, label in batching.INTERVALS.items()]
+                if cfg.batch_minutes and cfg.batch_minutes not in batching.INTERVALS:
+                    batches.append((f"Batched, every {cfg.batch_minutes} minutes", cfg.batch_minutes))
+                batches.append(("Batched, at times you pick", AT_TIMES))
+                batches.insert(1, ("Quiet: only when you're needed, once you pause", QUIET))
+                picked = QUIET if cfg.quiet_alerts else AT_TIMES if cfg.batch_times else cfg.batch_minutes
+                yield row("Alerts", Select(batches, value=picked, allow_blank=False, compact=True, id="set-batch",
+                                           disabled=not cfg.decision_cards))
+                times = row("", TextInput(" ".join(cfg.batch_times), placeholder="9:00 12:00 15:30", compact=True,
+                                          id="set-batch-times"), id="set-batch-own")
+                times.display = picked == AT_TIMES
+                yield times
+                yield Static(id="set-batch-note", classes="settings-note")
+                yield row("Changes", Checkbox("Journey", cfg.journey, compact=True, id="set-journey"))
+                yield Static("Each session agentlens runs asks what's yours to decide before it starts, says in a few "
+                             "lines how it will build bigger work, works without reporting on the way, and gives you "
+                             "one overview at the end: the result, and for work that changes the code's parts or what "
+                             "happens in what order, a full picture of them. "
+                             f"{keys_mod.name('journey')} gathers the selected session's on one "
+                             "screen. It never asks what you remember. Sessions are told the blocks' shape in their system "
+                             "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
+                             "task handed over.",
+                             classes="settings-note")
+                waiting = len(noticing.waiting())
+                yield row("Adaptations", Button(f"Yours… ({waiting} suggested)" if waiting else "Yours…",
+                                                id="set-adaptations", compact=True),
+                          Checkbox("Notice how I could work better", cfg.notice, compact=True, id="set-notice"))
+                yield Static("What the sessions agentlens runs are told because of how you work, each with why it's there, to "
+                             "switch, change or delete. They're yours alone, on this PC, and none is there until you add or accept it. "
+                             "With noticing on, about once a week what you typed in the last month is read for ways to "
+                             "work with agents better, and what's found is suggested there with the messages that show "
+                             "it: habits that cost you time, and how you frame a question, with your first wording "
+                             "beside the one that got it moving. Your Claude Code sessions are read by your claude, your Codex ones by your codex, never the "
+                             "other way round. It counts towards your plans.",
+                             classes="settings-note")
+                yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
+                                                id="set-goal-wall", disabled=not cfg.coordinator))
+                yield Static("With the coordinator on, a goal shows on the wall as its lead's pane, with a line for each "
+                             "task; a task's own pane shows only while it needs you, or once you've written to it, and the "
+                             "goal's entry under Coordinators shows them all. On balanced and autonomous the lead answers "
+                             "what can easily be undone itself, as autopilot would, and asks you only for real decisions, "
+                             f"as cards in Decisions ({keys_mod.name('decisions')}). When the goal is done, its summary is "
+                             "a card there too: what was done, what was delivered where, and what's left for you to check. "
+                             "What the lead is told comes from when its Claude Code next starts.",
+                             classes="settings-note")
+                yield row("Tasks", Checkbox("From other programs", cfg.handoffs, compact=True, id="set-handoffs"))
+                projects = row("For projects", TextInput("; ".join(cfg.handoff_projects), compact=True,
+                                                         placeholder="none: pick a folder, or type them with ; between",
+                                                         id="set-handoff-projects"),
+                               Button("Add a folder…", compact=True, id="set-handoff-add"), id="set-handoff-own")
+                projects.display = cfg.handoffs
+                yield projects
+                # Who does them: for any, then another for one project, which you pick beside it.
+                worker = row("Done by", Select(self._programs(cfg.handoff_worker), value=cfg.handoff_worker,
+                                               allow_blank=False, compact=True, id="set-handoff-worker"),
+                             id="set-handoff-by")
+                worker.display = cfg.handoffs
+                yield worker
+                self._listed = listed = list(cfg.handoff_projects)
+                mine = self._worker_of(listed[0]) if listed else AS_ANY
+                own = row("In a project",
+                          Select(_projects(listed), allow_blank=False, compact=True, id="set-handoff-project"),
+                          Select([(AS_ANY_LABEL, AS_ANY), *self._programs(mine)], value=mine, allow_blank=False,
+                                 compact=True, id="set-handoff-project-worker"), id="set-handoff-by-project")
+                own.display = cfg.handoffs and bool(listed)
                 yield own
-                if p.id in providers.drivable():
-                    drive = row(f"{p.name}'s sessions", Select([
-                        (f"Read only: you type to them in {p.name}", "read"),
-                        ("Run here too: type, answer, start, continue", "run")],
-                        value="run" if p.id in cfg.drive else "read", allow_blank=False, compact=True,
-                        id=f"set-{p.id}-drive", classes="set-drive"), id=f"set-{p.id}-drive-row")
-                    drive.display = cfg.shows(p.id)
-                    yield drive
-            yield Static(" ".join(["Whose sessions are on the wall and in History.",
-                                   *(p.about for p in self._others() if p.about),
-                                   "Run here, n starts one in a pane you type into, and History or "
-                                   f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals "
-                                   "and questions in the pane, as Claude Code's are."]), classes="settings-note")
-            pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
-            yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
-                                          allow_blank=False, compact=True, id="set-autopilot"))
-            yield Static("For every session agentlens runs, from its next turn. When a turn ends, a model reads "
-                         "the reply with the session before it and answers it the way you would, or leaves it "
-                         "for you, saying what it needs. Questions, permission prompts and plans are always yours. "
-                         f"{keys_mod.name('autopilot')} gives the session you're on its own, and its border says so. "
-                         "Each check sends that reply and the session to the program the session runs in: your own "
-                         "claude, on Sonnet, or your own codex.",
-                         classes="settings-note")
-            yield row("", Checkbox("Learn from answers you mark wrong", cfg.autopilot_learns, compact=True,
-                                   id="set-autopilot-learns"))
-            yield Static(f"In what autopilot answered ({keys_mod.name('autopilot-log')}), {keys_mod.name('mark')} on "
-                         "an answer asks for a line on what made it yours. The session's program turns it into a short "
-                         "rule that keeps that condition, merged with the others, for that repository or every session, and each "
-                         "check gets them. They only ever leave more to you, and when a check can't tell whether one "
-                         "holds, the turn is yours. "
-                         f"{keys_mod.name('autopilot-rules')} there lists them, to change or delete; they're in "
-                         "~/.agentlens/autopilot-rules.txt too. The answer and your line go to your own claude, or "
-                         "your codex for a Codex session. The rules go with every check they're for, in both, so a "
-                         "mark in one session shapes answers in others.",
-                         classes="settings-note")
-            new_key, goal_key = keys_mod.name("new-session"), keys_mod.name("new-goal")
-            yield row("Goals", Checkbox("Coordinator", cfg.coordinator, compact=True, id="set-coordinator"),
-                      Checkbox(f"{new_key} starts them too", cfg.new_offers_goal, compact=True, id="set-new-goal",
-                               disabled=not cfg.coordinator))
-            yield Static(f"{goal_key} starts a goal: a lead Claude plans it, starts a session for "
-                         f"each part, and keeps them going, in the space you're in. It reads the repository but changes "
-                         f"nothing itself. How much it decides follows your autopilot level: on autonomous it starts "
-                         f"the sessions itself, else it shows you the plan first. At most {coordinator_mod.AT_ONCE} "
-                         f"run at once and {coordinator_mod.PER_GOAL} per goal, and none start past "
-                         f"{coordinator_mod.USAGE_STOP:.0%} of your five-hour window. With {new_key} starts them too, "
-                         f"{new_key}'s dialog has a session or a goal to pick at the top (Ctrl+G switches); without it, "
-                         f"{new_key} is for sessions and {goal_key} for goals.", classes="settings-note")
-            yield row("Questions", Checkbox("Decision cards", cfg.decision_cards, compact=True,
-                                            id="set-decision-cards"))
-            yield Static(f"Each question a session agentlens runs puts to you comes as a card: what the session is "
-                         "for, what happened, the options and what each leads to, a recommendation, and whether it "
-                         f"can be undone. {keys_mod.name('decisions')} lists them, oldest first, to answer without "
-                         "opening the session. Sessions are told the card's shape in their system prompt, from when "
-                         "Claude Code next starts for them; a goal's lead fills it in when it asks you. With "
-                         "autopilot on, a turn it leaves you whose reply has no card gets one from the same check.",
-                         classes="settings-note")
-            batches = [("At once", 0)] + [(f"Batched, {label}", minutes)
-                                          for minutes, label in batching.INTERVALS.items()]
-            if cfg.batch_minutes and cfg.batch_minutes not in batching.INTERVALS:
-                batches.append((f"Batched, every {cfg.batch_minutes} minutes", cfg.batch_minutes))
-            batches.append(("Batched, at times you pick", AT_TIMES))
-            batches.insert(1, ("Quiet: only when you're needed, once you pause", QUIET))
-            picked = QUIET if cfg.quiet_alerts else AT_TIMES if cfg.batch_times else cfg.batch_minutes
-            yield row("Alerts", Select(batches, value=picked, allow_blank=False, compact=True, id="set-batch",
-                                       disabled=not cfg.decision_cards))
-            times = row("", TextInput(" ".join(cfg.batch_times), placeholder="9:00 12:00 15:30", compact=True,
-                                      id="set-batch-times"), id="set-batch-own")
-            times.display = picked == AT_TIMES
-            yield times
-            yield Static(id="set-batch-note", classes="settings-note")
-            yield row("Changes", Checkbox("Journey", cfg.journey, compact=True, id="set-journey"))
-            yield Static("Each session agentlens runs asks what's yours to decide before it starts, says in a few "
-                         "lines how it will build bigger work, works without reporting on the way, and gives you "
-                         "one overview at the end: the result, and for work that changes the code's parts or what "
-                         "happens in what order, a full picture of them. "
-                         f"{keys_mod.name('journey')} gathers the selected session's on one "
-                         "screen. It never asks what you remember. Sessions are told the blocks' shape in their system "
-                         "prompt, from when Claude Code next starts for them, but not a goal's sessions or one doing a "
-                         "task handed over.",
-                         classes="settings-note")
-            waiting = len(noticing.waiting())
-            yield row("Adaptations", Button(f"Yours… ({waiting} suggested)" if waiting else "Yours…",
-                                            id="set-adaptations", compact=True),
-                      Checkbox("Notice how I could work better", cfg.notice, compact=True, id="set-notice"))
-            yield Static("What the sessions agentlens runs are told because of how you work, each with why it's there, to "
-                         "switch, change or delete. They're yours alone, on this PC, and none is there until you add or accept it. "
-                         "With noticing on, about once a week what you typed in the last month is read for ways to "
-                         "work with agents better, and what's found is suggested there with the messages that show "
-                         "it: habits that cost you time, and how you frame a question, with your first wording "
-                         "beside the one that got it moving. Your Claude Code sessions are read by your claude, your Codex ones by your codex, never the "
-                         "other way round. It counts towards your plans.",
-                         classes="settings-note")
-            yield row("Goal wall", Checkbox("Goals, not sessions", cfg.goals_not_sessions, compact=True,
-                                            id="set-goal-wall", disabled=not cfg.coordinator))
-            yield Static("With the coordinator on, a goal shows on the wall as its lead's pane, with a line for each "
-                         "task; a task's own pane shows only while it needs you, or once you've written to it, and the "
-                         "goal's entry under Coordinators shows them all. On balanced and autonomous the lead answers "
-                         "what can easily be undone itself, as autopilot would, and asks you only for real decisions, "
-                         f"as cards in Decisions ({keys_mod.name('decisions')}). When the goal is done, its summary is "
-                         "a card there too: what was done, what was delivered where, and what's left for you to check. "
-                         "What the lead is told comes from when its Claude Code next starts.",
-                         classes="settings-note")
-            yield row("Tasks", Checkbox("From other programs", cfg.handoffs, compact=True, id="set-handoffs"))
-            projects = row("For projects", TextInput("; ".join(cfg.handoff_projects), compact=True,
-                                                     placeholder="none: pick a folder, or type them with ; between",
-                                                     id="set-handoff-projects"),
-                           Button("Add a folder…", compact=True, id="set-handoff-add"), id="set-handoff-own")
-            projects.display = cfg.handoffs
-            yield projects
-            # Who does them: for any, then another for one project, which you pick beside it.
-            worker = row("Done by", Select(self._programs(cfg.handoff_worker), value=cfg.handoff_worker,
-                                           allow_blank=False, compact=True, id="set-handoff-worker"),
-                         id="set-handoff-by")
-            worker.display = cfg.handoffs
-            yield worker
-            self._listed = listed = list(cfg.handoff_projects)
-            mine = self._worker_of(listed[0]) if listed else AS_ANY
-            own = row("In a project",
-                      Select(_projects(listed), allow_blank=False, compact=True, id="set-handoff-project"),
-                      Select([(AS_ANY_LABEL, AS_ANY), *self._programs(mine)], value=mine, allow_blank=False,
-                             compact=True, id="set-handoff-project-worker"), id="set-handoff-by-project")
-            own.display = cfg.handoffs and bool(listed)
-            yield own
-            limit = row("Without you", Select(turns, value=cfg.handoff_turns, allow_blank=False, compact=True,
-                                              id="set-handoff-turns"), id="set-handoff-limit")
-            limit.display = cfg.handoffs
-            yield limit
-            yield Static(id="set-handoff-note", classes="settings-note")
-            yield row("Between programs", Checkbox("Sessions can ask each other", cfg.exchanges, compact=True,
-                                                   id="set-exchanges"))
-            allowed = row("For projects", TextInput("; ".join(cfg.exchange_projects), compact=True,
-                                                    placeholder="none: pick a folder, or type them with ; between",
-                                                    id="set-exchange-projects"),
-                          Button("Add a folder…", compact=True, id="set-exchange-add"), id="set-exchange-own")
-            allowed.display = cfg.exchanges
-            yield allowed
-            yield Static(id="set-exchange-note", classes="settings-note")
+                limit = row("Without you", Select(turns, value=cfg.handoff_turns, allow_blank=False, compact=True,
+                                                  id="set-handoff-turns"), id="set-handoff-limit")
+                limit.display = cfg.handoffs
+                yield limit
+                yield Static(id="set-handoff-note", classes="settings-note")
+                yield row("Between programs", Checkbox("Sessions can ask each other", cfg.exchanges, compact=True,
+                                                       id="set-exchanges"))
+                allowed = row("For projects", TextInput("; ".join(cfg.exchange_projects), compact=True,
+                                                        placeholder="none: pick a folder, or type them with ; between",
+                                                        id="set-exchange-projects"),
+                              Button("Add a folder…", compact=True, id="set-exchange-add"), id="set-exchange-own")
+                allowed.display = cfg.exchanges
+                yield allowed
+                yield Static(id="set-exchange-note", classes="settings-note")
 
             # Only the experimental screens use these, so they show while those are on.
             aims = [
@@ -385,6 +401,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield Static(Text("Spaces and rule thresholds are in the files. Esc closes.", style="dim"))
 
     def on_mount(self) -> None:
+        self._show_setup()
         self._paint_sample()
         self._show_editor()
         self._show_keys_note()
@@ -394,6 +411,64 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
     def _set(self, name: str, value: object) -> None:
         self._app.change_setting(name, value)
+        if name in setups.WATCHING:
+            self._show_setup()
+
+    def _setup_choices(self) -> list[tuple[str, str]]:
+        choices = [(setup.name, id) for id, setup in setups.SETUPS.items()]
+        if self._own_setup is not None:
+            choices.append(("Your own mix, from the switches under Advanced", OWN_SETUP))
+        return choices
+
+    def _show_setup(self) -> None:
+        """The setup your settings are now, as after a switch under Advanced, and whether those show."""
+        cfg = self._app.config
+        now = setups.of(cfg)
+        if now is None:
+            self._own_setup = setups.current(cfg)
+        select = self.query_one("#set-setup", Select)
+        with select.prevent(Select.Changed):  # showing it changes nothing
+            select.set_options(self._setup_choices())
+            select.value = now or OWN_SETUP
+        note = "What you turned on yourself, under Advanced. A setup replaces it; this brings it back until you close this."
+        if now is not None:
+            note = setups.SETUPS[now].about.format(
+                decisions=keys_mod.name("decisions"), goal=keys_mod.name("new-goal"), journey=keys_mod.name("journey"),
+                autopilot=keys_mod.name("autopilot"))
+        self.query_one("#set-setup-note", Static).update(Text(note))
+        if self._advanced is None:
+            self._advanced = now is None
+        self.query_one("#set-advanced").display = self._advanced
+        self.query_one("#set-advanced-toggle", Button).label = "Hide them" if self._advanced else "Show each one"
+
+    @on(Select.Changed, "#set-setup")
+    def _setup(self, event: Select.Changed) -> None:
+        settings = self._own_setup if event.value == OWN_SETUP else setups.SETUPS[str(event.value)].settings
+        if settings is None or settings == setups.current(self._app.config):
+            return
+        self._app.change_setup(settings)
+        self._show_switches()
+
+    def _show_switches(self) -> None:
+        """What a setup sets, on its own switches under Advanced. In place, not redrawn as after the file's edits:
+        you may close the screen straight after your pick."""
+        cfg = self._app.config
+        with self.prevent(Checkbox.Changed, Select.Changed):  # showing them changes nothing
+            for id, name in CHECKBOXES.items():
+                if name in setups.WATCHING:
+                    self.query_one(f"#{id}", Checkbox).value = getattr(cfg, name)
+            self.query_one("#set-autopilot", Select).value = cfg.autopilot
+            self.query_one("#set-batch", Select).value = (
+                QUIET if cfg.quiet_alerts else AT_TIMES if cfg.batch_times else cfg.batch_minutes)
+        for id in ("#set-new-goal", "#set-goal-wall"):
+            self.query_one(id, Checkbox).disabled = not cfg.coordinator
+        self.query_one("#set-batch-own").display = bool(cfg.batch_times)
+        self._show_batch()
+
+    @on(Button.Pressed, "#set-advanced-toggle")
+    def _toggle_advanced(self) -> None:
+        self._advanced = not self._advanced
+        self._show_setup()
 
     def _paint_sample(self) -> None:
         variables = self._app.get_css_variables()
@@ -715,6 +790,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_batch()
 
     def _show_batch(self) -> None:
+        self._show_setup()  # how you're called is part of a setup
         cfg = self._app.config
         select = self.query_one("#set-batch", Select)
         select.disabled = not cfg.decision_cards
@@ -786,6 +862,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             self._set("history_keep_days", int(event.value))
 
     def action_show_findings(self) -> None:
+        self._advanced = True
+        self._show_setup()
         for widget in self.query(".findings-switch"):
             widget.display = True
         box = self.query_one("#set-findings", Checkbox)

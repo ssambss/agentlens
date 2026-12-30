@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 CLAUDE = "claude"  # the one agentlens is made for: some things only it can do, and its sessions keep their own ids
 
-# What agentlens can do with a provider's sessions, and what each is called in the README's table.
+# What agentlens can do with a provider's sessions, and what each is called in the guide's table (docs/guide.md).
 WALL = "wall"
 HISTORY = "history"
 CHANGES = "changes"
@@ -46,7 +46,7 @@ CAPABILITIES = {
     MACHINES: "Sessions from your other machines",
 }
 
-RUN_IT = " Or have agentlens run them, under Experimental in the settings."
+RUN_IT = " Or have agentlens run them, under Advanced in the settings."
 
 
 @dataclass(frozen=True)

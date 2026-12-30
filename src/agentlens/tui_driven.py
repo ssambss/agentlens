@@ -40,7 +40,7 @@ from agentlens.driver import (
 )
 from agentlens.feed import Framed, Palette
 from agentlens.frames import PacedScreen
-from agentlens.live import LiveSession
+from agentlens.live import INSTALL, LiveSession
 from agentlens.model import Event
 from agentlens.selectable import Selectable
 from agentlens.textbox import MessageBox, TextInput
@@ -119,6 +119,10 @@ def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
         return None
     if p is None:
         claude, new = keys_mod.name("claude-code"), keys_mod.name("new-session")
+        if d.state in (FAILED, PAUSED) and getattr(d, "program_missing", False):  # c and n would need it too
+            then = f"{new} starts a session" if d.state == FAILED else "type to continue this one"
+            return Text(f"✗ {d.error}\nInstall Claude Code ({INSTALL}), or put the path of your claude in settings "
+                        f"({keys_mod.name('settings')}), under Sessions. Then {then}.", style=palette.error)
         if d.state == FAILED:
             return Text(f"✗ {d.error}\nPress {claude} to open it in Claude Code, or {new} for a new session.",
                         style=palette.error)

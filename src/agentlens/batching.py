@@ -62,7 +62,7 @@ class Schedule:
         return None  # not reached: tomorrow's first slot is always later
 
     def describe(self) -> str:
-        """As the settings screen and the README say it: "every 30 minutes", "at 9:00, 12:00 and 15:30"."""
+        """As the settings screen and the guide say it: "every 30 minutes", "at 9:00, 12:00 and 15:30"."""
         if self.times:
             return "at " + listed([clock(t) for t in sorted(self.times)])
         if self.minutes:

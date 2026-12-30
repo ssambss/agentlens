@@ -118,6 +118,7 @@ from agentlens.live import (
     APPROVAL,
     BACKGROUND,
     IDLE,
+    NO_CLAUDE,
     OTHER,
     QUESTION,
     WAITING,
@@ -286,7 +287,7 @@ def background_resume(
     on a false "failed" the caller would reopen the session here and two clients would
     write to it."""
     if not claude:
-        return False, "`claude` CLI not found on PATH"
+        return False, NO_CLAUDE
     before = background_ids(list_sessions)
     cmd = [claude, "--resume", session_id, *named_after(name), "--bg", "--permission-mode", mode, "--", instruction]
     try:
@@ -315,7 +316,7 @@ def named_after(title: str) -> list[str]:
 
 def stop_background(claude: str | None, session_id: str, name: str = "", job_id: str = "") -> tuple[bool, str]:
     if not claude:
-        return False, "`claude` CLI not found on PATH"
+        return False, NO_CLAUDE
     output = ""
     # `claude stop` matches the short job id; the full session id gets "No job matching".
     for ident in (job_id, session_id, name):
@@ -2310,6 +2311,7 @@ class AgentlensApp(App):
                            border: round $accent; background: $surface; scrollbar-size-vertical: 1; }
         #settings-dialog .settings-section { margin-top: 1; text-style: bold; }
         #settings-dialog .settings-row { height: auto; }
+        #set-advanced { height: auto; margin-top: 1; }
         #settings-dialog .settings-row Label { width: 16; color: $text-muted; }
         #settings-dialog .settings-row Select, #settings-dialog .settings-row Input { width: 1fr; }
         #settings-dialog .settings-row Checkbox { margin-right: 1; }
@@ -2721,6 +2723,64 @@ class AgentlensApp(App):
             return True
         return True
 
+    async def run_action(self, action, default_namespace=None, namespaces=None) -> bool:
+        """Textual's, but a key that can't do anything where you are says why, rather than nothing at all."""
+        if await super().run_action(action, default_namespace, namespaces):
+            return True
+        if not isinstance(action, str) or default_namespace not in (None, self):
+            return False
+        why = self._why_not(action.removeprefix("app.").partition("(")[0])
+        if why is None:
+            return False
+        self.notify(why[1], title=why[0], timeout=8, markup=False)
+        return True
+
+    def _why_not(self, action: str) -> tuple[str, str] | None:
+        """Why a key of the wall's does nothing just now, and what would: a title and a sentence or two. None where
+        there's nothing worth saying: in a box or a dialog, on another screen, or with no session to do it to."""
+        on_wall = self.screen is self.screen_stack[0]
+        if isinstance(self.focused, (Input, TextArea)) or not (on_wall or isinstance(self.screen, ZoomScreen)):
+            return None
+        if self.check_action(action, ()):
+            return None  # it could, and did
+        settings = keys_mod.name("settings")
+        if action == "decisions":
+            return "Decision cards are off", (f"With them on, what your sessions ask you is in one list. In settings ({settings}), "
+                                              "the setup Answer from one list turns them on.")
+        if action == "journey":
+            return "The journey is off", (f"With it on, this shows how a session's work changed the project. In settings "
+                                          f"({settings}), the setup Let it run turns it on, or Journey under Advanced does.")
+        if action not in ("compose", "interrupt", "choose", "detach", "bring_here", "attach"):
+            return None
+        session = self._focused_session(strict=True)
+        if session is None:
+            return None
+        title = session.label or "This session"
+        if self.typeable(session.session_id) is not None:  # you can type into it here
+            here = {"interrupt": "It isn't in the middle of a turn, so there's nothing to stop.",
+                    "bring_here": f"It's here already: {keys_mod.name('compose')} types into it.",
+                    "attach": f"It's here already: {keys_mod.name('compose')} types into it.",
+                    "detach": "Only a Claude Code session that agentlens runs on this PC can go to the background."}
+            return (title, here[action]) if action in here else None  # a number with nothing asked: nothing to say
+        if action == "detach" and session.kind == "background" and not session.machine:
+            return title, "It's in the background already."
+        return title, self._how_to_type(session)
+
+    def _how_to_type(self, session: LiveSession) -> str:
+        """What to do about a session here that you can only read."""
+        bring = keys_mod.name("bring-here")
+        if session.machine:
+            return (f"It's on {session.machine}, in a terminal or an editor or with no agentlens running there, so you can "
+                    "only read it here.")
+        if self._continues_here(session):
+            return f"{bring} continues it here, to type into."
+        if session.provider != providers.CLAUDE:
+            return self.provider_of(session.provider).missing(providers.MESSAGE)
+        if session.kind == "background":
+            return f"It's in the background: {bring} brings it here, to type into."
+        return ("It's open in a terminal or an editor, so you can only read it here: answer it there. To have it here, close "
+                f"it there, then {bring} in History ({keys_mod.name('history')}) continues it.")
+
     # Settings ---------------------------------------------------------------------------
 
     def _save_config(self) -> None:
@@ -2885,6 +2945,12 @@ class AgentlensApp(App):
             self.cards_changed()  # who would do a task that hasn't started, and whether it could
         if name in ("coordinator", "goals_not_sessions"):
             self._goal_mode_changed()
+
+    def change_setup(self, settings: dict[str, object]) -> None:
+        """Your pick of a setup (agentlens.setups): each of its settings that's different here, as if picked by itself."""
+        for name, value in settings.items():
+            if value != getattr(self.config, name):
+                self.change_setting(name, list(value) if isinstance(value, list) else value)
 
     def _autopilot_for_all(self, level: str) -> None:
         """Your setting changed: the sessions here without their own level take it, from their next
@@ -3211,7 +3277,7 @@ class AgentlensApp(App):
         if self.config.shows(providers.CLAUDE) or or_others and self._runs_others():
             return False
         self.notify("The sessions agentlens starts are Claude Code's, which are off. Turn them on in settings "
-                    f"({keys_mod.name('settings')}), under Experimental.", title=f"Only {self._whose()}'s sessions show",
+                    f"({keys_mod.name('settings')}), under Advanced.", title=f"Only {self._whose()}'s sessions show",
                     timeout=6)
         return True
 
@@ -4269,7 +4335,7 @@ class AgentlensApp(App):
 
     def action_new_goal(self) -> None:
         if not self.config.coordinator:
-            self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Experimental.",
+            self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Advanced.",
                         title="The coordinator is off")
             return
         if (name := self._viewed_machine()):
@@ -4295,7 +4361,7 @@ class AgentlensApp(App):
             return False, "Give the goal in a line, and the plan."
         if not self.config.coordinator:
             return False, ("agentlens's coordinator is off. Tell the user to turn it on in agentlens's settings (,), "
-                           "under Experimental, and to ask again.")
+                           "under Advanced, and to ask again.")
         name = driven.title or "a session"
         space = self.space_of.get(driven.key, "")
         made = space in {s.name for s in self.config.spaces} and not self._named_after_a_repository(space)
@@ -4466,7 +4532,7 @@ class AgentlensApp(App):
 
     def _claude_code_ready(self) -> str:
         if not self.config.shows(providers.CLAUDE):
-            return ("Claude Code's sessions are off in agentlens's settings, under Experimental, so it can't do a task "
+            return ("Claude Code's sessions are off in agentlens's settings, under Advanced, so it can't do a task "
                     "here.")
         return "" if self._claude() else (
             "Claude Code isn't on this computer's PATH. Where it is can be set in agentlens's settings.")
@@ -4736,7 +4802,7 @@ class AgentlensApp(App):
             return
         claude = self.config.cli_path or shutil.which("claude")
         if not claude:
-            self.notify("`claude` CLI not found on PATH", severity="error")
+            self.notify(NO_CLAUDE, title="Can't find Claude Code", severity="error", timeout=10)
             return
         cmd = [claude, "--resume", session_id, *named_after(unnamed)] if session_id else [claude]
         with self.suspend():
@@ -5091,7 +5157,7 @@ class AgentlensApp(App):
         """Put the session you're on, or its goal, in front: the wall shows only that, and what the others need waits.
         Again, and they're back, and what waited calls you now, in one go."""
         if not self.quiet():
-            self.notify(f"Pick quiet alerts first, in the settings ({keys_mod.name('settings')}) under Experimental, "
+            self.notify(f"Pick quiet alerts first, in the settings ({keys_mod.name('settings')}) under Advanced, "
                         "with decision cards on.", title="Nothing put in front", timeout=6)
             return
         if self.front:
@@ -5463,7 +5529,10 @@ class AgentlensApp(App):
     def _nothing_open(self) -> str:
         others = self.config.others()
         if not others:
-            return "No open Claude Code sessions. Start one and it appears here."
+            return (f"No open Claude Code sessions.\n\n{keys_mod.name('new-session')} starts one here, to type into. One you "
+                    "start in a terminal or an editor appears here too, to follow.\n"
+                    f"{keys_mod.name('settings')} sets how much agentlens does for you, from just watching to letting it run.\n"
+                    f"{keys_mod.name('show-keys')} lists every key.")
         if any(not self.sources[p].current and not self.sources[p].error for p in others):
             return f"Looking for your {self._whose()} sessions…"
         found = ["No open Claude Code sessions."] if self.config.shows(providers.CLAUDE) else []
@@ -5608,8 +5677,8 @@ class AgentlensApp(App):
             return
         driven = self.driven.get(session.session_id)
         if driven is None:
-            self.notify(f"Autopilot answers for you in the sessions agentlens runs. Bring this one here with "
-                        f"{keys_mod.name('bring-here')} first.", title="Not one agentlens runs", timeout=6)
+            self.notify(f"Autopilot answers for you in the sessions agentlens runs. {self._how_to_type(session)}",
+                        title="Not one agentlens runs", timeout=8)
             return
         if self._handed_over(driven.key):
             self.notify("It does a task another program handed over: what it asks is for that program, or for you.",
@@ -5654,7 +5723,7 @@ class AgentlensApp(App):
             return
         claude = shutil.which("claude")
         if not claude:
-            self.notify("`claude` CLI not found on PATH", severity="error")
+            self.notify(NO_CLAUDE, title="Can't find Claude Code", severity="error", timeout=10)
             return
         with self.suspend():
             subprocess.run([claude, "attach", session.job_id or session.session_id])

@@ -4,7 +4,7 @@ The SDK speaks Claude Code's stream-json protocol. Each session runs with the Cl
 your user/project/local settings, so it behaves like the sessions you run elsewhere. agentlens never reads or passes
 credentials: `claude` uses whatever sign-in you completed through Anthropic's own flow.
 
-Policy note (see README): agentlens never signs anyone in or handles a login. Each person's own unmodified `claude`
+Policy note (see docs/guide.md): agentlens never signs anyone in or handles a login. Each person's own unmodified `claude`
 does, which Anthropic allows for Agent SDK use on Claude plans. Keep it that way: no sign-in flow, token handling or
 shared logins here.
 
@@ -40,7 +40,7 @@ from agentlens.adapters.claude_transcripts import (
 from agentlens.background import FINISHED
 from agentlens.commands import Catalog
 from agentlens.coordinator import ASK_YOU_TOOL
-from agentlens.engines import Answer, Engine
+from agentlens.engines import Answer, Engine, ProgramMissing
 from agentlens.model import Event
 from agentlens.terminal import CLAUDE_ENV
 
@@ -204,7 +204,12 @@ class ClaudeEngine(Engine):
         return self.client_factory(self.options(session))
 
     async def connect(self, session: DrivenSession, client: Any) -> None:
-        await client.connect()
+        from claude_agent_sdk import CLINotFoundError
+
+        try:
+            await client.connect()
+        except CLINotFoundError as e:
+            raise ProgramMissing(str(e)) from e
 
     async def commands(self, client: Any) -> Catalog | None:
         try:

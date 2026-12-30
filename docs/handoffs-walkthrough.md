@@ -29,7 +29,7 @@ uses your Codex plan, for each message to Codex, and your Claude Code plan, for 
 
 ## The steps
 
-1. **Turn tasks on in agentlens.** In the settings (`,`), under Experimental: **Tasks: From other programs**, and
+1. **Turn tasks on in agentlens.** In the settings (`,`), under Advanced: **Tasks: From other programs**, and
    `D:/tmp/walk/demo` under its projects. **Done by** stays Claude Code. Under Questions, **Decision cards** on, so
    what waits for you is a card in Decisions (`b`). To have Codex's conversation on the wall too: **Sessions from**,
    Claude Code and Codex. That's read only, and you can leave it.

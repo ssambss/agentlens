@@ -73,9 +73,9 @@ def test_every_provider_says_what_it_can_and_why_for_the_rest():
     assert other.name == "Somebody" and other.read_only and other.missing(providers.MESSAGE)
 
 
-def test_the_readme_has_the_same_table():
-    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    rows = re.findall(r"^\| ([^|]+) \| (Yes|No) \| (Yes|No) \| (Yes|No) \|\s*$", readme, re.M)
+def test_the_guide_has_the_same_table():
+    guide = (Path(__file__).parent.parent / "docs" / "guide.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| ([^|]+) \| (Yes|No) \| (Yes|No) \| (Yes|No) \|\s*$", guide, re.M)
     columns = [providers.get(providers.CLAUDE), providers.get(providers.CODEX),
                providers.get(providers.CODEX, runs=True)]  # Codex's, with agentlens running them too
     assert rows == [(label, *("Yes" if c in column.can else "No" for column in columns))

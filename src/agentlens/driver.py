@@ -33,7 +33,7 @@ from agentlens.background import BackgroundWork
 from agentlens.clipboard import PastedImage
 from agentlens.commands import Catalog
 from agentlens.config import repo_name
-from agentlens.engines import Answer, Engine
+from agentlens.engines import Answer, Engine, ProgramMissing
 from agentlens.model import AUTOPILOT, Event
 
 # Live states for driven sessions, matching agentlens.live's names where they overlap.
@@ -212,6 +212,7 @@ class DrivenSession:
         self.cost_usd = 0.0
         self.result_id = ""  # the id Claude Code gave the last turn's end, so one told twice is one (handoffs)
         self.error: str | None = None
+        self.program_missing = False  # the error is that its program isn't where agentlens looks
         self.parked = False  # restored from last time: connects to Claude Code when you next type
         self.remembered = False  # saved so agentlens restores it on the next launch
         self.cleared: list[str] = []  # conversations /clear replaced, for the app to stop restoring
@@ -341,12 +342,13 @@ class DrivenSession:
             if self._closing:
                 self._client = None  # close() shuts it down: a message that waited for it goes nowhere
                 return
+            self.program_missing = isinstance(e, ProgramMissing)
             await self._stopped(self._client, f"Couldn't start {self.engine.name}: {e}")
             return
         catalog = await self.engine.commands(self._client)
         if catalog:
             self.catalog = catalog
-        self.error = None
+        self.error, self.program_missing = None, False
         self._reader = asyncio.ensure_future(self._read(self._client))
         self._set(WAITING, "ready")
         if self.resume and self.title and not self.known_as:

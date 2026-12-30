@@ -166,10 +166,15 @@ def context_window(model: str, tokens: int = 0) -> int:
     return LARGE_WINDOW
 
 
+INSTALL = "https://code.claude.com/docs/en/setup"
+NO_CLAUDE = (f"Claude Code isn't installed, or its `claude` isn't on your PATH. Install it ({INSTALL}), then start agentlens "
+             "again from a new terminal.")
+
+
 def open_sessions() -> list[dict]:
     claude = shutil.which("claude")
     if not claude:
-        raise RuntimeError("`claude` CLI not found on PATH")
+        raise RuntimeError(NO_CLAUDE)
     # Not the console's input: on Windows, a claude sharing it puts back the mode it found when it
     # exits, and the first listing can still be running when the app takes the console over.
     result = subprocess.run(

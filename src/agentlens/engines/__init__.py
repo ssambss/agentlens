@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from agentlens.driver import DrivenSession
 
 
+class ProgramMissing(Exception):
+    """The program isn't where agentlens looks for it, so nothing that needs it would start either."""
+
+
 @dataclass
 class Answer:
     """Your answer to what a session asked (driver.PendingRequest), as the pane takes it: the engine puts it in its

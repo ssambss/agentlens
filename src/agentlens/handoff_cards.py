@@ -158,7 +158,7 @@ def _limit(handoff: Handoff, record: Handoffs) -> _Made:
     whom = handoff.caller or "whoever handed it over"
     kept = any(q.replied and not q.delivered for q in handoff.questions)
     happened = (f"It has had {counted(handoff.turns - handoff.go_ahead, 'turn')} since you last had it go on, the most "
-                "your settings give a task (Without you, under Experimental). Nothing more starts for it by itself: "
+                "your settings give a task (Without you, under Advanced). Nothing more starts for it by itself: "
                 f"{f'an answer from {whom} is kept for it' if kept else f'an answer from {whom} would be kept'}.")
     goes = f"what {whom} answered reaches it now" if kept else f"what {whom} answers next reaches it as before"
     return _Made(f"Let {task_id} go on?", happened, [

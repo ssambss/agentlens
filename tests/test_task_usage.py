@@ -403,7 +403,7 @@ def test_one_that_has_had_its_turns_is_yours_to_let_go_on_and_says_what_it_used(
     made = card(lens)
     assert made.card.question == "Let split-parser go on?"
     assert made.card.happened == ("It has had 1 turn since you last had it go on, the most your settings give a task "
-                                  "(Without you, under Experimental). Nothing more starts for it by itself: an answer "
+                                  "(Without you, under Advanced). Nothing more starts for it by itself: an answer "
                                   "from codex would be kept.")
     assert [(o.label, o.leads_to) for o in made.card.options] == [
         ("Let it go on", "it has 1 more turn without you; what codex answers next reaches it as before"),

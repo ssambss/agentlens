@@ -56,7 +56,7 @@ From that:
 
 None of this reaches Claude. Rules aren't enforced; findings and advice are for you to act
 on, in your CLAUDE.md, your settings or how you work. Apart from the permission mode for
-sessions you start in the app, and [autopilot](#autopilot) answering them once you turn it
+sessions you start in the app, and [autopilot](guide.md#autopilot) answering them once you turn it
 on, agentlens never changes how Claude works.
 
 **Rule packs.** Practices change faster than tools ship, so rules are YAML. Each records

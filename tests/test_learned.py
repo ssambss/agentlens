@@ -328,7 +328,7 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
             app.config.autopilot, app.config.cli_path = "balanced", "claude"
             await started(app, pilot, folder, "go")
             await until(pilot, lambda: len(app.pilot_log) == 2)
-            # Turned on in the settings, under Experimental.
+            # Turned on in the settings, under Advanced.
             await pilot.press("comma")
             await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
             box = app.screen.query_one("#set-autopilot-learns")

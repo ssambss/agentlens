@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.experimental:
         if not config_mod.load().findings_and_advice:
             console.print("Report, profile, rules and advice are early versions, and off. Their switch is hidden: "
-                          "Ctrl+D on the app's settings screen (,) shows it, under Experimental. Or put "
+                          "Ctrl+D on the app's settings screen (,) shows it, under Advanced. Or put "
                           f"findings_and_advice: true in {config_mod.config_path()}.", highlight=False)
             return 1
     try:
@@ -457,8 +457,7 @@ def cmd_import(args, console: Console) -> int:
         console.print(f"Your settings are already those in {path}.", highlight=False)
         return 0
     console.print(f"Took the {settings_file.named(changed)} in {path}.", highlight=False)
-    # An open agentlens saves the settings it has over these with the next one you change.
-    console.print("[dim]If agentlens is open, quit it and start it again to have them.[/]", highlight=False)
+    console.print("[dim]If agentlens is open, it takes them within a couple of seconds.[/]", highlight=False)
     return 0
 
 
