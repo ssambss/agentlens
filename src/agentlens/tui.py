@@ -59,7 +59,7 @@ from agentlens import config as config_mod, crash, version as version_mod
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
-from agentlens import exchange as exchange_mod
+from agentlens import exchange as exchange_mod, setups
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -2311,6 +2311,9 @@ class AgentlensApp(App):
         #settings-dialog .settings-section { margin-top: 1; text-style: bold; }
         #settings-dialog .settings-row { height: auto; }
         #set-advanced { height: auto; margin-top: 1; }
+        #set-setup { height: auto; max-height: 100vh; margin-top: 1; }
+        #set-setup > .option-list--option-highlighted, #set-setup:focus > .option-list--option-highlighted {
+            color: $foreground; background: $foreground 15%; text-style: none; }
         #settings-dialog .settings-row Label { width: 16; color: $text-muted; }
         #settings-dialog .settings-row Select, #settings-dialog .settings-row Input { width: 1fr; }
         #settings-dialog .settings-row Checkbox { margin-right: 1; }
@@ -2746,10 +2749,10 @@ class AgentlensApp(App):
         settings = keys_mod.name("settings")
         if action == "decisions":
             return "Decision cards are off", (f"With them on, what your sessions ask you is in one list. In settings ({settings}), "
-                                              "the setup Answer from one list turns them on.")
+                                              f"pick “{setups.SETUPS['list'].name}” to turn them on.")
         if action == "journey":
             return "The journey is off", (f"With it on, this shows how a session's work changed the project. In settings "
-                                          f"({settings}), the setup Let it run turns it on, or Journey under Advanced does.")
+                                          f"({settings}), pick “{setups.SETUPS['run'].name}” to turn it on, or Journey under Advanced.")
         if action not in ("compose", "interrupt", "choose", "detach", "bring_here", "attach"):
             return None
         session = self._focused_session(strict=True)
@@ -5585,7 +5588,7 @@ class AgentlensApp(App):
         if not others:
             return (f"No open Claude Code sessions.\n\n{keys_mod.name('new-session')} starts one here, to type into. One you "
                     "start in a terminal or an editor appears here too, to follow.\n"
-                    f"{keys_mod.name('settings')} sets how much agentlens does for you, from just watching to letting it run.\n"
+                    f"{keys_mod.name('settings')} sets what happens when a session needs you: you answer, or agentlens helps.\n"
                     f"{keys_mod.name('show-keys')} lists every key.")
         if any(not self.sources[p].current and not self.sources[p].error for p in others):
             return f"Looking for your {self._whose()} sessions…"

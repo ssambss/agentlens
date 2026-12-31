@@ -1,6 +1,8 @@
 """The setups in the settings, what the empty wall tells a newcomer, keys that say why they do nothing here, and a
 Claude Code that isn't there. No real CLI."""
 
+import asyncio
+
 import pytest
 from conftest import plain
 from test_tui import entry, make_projects, run_app, until
@@ -9,7 +11,7 @@ from textual.widgets import Checkbox, Select, Static
 from agentlens import config as config_mod, live, setups
 from agentlens.live import BACKGROUND
 from agentlens.tui import AgentlensApp
-from agentlens.tui_settings import OWN_SETUP, SettingsScreen
+from agentlens.tui_settings import OWN_SETUP, SettingsScreen, SetupList
 
 
 def app_with(projects, tmp_path, entries, **settings):
@@ -23,9 +25,58 @@ def app_with(projects, tmp_path, entries, **settings):
 
 async def open_settings(app, pilot):
     app.push_screen(SettingsScreen())
-    await until(pilot, lambda: isinstance(app.screen, SettingsScreen) and app.screen.query_one("#set-setup-note").render())
+    await until(pilot, lambda: isinstance(app.screen, SettingsScreen) and app.screen.query_one(SetupList).value)
     await pilot.pause(0.1)
     return app.screen
+
+
+async def pick(pilot, screen, id):
+    """As a person does: arrows to it, then Enter."""
+    listing = screen.query_one(SetupList)
+    listing.focus()
+    await pilot.press("home", *["down"] * listing.get_option_index(id), "enter")
+
+
+def shown_setups(screen):
+    listing = screen.query_one(SetupList)
+    return "\n".join(listing.render_line(y).text.rstrip() for y in range(listing.size.height))
+
+
+def test_every_setup_is_explained_at_once_with_the_one_thats_on_marked(projects, tmp_path):
+    make_projects(projects)
+
+    async def steps(app, pilot):
+        screen = await open_settings(app, pilot)
+        shown = shown_setups(screen)
+        assert screen.focused is screen.query_one(SetupList)
+        assert shown.count("●") == 1 and f"● {setups.SETUPS['watch'].name}" in shown
+        assert "Your own mix" not in shown  # only once you have one
+        for setup in setups.SETUPS.values():
+            assert setup.name in shown and " ".join(setup.about.split()[:3]) in shown
+        assert "uses some of your plan" in " ".join(shown.split()) and "{" not in shown
+        await pilot.press("down")
+        assert setups.of(app.config) == "watch"  # looking changes nothing
+        await pilot.press("enter")
+        await until(pilot, lambda: "● Collect" in shown_setups(screen))
+        assert setups.of(app.config) == "list"
+
+    run_app(app_with(projects, tmp_path, [entry("waiting", "idle", 0)]), steps)
+
+
+def test_in_a_low_window_the_settings_open_at_the_top_and_follow_the_choice(projects, tmp_path):
+    app = app_with(projects, tmp_path, [], autopilot="autonomous")
+
+    async def steps():
+        async with app.run_test(size=(60, 24)) as pilot:
+            screen = await open_settings(app, pilot)
+            dialog = screen.query_one("#settings-dialog")
+            assert dialog.scroll_y == 0
+            await pilot.press("home")
+            for _ in range(3):
+                await pilot.press("down")
+            await until(pilot, lambda: any("Your own mix" in line.text for line in screen._compositor.render_strips()))
+
+    asyncio.run(steps())
 
 
 def test_a_new_agentlens_just_watches_and_every_setup_sets_the_same_settings():
@@ -42,25 +93,24 @@ def test_picking_a_setup_turns_on_what_belongs_together_and_the_switches_follow(
 
     async def steps(app, pilot):
         screen = await open_settings(app, pilot)
-        assert screen.query_one("#set-setup", Select).value == "watch"
+        assert screen.query_one(SetupList).value == "watch"
         assert not screen.query_one("#set-advanced").display  # the setup says it all
-        screen.query_one("#set-setup", Select).value = "run"
+        await pick(pilot, screen, "run")
         await until(pilot, lambda: app.config.goals_not_sessions)
         await until(pilot, lambda: screen.query_one("#set-journey", Checkbox).value)
         saved = config_mod.load(app.config.path)
         assert setups.of(saved) == "run" and saved.notice  # what's no part of a setup stays
         assert screen.query_one("#set-autopilot", Select).value == "balanced"
         assert screen.query_one("#set-batch", Select).value == "quiet"
-        assert "counts against your plan" in str(screen.query_one("#set-setup-note", Static).render())
 
         # A switch changed by itself makes it a mix of your own.
         screen.query_one("#set-advanced-toggle").press()
         await until(pilot, lambda: screen.query_one("#set-advanced").display)
         screen.query_one("#set-journey", Checkbox).value = False
-        await until(pilot, lambda: screen.query_one("#set-setup", Select).value == OWN_SETUP)
+        await until(pilot, lambda: screen.query_one(SetupList).value == OWN_SETUP)
         assert not app.config.journey and app.config.coordinator
 
-        screen.query_one("#set-setup", Select).value = "watch"
+        await pick(pilot, screen, "watch")
         await until(pilot, lambda: setups.of(app.config) == "watch")
 
     run_app(app, steps)
@@ -74,13 +124,13 @@ def test_a_mix_of_your_own_is_kept_and_comes_back_after_trying_a_setup(projects,
     async def steps(app, pilot):
         mine = setups.current(app.config)
         screen = await open_settings(app, pilot)
-        assert screen.query_one("#set-setup", Select).value == OWN_SETUP and screen.query_one("#set-advanced").display
+        assert screen.query_one(SetupList).value == OWN_SETUP and screen.query_one("#set-advanced").display
         assert setups.current(app.config) == mine  # looking changes nothing
-        screen.query_one("#set-setup", Select).value = "list"
+        await pick(pilot, screen, "list")
         await until(pilot, lambda: setups.of(app.config) == "list")
-        await until(pilot, lambda: screen.query_one("#set-setup", Select).value == "list")
+        await until(pilot, lambda: screen.query_one(SetupList).value == "list")
         await pilot.pause(0.2)
-        screen.query_one("#set-setup", Select).value = OWN_SETUP
+        await pick(pilot, screen, OWN_SETUP)
         await until(pilot, lambda: setups.current(app.config) == mine)
         await until(pilot, lambda: screen.query_one("#set-batch", Select).value == 30)
 
@@ -90,7 +140,7 @@ def test_a_mix_of_your_own_is_kept_and_comes_back_after_trying_a_setup(projects,
 def test_the_empty_wall_says_how_to_start(projects, tmp_path):
     async def steps(app, pilot):
         shown = plain(app.query_one("#empty", Static).render())
-        assert "n starts one here" in shown and ", sets how much agentlens does for you" in shown
+        assert "n starts one here" in shown and ", sets what happens when a session needs you" in shown
         assert "? lists every key" in shown
 
     run_app(app_with(projects, tmp_path, []), steps)

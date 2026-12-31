@@ -167,7 +167,7 @@ Everything else is on the settings screen (`,`), saved as you pick:
   installed. Under the picker you can see the exact command it will run.
 - **Keys**: a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
   and Space goes to a session that needs you), and a way into the keys list.
-- **Setup**: [how much agentlens does for you](#setups), in one pick.
+- **When your sessions need you**: [who answers them](#setups), in one pick.
 - **Advanced**: each part of that by itself: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
   [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
   [coordinator](#coordinator) for a goal that takes several,
@@ -197,13 +197,13 @@ Everything else is on the settings screen (`,`), saved as you pick:
 
 ### Setups
 
-How much agentlens does for you is one pick, at the top of the settings (`,`):
+What happens when a session needs you is one pick, at the top of the settings (`,`):
 
 | Setup | What it turns on |
 |---|---|
-| **Just watch** | Nothing: the wall shows your sessions and calls you when one needs you. What a new agentlens starts with |
-| **Answer from one list** | [Decision cards](#decision-cards) and [quiet alerts](#quiet-alerts) |
-| **Let it run** | Those, [autopilot](#autopilot) on balanced, the [journey](#journey), the [coordinator](#coordinator) and [goals, not sessions](#goals-not-sessions) |
+| **Show me, and I'll answer** | Nothing: the wall shows your sessions and calls you when one needs you. What a new agentlens starts with |
+| **Collect their questions in one list** | [Decision cards](#decision-cards) and [quiet alerts](#quiet-alerts) |
+| **Keep them going for me** | Those, [autopilot](#autopilot) on balanced, the [journey](#journey), the [coordinator](#coordinator) and [goals, not sessions](#goals-not-sessions) |
 
 A setup only sets those settings. They're each there by themselves under Advanced, which *Show each
 one* opens. Change one, or have them another way already, and the setup is *Your own mix*. Trying a

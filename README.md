@@ -20,11 +20,11 @@ agentlens
    read here and answer there.
 2. **Press `n` to start one here.** You type into it, answer its questions and approve its commands
    without leaving the wall. It's your own `claude`, with your settings.
-3. **Press `,` to pick how much agentlens does for you**:
-   - *Just watch*, as it starts: it calls you when a session needs you.
-   - *Answer from one list*: every question comes as a card in one list (`b`).
-   - *Let it run*: autopilot also gives the go-aheads you'd only nod along to, and a lead Claude
-     can run a goal across several sessions (`G`). Its checks count against your plan.
+3. **Press `,` to pick what happens when a session needs you**:
+   - *Show me, and I'll answer*, as it starts: it calls you, and you answer each session yourself.
+   - *Collect their questions in one list*: you answer them all in one place (`b`).
+   - *Keep them going for me*: also, when a session stops just to ask if it should go on, agentlens
+     says yes for you, and a lead session can split a goal between several (`G`). Uses some of your plan.
 
 ## The keys to know
 

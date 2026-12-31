@@ -20,30 +20,35 @@ WATCHING: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class Setup:
+    """One of the choices. Someone who has never used agentlens picks from these words alone, with all of them in view:
+    say what happens and who does it, and explain a feature rather than name it. {decisions}, {goal}, {journey} and
+    {autopilot} are the keys."""
     name: str
-    about: str  # what you get, with {decisions}, {goal}, {journey} and {autopilot} for the keys
+    about: str
     settings: dict[str, Any]
+    also: str = ""  # the lesser things it turns on, on lines of their own
 
 
 SETUPS = {
     "watch": Setup(
-        "Just watch",
-        "The wall shows every session and calls you when one needs you. agentlens answers nothing for you and tells "
-        "your sessions nothing.",
+        "Show me, and I'll answer",
+        "You see every session and get called when one needs you. You answer each one yourself, where it's open.",
         WATCHING),
     "list": Setup(
-        "Answer from one list",
-        "Questions from the sessions you start here come as cards in one list ({decisions}), to answer without opening "
-        "each session. They call you only when something waits on you, once you pause.",
+        "Collect their questions in one list",
+        "You answer the sessions you start here in one place ({decisions}), without opening each one. They call you only "
+        "when something waits on you, once you pause.",
         {**WATCHING, "decision_cards": True, "quiet_alerts": True}),
     "run": Setup(
-        "Let it run",
-        "The same list, and autopilot gives the go-aheads you'd only nod along to, in the sessions you start here. Each "
-        "ends bigger work with an overview ({journey}), and {goal} starts a goal that a lead Claude runs across "
-        "several. Autopilot reads each reply as a turn ends, which counts against your plan. Finished work, design "
-        "choices, and pushes, merges and deletes stay yours; {autopilot} on a session lets it decide more.",
+        "Keep them going for me",
+        "Also one list. When a session you started here stops just to ask if it should go on, agentlens says yes for you. "
+        "Questions with a real choice, finished work, and anything that pushes, merges or deletes still come to you. "
+        "A model reads each reply to tell which it is, and that uses some of your plan.",
         {**WATCHING, "decision_cards": True, "quiet_alerts": True, "autopilot": "balanced", "journey": True,
-         "coordinator": True, "goals_not_sessions": True}),
+         "coordinator": True, "goals_not_sessions": True},
+        "Also turns on: an overview of what changed when bigger work is done ({journey}), and goals ({goal}): you say what "
+        "you want, and a lead session splits it between several and follows them for you. Saying yes for you is called "
+        "autopilot; {autopilot} sets how much it does in one session."),
 }
 
 

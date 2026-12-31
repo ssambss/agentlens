@@ -12,14 +12,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from rich.console import Group
+from rich.padding import Padding
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, Checkbox, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, Input, Label, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file, setups
 from agentlens.frames import PacedScreen
@@ -76,6 +80,39 @@ def tilde(path: Path) -> str:
         return str(path)
 
 
+class SetupList(OptionList):
+    """The setups, each with what it does under its name, so they can be compared before one is picked."""
+
+    value: str | None = None  # the one that's on
+
+    def show(self, choices: list[tuple[str, str, list[str]]], value: str) -> None:
+        """Each choice's id, name and paragraphs, with `value` marked as the one that's on."""
+        at = self.highlighted_option.id if self.highlighted_option else value
+        self.value = value
+        self.set_options([
+            Option(Group(Text(f"{'●' if id == value else '○'} {name}", style="bold"),
+                         *(Padding(Text(paragraph, style="dim"), (0, 0, 0, 2)) for paragraph in paragraphs)), id=id)
+            for id, name, paragraphs in choices])
+        ids = [id for id, _, _ in choices]
+        self.highlighted = ids.index(at if at in ids else value)
+
+    def action_cursor_up(self) -> None:
+        super().action_cursor_up()
+        self._follow()
+
+    def action_cursor_down(self) -> None:
+        super().action_cursor_down()
+        self._follow()
+
+    def _follow(self) -> None:
+        """In a low window, scrolls the settings to the choice you're on: the list itself never scrolls."""
+        if self.highlighted is None or not isinstance(self.parent, Widget):
+            return
+        top, height = self._index_to_line[self.highlighted], self._heights[self.highlighted]
+        here = self.virtual_region
+        self.parent.scroll_to_region(Region(here.x, here.y + top, here.width, height), animate=False)
+
+
 class SettingsScreen(PacedScreen, ModalScreen[None]):
     """The look and the defaults. Esc, or the key that opened it, closes it."""
 
@@ -83,7 +120,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     # until you ask for it (and shows while they're on, to turn them off).
     BINDINGS = [Binding("escape", "close", "Close"), keys_mod.binding("settings", "close", "Close"),
                 Binding("ctrl+d", "show_findings", "Findings and advice", show=False)]
-    AUTO_FOCUS = "#set-setup"  # not the app's: there are no session panes here
+    AUTO_FOCUS = ""  # on_mount's, which keeps the heading in view: the setups are taller than a low window
 
     def __init__(self) -> None:
         super().__init__()
@@ -132,12 +169,11 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             yield Static(Text(f"Saved as you change them, in {tilde(cfg.path or config_mod.config_path())}",
                               style="dim"))
 
-            yield Label("How much agentlens does for you", classes="settings-section")
+            yield Label("When your sessions need you", classes="settings-section")
+            yield Static(Text("Click one, or use the arrows and Enter. You can change it any time.", style="dim"))
             if setups.of(cfg) is None:
                 self._own_setup = setups.current(cfg)
-            yield row("Setup", Select(self._setup_choices(), value=setups.of(cfg) or OWN_SETUP, allow_blank=False,
-                                      compact=True, id="set-setup"))
-            yield Static(id="set-setup-note", classes="settings-note")
+            yield SetupList(compact=True, id="set-setup")
 
             yield Label("Look", classes="settings-section")
             yield row("Theme", Select(themes, value=app.theme, allow_blank=False, compact=True, id="set-theme"))
@@ -203,8 +239,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
             yield Label("Advanced", classes="settings-section")
             yield row("Switches", Button("", compact=True, id="set-advanced-toggle"))
-            yield Static("Each feature a setup turns on, by itself, and what no setup does: Codex's sessions, tasks from "
-                         "other programs, and suggestions from how you work. Most are experimental.",
+            yield Static("Each part of the choices at the top, by itself, and what none of them turns on: Codex's "
+                         "sessions, tasks from other programs, and suggestions from how you work. Most are experimental.",
                          classes="settings-note")
             # Closed while a setup says it all. Open on a mix of your own, or as you left it here.
             with Vertical(id="set-advanced"):
@@ -403,6 +439,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
     def on_mount(self) -> None:
         self._show_setup()
+        self.query_one(SetupList).focus(scroll_visible=False)
         self._paint_sample()
         self._show_editor()
         self._show_keys_note()
@@ -415,10 +452,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if name in setups.WATCHING:
             self._show_setup()
 
-    def _setup_choices(self) -> list[tuple[str, str]]:
-        choices = [(setup.name, id) for id, setup in setups.SETUPS.items()]
+    def _setup_choices(self) -> list[tuple[str, str, list[str]]]:
+        keys = {"decisions": keys_mod.name("decisions"), "goal": keys_mod.name("new-goal"),
+                "journey": keys_mod.name("journey"), "autopilot": keys_mod.name("autopilot")}
+        choices = [(id, setup.name, [text.format(**keys) for text in (setup.about, setup.also) if text])
+                   for id, setup in setups.SETUPS.items()]
         if self._own_setup is not None:
-            choices.append(("Your own mix, from the switches under Advanced", OWN_SETUP))
+            choices.append((OWN_SETUP, "Your own mix", [
+                "What you turned on yourself, under Advanced. Picking another replaces it; this brings it back until you "
+                "close the settings."]))
         return choices
 
     def _show_setup(self) -> None:
@@ -427,24 +469,15 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         now = setups.of(cfg)
         if now is None:
             self._own_setup = setups.current(cfg)
-        select = self.query_one("#set-setup", Select)
-        with select.prevent(Select.Changed):  # showing it changes nothing
-            select.set_options(self._setup_choices())
-            select.value = now or OWN_SETUP
-        note = "What you turned on yourself, under Advanced. A setup replaces it; this brings it back until you close this."
-        if now is not None:
-            note = setups.SETUPS[now].about.format(
-                decisions=keys_mod.name("decisions"), goal=keys_mod.name("new-goal"), journey=keys_mod.name("journey"),
-                autopilot=keys_mod.name("autopilot"))
-        self.query_one("#set-setup-note", Static).update(Text(note))
+        self.query_one(SetupList).show(self._setup_choices(), now or OWN_SETUP)
         if self._advanced is None:
             self._advanced = now is None
         self.query_one("#set-advanced").display = self._advanced
         self.query_one("#set-advanced-toggle", Button).label = "Hide them" if self._advanced else "Show each one"
 
-    @on(Select.Changed, "#set-setup")
-    def _setup(self, event: Select.Changed) -> None:
-        settings = self._own_setup if event.value == OWN_SETUP else setups.SETUPS[str(event.value)].settings
+    @on(OptionList.OptionSelected, "#set-setup")
+    def _setup(self, event: OptionList.OptionSelected) -> None:
+        settings = self._own_setup if event.option_id == OWN_SETUP else setups.SETUPS[str(event.option_id)].settings
         if settings is None or settings == setups.current(self._app.config):
             return
         self._app.change_setup(settings)
