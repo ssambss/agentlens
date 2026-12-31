@@ -1120,8 +1120,9 @@ runs](#codex-sessions-agentlens-runs)).
 | Open it in its own program, in this terminal | Yes | No | No |
 | Sessions from your other machines | Yes | No | No |
 
-*Codex, run here* is for the sessions agentlens runs; those it doesn't are read only, as in the
-column before. What agentlens can't do with a session it tells you, and where to do it instead: in
+*Codex, run here* is for the sessions agentlens runs. With that on, any other of Codex's on the wall
+has a box too, and is one agentlens runs from your first message; until then the wall has what
+Codex has saved of it, as in the column before. What agentlens can't do with a session it tells you, and where to do it instead: in
 the zoomed view, where the box to type in would be, and when you press a key that would continue
 the session here or answer it for you.
 
@@ -1178,9 +1179,10 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 - **Starting one.** `n` has *Runs in Claude Code* and *Runs in Codex*. A Codex session takes a
   folder and a first message: its model, approvals and sandbox are your Codex's own, as you set
   them up for it, so the dialog has no mode or model for one. A goal (`G`) runs in Claude Code.
-- **Continuing one.** `o` continues one of Codex's here, on the wall or in History. Its pane has
-  the conversation so far, and what happens from then on. Those agentlens ran last time come back
-  paused, as Claude Code's do, and start when you type.
+- **Continuing one.** Type into its pane, on the wall or zoomed in: your message continues it here,
+  in the same pane, with the conversation so far. Until you send one, agentlens only reads it and
+  Codex keeps it. `o` continues one without a message, and in History an older one. Those
+  agentlens ran last time come back paused, as Claude Code's do, and start when you type.
 - **What it asks you.** Before it runs a command or changes files, as your Codex's approvals say.
   `1` allows, `2` allows that for the rest of the session, `3` denies, and a reason you type denies
   with it: Codex takes no reason with a denial, so agentlens sends yours as your next message. What

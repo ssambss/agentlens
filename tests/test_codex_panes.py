@@ -16,7 +16,7 @@ from test_providers import BOTH, make_app, noted, now, pane
 from test_tui import make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
-from agentlens import config as config_mod, engines, keys as keys_mod, providers, settings_file
+from agentlens import clipboard, config as config_mod, engines, keys as keys_mod, providers, settings_file
 from agentlens.autopilot import NOTE, Decision
 from agentlens.adapters import codex as codex_mod, codex_programs
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
@@ -34,8 +34,8 @@ from agentlens.engines.codex import (
 )
 from agentlens.model import AUTOPILOT
 from agentlens.other_panes import OtherPanes
-from agentlens.tui import DrivenPane, ZoomScreen
-from agentlens.tui_driven import ChoiceScreen, Composer, NewSessionScreen, as_live, request_card
+from agentlens.tui import DrivenPane, SessionPane, ZoomScreen
+from agentlens.tui_driven import ChoiceScreen, Composer, ComposerInput, NewSessionScreen, as_live, request_card
 
 STAND_IN = str(Path(__file__).parent / "codex_stand_in.py")
 
@@ -617,28 +617,172 @@ def test_history_continues_a_codex_session_in_a_pane_with_its_conversation(proje
     run_app(app, steps)
 
 
-def test_a_codex_pane_not_run_here_continues_here_with_bring_here(projects, tmp_path):
+def wall_app(projects, tmp_path, stand_in=None, cwd=None, **settings):
+    """The wall with one of Codex's sessions that agentlens doesn't run, though it can."""
     server = FakeServer()
-    conversation(server, "thr-wall", now() - timedelta(hours=1), cwd=str(tmp_path))
-    stand_in = StandIn(tmp_path, last_turn={"id": "turn-1", "status": "completed", "completedAt": 100})
-    app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[])
+    conversation(server, "thr-wall", now() - timedelta(hours=1), reply="Done: it builds.", cwd=str(cwd or tmp_path))
+    stand_in = stand_in or StandIn(tmp_path, last_turn={"id": "turn-1", "status": "completed", "completedAt": 100})
+    app, _ = driving_app(projects, tmp_path, stand_in, server, entries=[], **settings)
+    return app, stand_in
+
+
+def box(app) -> ComposerInput:
+    return app.screen.query_one(ComposerInput)
+
+
+async def typed(pilot, text: str) -> None:
+    await pilot.press(*("space" if c == " " else c for c in text), "enter")
+
+
+def test_you_type_into_a_codex_pane_not_run_here_and_your_message_continues_it_in_that_pane(projects, tmp_path):
+    app, stand_in = wall_app(projects, tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions and app.screen.query(ComposerInput))
+        its = pane(app, "codex-thr-wall")
+        started = app.sessions["codex-thr-wall"].started
+        assert isinstance(its, DrivenPane) and "here" not in str(its.border_title)
+        await until(pilot, lambda: "Type to continue" in box(app).placeholder)
+        assert app.mentionable("codex-thr-wall") == []
+        assert all(c.local for c in app.command_catalog("codex-thr-wall").commands)
+        its.focus()
+        await pilot.pause(0.1)
+        assert app.check_action("compose", ()) and app.check_action("bring_here", ())
+        assert not app.check_action("interrupt", ()) and not app.check_action("detach", ())
+        await pilot.press("i")
+        await until(pilot, lambda: box(app).has_focus)
+        # Until you send something, it's only read: nothing runs and nothing is saved to bring back.
+        assert not app.driven and stand_in.runs == 0 and OtherPanes().entries == []
+        await typed(pilot, "and now")
+        await until(pilot, lambda: "codex-thr-wall" in app.driven)
+        driven = app.driven["codex-thr-wall"]
+        await until(pilot, lambda: replied(driven, "You said: and now"), steps=300)
+        assert stand_in.asked("thread/resume")[0]["threadId"] == "thr-wall"
+        # The same pane, in its place, with you still in its box and the conversation there once.
+        assert pane(app, "codex-thr-wall") is its and box(app).has_focus and box(app).value == ""
+        assert len(app.screen.query(SessionPane)) == 1 and driven.started == started
+        assert "· here" in str(its.border_title)
+        await app.workers.wait_for_complete()
+        assert [e.text for e in driven.events].count("Done: it builds.") == 1
+        assert [(e.kind, e.text[:14]) for e in driven.events[-3:]] == [
+            ("notice", "Continued here"), ("you", "and now"), ("claude", "You said: and ")]
+        assert [e["session_id"] for e in OtherPanes().entries] == ["codex-thr-wall"]
+        # Closed, it's off the wall, not back as one that's only read.
+        await app._end_driven(driven)
+        app.action_refresh()
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.1)
+        assert not app.sessions and not app.screen.query(SessionPane)
+        await closed(app)
+
+    run_app(app, steps)
+
+
+def test_zoomed_in_you_type_into_it_too(projects, tmp_path):
+    app, stand_in = wall_app(projects, tmp_path)
 
     async def steps(app, pilot):
         await until(pilot, lambda: "codex-thr-wall" in app.sessions)
-        assert "read only" not in str(pane(app, "codex-thr-wall").border_title)
         pane(app, "codex-thr-wall").focus()
         await pilot.pause(0.1)
-        assert app.check_action("bring_here", ()) is True
         await pilot.press("enter")
-        await until(pilot, lambda: isinstance(app.screen, ZoomScreen) and bool(app.screen.query("#zoom-read-only")))
-        assert "continues it here" in plain(app.screen.query_one("#zoom-read-only", Static).content)
-        app.action_bring_here()
-        await until(pilot, lambda: any(d.provider == providers.CODEX for d in app.driven.values()), steps=200)
-        (driven,) = app.driven.values()
-        await until(pilot, lambda: isinstance(app.screen, ZoomScreen) and app.screen.session_id == driven.key)
-        await until(pilot, lambda: bool(app.screen.query(Composer)))
-        assert "codex-thr-wall" not in app.sessions
+        await until(pilot, lambda: isinstance(app.screen, ZoomScreen) and app.screen.query(ComposerInput)
+                    and box(app).has_focus)
+        zoom = app.screen
+        assert not zoom.query("#zoom-read-only")
+        await typed(pilot, "go on")
+        await until(pilot, lambda: "codex-thr-wall" in app.driven
+                    and replied(app.driven["codex-thr-wall"], "You said: go on"), steps=300)
+        assert app.screen is zoom and box(app).has_focus
         await closed(app)
+
+    run_app(app, steps)
+
+
+def test_a_message_that_cant_continue_it_stays_in_its_box(projects, tmp_path):
+    app, stand_in = wall_app(projects, tmp_path, cwd=tmp_path / "gone")
+
+    async def steps(app, pilot):
+        notes = noted(app)
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions and app.screen.query(ComposerInput))
+        box(app).focus()
+        await pilot.pause(0.1)
+        await typed(pilot, "go on")
+        await until(pilot, lambda: bool(notes))
+        assert "Folder not found" in str(notes[-1])
+        assert box(app).value == "go on" and not app.driven and stand_in.runs == 0
+
+    run_app(app, steps)
+
+
+def test_an_image_pasted_into_it_goes_with_the_message_that_continues_it(projects, tmp_path, monkeypatch):
+    app, stand_in = wall_app(projects, tmp_path)
+    monkeypatch.setattr(clipboard, "paste_image", lambda: PastedImage("image/png", b"png", 2, 2))
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions and app.screen.query(ComposerInput))
+        app.paste_image("codex-thr-wall")
+        await until(pilot, lambda: len(app.typeable("codex-thr-wall").images) == 1)
+        app.action_refresh()  # it's kept while the wall is read again
+        await app.workers.wait_for_complete()
+        assert app.drop_image("codex-thr-wall") and not app.typeable("codex-thr-wall").images
+        app.paste_image("codex-thr-wall")
+        await until(pilot, lambda: len(app.typeable("codex-thr-wall").images) == 1)
+        app.composer_submit("codex-thr-wall", "what's this")
+        await until(pilot, lambda: bool(stand_in.asked("turn/start")), steps=300)
+        assert [part["type"] for part in stand_in.asked("turn/start")[0]["input"]] == ["image", "text"]
+        assert app.driven["codex-thr-wall"].images == []
+        await closed(app)
+
+    run_app(app, steps)
+
+
+def test_exit_typed_into_it_asks_then_only_takes_it_off_the_wall(projects, tmp_path):
+    app, stand_in = wall_app(projects, tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions)
+        pane(app, "codex-thr-wall").focus()
+        await pilot.pause(0.1)
+        app.composer_submit("codex-thr-wall", "/exit")
+        await until(pilot, lambda: isinstance(app.screen, ChoiceScreen))
+        assert "It stays in Codex" in app.screen.body
+        await pilot.press(keys_mod.current("close").split(",")[0])
+        await until(pilot, lambda: not app.sessions)
+        assert app.config.hidden_sessions == ["codex-thr-wall"] and stand_in.runs == 0
+
+    run_app(app, steps)
+
+
+def test_bring_here_continues_a_codex_pane_without_a_message(projects, tmp_path):
+    app, stand_in = wall_app(projects, tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions and app.screen.query(ComposerInput))
+        box(app).value = "half a thought"
+        pane(app, "codex-thr-wall").focus()
+        await pilot.pause(0.1)
+        await pilot.press("o")
+        await until(pilot, lambda: "codex-thr-wall" in app.driven)
+        driven = app.driven["codex-thr-wall"]
+        await until(pilot, lambda: driven.state == WAITING and driven.connected, steps=300)
+        assert box(app).value == "half a thought" and not stand_in.asked("turn/start")
+        assert not app.check_action("bring_here", ())
+        await closed(app)
+
+    run_app(app, steps)
+
+
+def test_a_codex_pane_has_no_box_while_codexs_sessions_are_read_only(projects, tmp_path):
+    app, _ = wall_app(projects, tmp_path)
+    app.config.drive = []
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions)
+        assert app.typeable("codex-thr-wall") is None and not app.screen.query(Composer)
+        app.config.drive = [providers.CODEX]  # turned on, it gets one
+        app.action_refresh()
+        await until(pilot, lambda: isinstance(pane(app, "codex-thr-wall"), DrivenPane))
 
     run_app(app, steps)
 
@@ -735,7 +879,8 @@ def test_the_settings_have_agentlens_run_codexs_sessions(projects, tmp_path):
         app.screen.query_one("#set-providers", Select).value = (providers.CLAUDE,)
         await until(pilot, lambda: not app.screen.query_one("#set-codex-drive-row").display)
         assert not app.config.drives(providers.CODEX)  # not while Codex's don't show
-        await app.workers.wait_for_complete()  # the wall's refresh each change started, done before the app ends
+        # The wall's refresh each change started, done before the app ends; a newer one cancels the one before it.
+        await until(pilot, lambda: not list(app.workers), steps=300)
         await pilot.pause(0.2)
 
     run_app(app, steps, size=(160, 60))

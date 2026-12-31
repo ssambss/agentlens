@@ -29,6 +29,7 @@ OTHER = "other"
 
 class OtherReader(Reader):
     made: list = []
+    cwd = "D:\\work\\demo"
 
     def __init__(self, program):
         self.program, self.closed, self.error = program, False, ""
@@ -38,7 +39,7 @@ class OtherReader(Reader):
         now = datetime.now(timezone.utc)
         main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now)
         session = Session(providers.key(OTHER, "s-1"), "demo", "Tune the parser", "cli", "1", main,
-                          cwd="D:\\work\\demo", provider=OTHER)
+                          cwd=self.cwd, provider=OTHER)
         return Reading(session, [Event(now, "claude", "Tuned.", "Tuned.")], TURN_ENDED, now)
 
     def recent(self, since):
@@ -204,13 +205,19 @@ def test_the_settings_offer_it_and_keep_its_program(projects):
     assert back.with_program(OTHER, None) == ("program_paths", {})
 
 
-def test_a_session_of_its_runs_here(projects, tmp_path):
+def test_a_session_of_its_runs_here(projects, tmp_path, monkeypatch):
+    monkeypatch.setattr(OtherReader, "cwd", str(tmp_path))
     app = app_with(projects, ["claude", OTHER], drive=[OTHER])
 
     async def steps(app, pilot):
         new = app.open_driven(str(tmp_path), prompt="hello", provider=OTHER)
         await until(pilot, lambda: new.state == WAITING and new.events[-1].text == "Heard: hello")
         assert new.engine.name == "Other" and new.engine.speaker == "Otto"
+        # One on the wall takes a message too, and runs here from then on.
+        await until(pilot, lambda: "other-s-1" in app.sessions)
+        app.composer_submit("other-s-1", "go on")
+        await until(pilot, lambda: "other-s-1" in app.driven and app.driven["other-s-1"].events[-1].text == "Heard: go on")
+        await app._end_driven(app.driven["other-s-1"])
         kept = app.open_driven(str(tmp_path), resume="other-s-1", start=False, provider=OTHER)
         await until(pilot, lambda: any(e.text == "Tuned." for e in kept.events))
 

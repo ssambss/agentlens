@@ -238,9 +238,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                         yield drive
                 yield Static(" ".join(["Whose sessions are on the wall and in History.",
                                        *(p.about for p in self._others() if p.about),
-                                       "Run here, n starts one in a pane you type into, and History or "
-                                       f"{keys_mod.name('bring-here')} on its pane continues one there, with its approvals "
-                                       "and questions in the pane, as Claude Code's are."]), classes="settings-note")
+                                       "Run here, you type into any of them on the wall, and your first message continues it "
+                                       f"here; {keys_mod.name('new-session')} starts one, and {keys_mod.name('bring-here')} "
+                                       "in History continues an older one. Their approvals and questions are then in the "
+                                       "pane, as Claude Code's are."]), classes="settings-note")
                 pilot = cfg.autopilot if cfg.autopilot in AUTOPILOT_LEVELS else "off"
                 yield row("Autopilot", Select([(label, level) for level, label in AUTOPILOT_LEVELS.items()], value=pilot,
                                               allow_blank=False, compact=True, id="set-autopilot"))

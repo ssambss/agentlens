@@ -8,7 +8,7 @@ import re
 import string
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +37,7 @@ from agentlens.driver import (
     STARTING,
     WORKING,
     DrivenSession,
+    PendingRequest,
 )
 from agentlens.feed import Framed, Palette
 from agentlens.frames import PacedScreen
@@ -93,6 +94,28 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
         provider=d.provider,
         repo=providers.get(d.provider).place(d.cwd),
     )
+
+
+@dataclass
+class NotHereYet:
+    """A session of another program's that the wall reads and agentlens doesn't run, though it can: what its pane's box
+    shows, as a DrivenSession's does. The session runs here from your first message (AgentlensApp.continue_here)."""
+
+    key: str
+    provider: str
+    images: list = field(default_factory=list)  # pasted into its box, to go with that message
+    state: str = PAUSED
+    detail: str = ""
+    error: str | None = None
+    pending: PendingRequest | None = None
+    catalog: Catalog | None = None
+    autopilot: str = "off"
+    own_autopilot: bool = False
+    on_turn_end: Callable | None = None
+
+    @property
+    def session_id(self) -> str:
+        return self.key
 
 
 def _program(d) -> tuple[str, str, bool]:
@@ -495,7 +518,8 @@ class Composer(Vertical):
         yield Static(self._hint, classes="composer-hint")
 
     def _plain_hint(self) -> Text:
-        driven = getattr(self.app, "driven", {}).get(self.key)
+        typeable = getattr(self.app, "typeable", None)
+        driven = typeable(self.key) if typeable is not None else None
         quiet = getattr(self.app, "quiet", None)
         return default_hint(getattr(driven, "provider", providers.CLAUDE) == providers.CLAUDE,
                             quiet=quiet is not None and quiet())

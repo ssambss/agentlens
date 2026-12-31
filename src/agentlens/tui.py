@@ -97,9 +97,11 @@ from agentlens.tui_driven import (
     SPINNER,
     ChoiceScreen,
     Composer,
+    ComposerInput,
     DetachScreen,
     Mention,
     NewSessionScreen,
+    NotHereYet,
     as_live,
     mention_note,
     mentions_in,
@@ -404,8 +406,8 @@ class Feed(VerticalScroll, can_focus=False):
 
 
 class SessionPane(Vertical, can_focus=True):
-    def __init__(self, session_id: str) -> None:
-        super().__init__(id="s-" + session_id)
+    def __init__(self, session_id: str, prefix: str = "s-") -> None:
+        super().__init__(id=prefix + session_id)
         self.session_id = session_id
         self.data: LiveSession | None = None
         self.now: datetime | None = None
@@ -530,7 +532,7 @@ class SessionPane(Vertical, can_focus=True):
 
 
 class DrivenPane(SessionPane):
-    """A pane for a session agentlens runs itself: the feed plus a box to type into."""
+    """A pane for a session you can type into: the feed plus a box."""
 
     def compose(self) -> ComposeResult:
         yield Static(classes="headline")
@@ -910,9 +912,6 @@ class ZoomScreen(QuietFocusScreen):
             if session is not None and (why := self.app.provider_of(session.provider).missing(  # type: ignore[attr-defined]
                     providers.MESSAGE)):
                 yield Static(Text(f"Read only. {why}"), id="zoom-read-only")
-            elif session is not None and session.provider != providers.CLAUDE and not session.machine:
-                yield Static(Text(f"agentlens doesn't run this one. {keys_mod.name('bring-here')} continues it "
-                                  "here."), id="zoom-read-only")
         yield KeyFooter()
 
     def on_mount(self) -> None:
@@ -2521,6 +2520,7 @@ class AgentlensApp(App):
         # The other providers' sessions, of those you picked: read only, each on its own, so neither they nor a program
         # that doesn't answer holds up Claude Code's, or each other's. Tests swap in readers of their own.
         self.sources: defaultdict[str, Source] = self._no_sources()
+        self._not_here: dict[str, NotHereYet] = {}  # the boxes of those you can type into, but which don't run here yet
         self.reader_factories: dict[str, Callable[[str | None], Reader]] = {}
         self._opened = datetime.now(timezone.utc)  # a turn that ended before this doesn't wait on you (from_reading)
         self._cant_list = False  # Claude Code's sessions couldn't be listed, the last time
@@ -2756,6 +2756,13 @@ class AgentlensApp(App):
         if session is None:
             return None
         title = session.label or "This session"
+        if self._continues_here(session):  # you can type into it, and it isn't run here until you do
+            name = self.provider_of(session.provider).name
+            then = f"Your first message continues it here ({keys_mod.name('compose')} types into it)."
+            here = {"interrupt": f"agentlens doesn't run it yet: a turn {name} has under way is stopped there. {then}",
+                    "attach": then,
+                    "detach": "Only a Claude Code session that agentlens runs on this PC can go to the background."}
+            return (title, here[action]) if action in here else None
         if self.typeable(session.session_id) is not None:  # you can type into it here
             here = {"interrupt": "It isn't in the middle of a turn, so there's nothing to stop.",
                     "bring_here": f"It's here already: {keys_mod.name('compose')} types into it.",
@@ -2773,7 +2780,7 @@ class AgentlensApp(App):
             return (f"It's on {session.machine}, in a terminal or an editor or with no agentlens running there, so you can "
                     "only read it here.")
         if self._continues_here(session):
-            return f"{bring} continues it here, to type into."
+            return f"Your first message to it continues it here, or {bring} does without one."
         if session.provider != providers.CLAUDE:
             return self.provider_of(session.provider).missing(providers.MESSAGE)
         if session.kind == "background":
@@ -3105,6 +3112,7 @@ class AgentlensApp(App):
         sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
         # The other providers', but those agentlens runs, whose own panes are above.
         sessions += [s for source in self.sources.values() for s in source.sessions if s.session_id not in hidden and s.session_id not in driven_ids]
+        self._not_here = {key: box for key, box in self._not_here.items() if any(s.session_id == key for s in sessions)}
         # Stable order: by when the session started, so panes don't jump around.
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
@@ -3116,14 +3124,15 @@ class AgentlensApp(App):
         gone = [pane for session_id, pane in panes.items()
                 if session_id not in current or isinstance(pane, DrivenPane) != (self.typeable(session_id) is not None)]
         replacement = self._focus_past(gone)
+        going = {pane.id for pane in gone}  # still there a moment, as the pane that takes a session's over comes
         for pane in gone:
             pane.remove()
             panes.pop(pane.session_id, None)
         for s in sessions:
             pane = panes.get(s.session_id)
             if pane is None:
-                pane = (DrivenPane(s.session_id) if self.typeable(s.session_id) is not None
-                        else SessionPane(s.session_id))
+                kind = DrivenPane if self.typeable(s.session_id) is not None else SessionPane
+                pane = kind(s.session_id, "t-" if f"s-{s.session_id}" in going else "s-")
                 grid.mount(pane)
             if s.session_id == replacement:
                 # At once, not with focus(), which waits: the wall coming back from a zoom gives an
@@ -3266,8 +3275,8 @@ class AgentlensApp(App):
         return providers.get(provider, runs=self.config.drives(provider))
 
     def _continues_here(self, session: LiveSession) -> bool:
-        """It's another provider's, on the wall but not run here, and agentlens runs that provider's sessions: bring
-        here continues it in a pane you type into."""
+        """It's another provider's, on the wall but not run here, and agentlens runs that provider's sessions: what
+        you type into its pane, or bring here, continues it here."""
         return (session.provider != providers.CLAUDE and not session.machine and session.session_id not in self.driven
                 and self.config.drives(session.provider))
 
@@ -3322,12 +3331,13 @@ class AgentlensApp(App):
                     start: bool = True, apply: bool = True, focus: bool = True, own_autopilot: str | None = None,
                     prepare: Callable[[DrivenSession], None] | None = None, first_note: str = "",
                     first_by: str = "", in_space: str | None = None,
-                    provider: str = providers.CLAUDE) -> DrivenSession | None:
+                    provider: str = providers.CLAUDE, on_wall: LiveSession | None = None) -> DrivenSession | None:
         """`model`: the one it starts on, None for its program's default.
         `own_autopilot`: the session's own level, set with p; None, it follows your setting.
         `prepare`: what to do with the session before its program starts. `first_note`, `first_by`:
         the first message's note and sender, as send's. `in_space`: the space it goes in, instead of
-        the one you're in. `provider`: the program it runs in (agentlens.providers), as your settings let it."""
+        the one you're in. `provider`: the program it runs in (agentlens.providers), as your settings let it.
+        `on_wall`: the session it continues, on the wall but not run here until now. It keeps its pane and its place."""
         if provider != providers.CLAUDE and not self.config.drives(provider):
             self.notify(self.provider_of(provider).missing(providers.START), title="Can't run it here", timeout=6)
             return None
@@ -3346,6 +3356,9 @@ class AgentlensApp(App):
             autopilot=own_autopilot if own_autopilot in autopilot_mod.LEVELS else self.config.autopilot,
             engine=None if provider == providers.CLAUDE else self._engine(provider),
         )
+        if on_wall is not None:
+            driven.key, driven.started = on_wall.session_id, on_wall.started or driven.started
+            driven.events = list(on_wall.feed)  # what its pane shows now, until its whole conversation is read
         driven.own_autopilot = own_autopilot in autopilot_mod.LEVELS
         driven.title = title if title != "(untitled)" else ""  # what History calls one it has no title for
         driven.names_taken = lambda: self._names_besides(driven.key)
@@ -3373,7 +3386,7 @@ class AgentlensApp(App):
         if resume and provider != providers.CLAUDE:
             # Its conversation so far comes from its program, read meanwhile: the pane is there at once.
             if not start:
-                driven.park([])
+                driven.park(driven.events)
                 self._back_from_last_time(driven)
             self._remember(driven)
             self._read_past(driven)
@@ -3434,10 +3447,11 @@ class AgentlensApp(App):
         """Fill in a pane that continues another program's session with its conversation so far, as the wall
         shows it, once it's read."""
         if self.config.shows(driven.provider):
-            self._load_past(driven, self._reader(driven.provider))
+            self._load_past(driven, self._reader(driven.provider), len(driven.events))
 
     @work(thread=True, group="saved-past", exclusive=False)
-    def _load_past(self, driven: DrivenSession, reader: Reader) -> None:
+    def _load_past(self, driven: DrivenSession, reader: Reader, shown: int) -> None:
+        """`shown`: how much of it the pane has already, from the wall, which this takes the place of."""
         try:
             reading = reader.conversation(providers.native_id(driven.provider, driven.resume or ""))
         except RuntimeError as e:
@@ -3445,12 +3459,12 @@ class AgentlensApp(App):
                                   "error")
             return
         if self.is_running:
-            self.call_from_thread(self._past_read, driven, reading)
+            self.call_from_thread(self._past_read, driven, reading, shown)
 
-    def _past_read(self, driven: DrivenSession, reading: Any) -> None:
-        if driven.key not in self.driven:
+    def _past_read(self, driven: DrivenSession, reading: Any, shown: int) -> None:
+        if self.driven.get(driven.key) is not driven:
             return  # closed meanwhile
-        driven.events[:0] = list(reading.feed)  # before what's happened in the pane since, if anything has
+        driven.events[:shown] = list(reading.feed)  # before what's happened in the pane since, if anything has
         if driven.parked and reading.feed:
             driven.since = reading.feed[-1].at
         session = reading.session
@@ -3666,13 +3680,38 @@ class AgentlensApp(App):
         session = self._focused_session(strict)
         return self.driven.get(session.session_id) if session else None
 
-    def typeable(self, key: str) -> DrivenSession | RemoteDriven | None:
-        """The session at `key` if you can type into it: one agentlens runs here, or one another machine's runs."""
+    def typeable(self, key: str) -> DrivenSession | RemoteDriven | NotHereYet | None:
+        """The session at `key` if you can type into it: one agentlens runs here, one another machine's runs, or one
+        it only reads so far, which what you send continues here."""
         driven = self.driven.get(key)
         if driven is not None:
             return driven
         machine = self.machine_of(key)
-        return machine.driven.get(key) if machine is not None else None
+        if machine is not None:
+            return machine.driven.get(key)
+        provider = providers.of(key)
+        if provider == providers.CLAUDE or not self.config.drives(provider) or self._read_only(key) is None:
+            return None
+        return self._not_here.setdefault(key, NotHereYet(key, provider))
+
+    def _read_only(self, key: str) -> LiveSession | None:
+        """Another provider's session as the wall reads it, whether or not agentlens runs it too."""
+        source = self.sources.get(providers.of(key))
+        return next((s for s in source.sessions if s.session_id == key), None) if source is not None else None
+
+    def continue_here(self, key: str) -> DrivenSession | None:
+        """Run a session here that the wall only reads so far, in the pane it has, paused until it's sent something.
+        None if it can't be: you're told why."""
+        session = self._read_only(key)
+        if session is None:
+            return None
+        images = self._not_here[key].images if key in self._not_here else []
+        driven = self.open_driven(session.cwd, resume=key, title=session.title, provider=session.provider, start=False,
+                                  focus=False, on_wall=session)
+        if driven is not None:
+            driven.images = images
+            self._not_here.pop(key, None)
+        return driven
 
     def machine_of(self, key: str) -> remote_mod.RemoteMachine | None:
         """The machine a session is on, if it's another one."""
@@ -3764,7 +3803,10 @@ class AgentlensApp(App):
                 # Another machine's sessions are Claude Code's.
                 self.action_usage(providers.CLAUDE if isinstance(driven, RemoteDriven) else driven.provider)
             elif local.name == "exit":
-                self._close_driven(driven)
+                if isinstance(driven, NotHereYet):
+                    self.action_end_session()  # asks first: it only comes off the wall
+                else:
+                    self._close_driven(driven)
             return
         if isinstance(driven, RemoteDriven):
             images = [] if text.strip().startswith("/") or p is not None else list(driven.images)
@@ -3777,8 +3819,21 @@ class AgentlensApp(App):
             else:
                 self._unreachable(driven)
             return
+        if isinstance(driven, NotHereYet):
+            if not (text.strip() or driven.images):
+                return
+            driven = self.continue_here(key)
+            if driven is None:
+                self._give_back(key, text)
+                return
         self._submit(driven, text)
         self._mark_dirty(key)
+
+    def _give_back(self, key: str, text: str) -> None:
+        """What you typed, in its box again: it couldn't be sent."""
+        for composer in self.screen.query(Composer):
+            if composer.key == key:
+                composer.query_one(ComposerInput).value = text
 
     def _submit(self, driven: DrivenSession, text: str, images: list[PastedImage] | None = None) -> None:
         """What you typed in a session's box, sent: your message, or your answer to what it asks.
@@ -3815,7 +3870,7 @@ class AgentlensApp(App):
         """Take the image on the clipboard into a session's box, for its next message. With
         nothing there, `otherwise` runs (Ctrl+V's text paste), or you're told why not."""
         driven = self.typeable(key)
-        if isinstance(driven, RemoteDriven):
+        if isinstance(driven, (RemoteDriven, NotHereYet)):
             self.paste_image_onto(driven.images, otherwise, then=lambda: self._repaint_pane(key))
         elif driven is not None:
             self.paste_image_onto(driven.images, otherwise, then=lambda: self._mark_dirty(driven.key))
@@ -3844,7 +3899,7 @@ class AgentlensApp(App):
         if driven is None or not driven.images:
             return False
         driven.images.pop()
-        if isinstance(driven, RemoteDriven):
+        if isinstance(driven, (RemoteDriven, NotHereYet)):
             self._repaint_pane(key)
         else:
             self._mark_dirty(key)
@@ -3896,7 +3951,8 @@ class AgentlensApp(App):
         wall calls them and in its order. None for another machine's: these aren't its. None for another
         program's: messaging your sessions is Claude Code's."""
         driven = self.driven.get(key)
-        if self.machine_of(key) is not None or getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE:
+        if self.machine_of(key) is not None or providers.of(key) != providers.CLAUDE \
+                or getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE:
             return []
         own = driven.listed_as if driven is not None else None
         ran_here = {d.listed_as: d for d in self.driven.values() if d.listed_as}
@@ -3952,7 +4008,7 @@ class AgentlensApp(App):
         catalog = driven.catalog if driven is not None and driven.catalog is not None else self.catalog
         return catalog.with_local()
 
-    def _focused_typeable(self, strict: bool = False) -> DrivenSession | RemoteDriven | None:
+    def _focused_typeable(self, strict: bool = False) -> DrivenSession | RemoteDriven | NotHereYet | None:
         session = self._focused_session(strict)
         return self.typeable(session.session_id) if session else None
 
@@ -3976,7 +4032,7 @@ class AgentlensApp(App):
         if isinstance(driven, RemoteDriven):
             if not driven.tell("interrupt"):
                 self._unreachable(driven)
-        elif driven is not None:
+        elif isinstance(driven, DrivenSession):
             self.run_worker(driven.interrupt(), group="driven", exclusive=False)
 
     # Ending, detaching, bringing back ------------------------------------------------------
@@ -4199,11 +4255,9 @@ class AgentlensApp(App):
         agentlens runs the sessions of, it continues here."""
         session = self._focused_session()
         if session is not None and self._continues_here(session):
-            driven = self.open_driven(session.cwd, resume=session.session_id, title=session.title,
-                                      provider=session.provider)
-            if driven is not None and isinstance(self.screen, ZoomScreen) and self.screen.session_id == session.session_id:
-                self.pop_screen()
-                self.call_after_refresh(self._zoom_into, driven.key)
+            driven = self.continue_here(session.session_id)
+            if driven is not None:  # what's typed in its box stays there
+                self.run_worker(driven.wake(), group="driven", exclusive=False)
             return
         if session is None or session.kind != "background":
             return
@@ -6518,6 +6572,8 @@ class AgentlensApp(App):
                 self._unreachable(driven)
                 return False
             return True
+        if isinstance(driven, NotHereYet) and (driven := self.continue_here(key)) is None:
+            return False
         self._submit(driven, journey_mod.SUM_UP, images=[])
         self._mark_dirty(key)
         return True
