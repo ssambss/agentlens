@@ -4,7 +4,9 @@ You give the work and make the decisions, the session does the work, and then it
 setting on, each session agentlens runs is told in its system prompt (INSTRUCTION) to ask what's yours to decide before
 it starts, to say in a few plain lines how it will build bigger work, without waiting for an answer, to work without
 reporting on the way, and to end work that changed the code's parts, or what happens in what order, with one full
-picture: before and now, the flow from start to end, what differs from the plan.
+picture: before and now, a map of the parts and what passes between them in which order, what differs from the plan.
+Until 2026-12-31 the map was a tree of the parts with a list of steps under it: the tree didn't say what its branches
+meant, and the steps named no files.
 Until 2026-12-30 the how was a block of its own, with a note after each change and a summary of each discussion: they
 said the same thing up to four times, buried the result and called you in while it worked. Those are still read in
 older conversations.
@@ -90,7 +92,7 @@ of it. When work has both, the picture leaves the setup out. When in doubt, give
 
 The picture is how they learn what the project is made of and keep that up to date, so its architecture is never \
 left out. Write it for someone who has never seen the code and read nothing on the way: call each part by what it is \
-("the battle rules"), with its file in brackets, say what it's for, and explain a term the first time. agentlens \
+("the battle rules"), with its file, say what it's for, and explain a term the first time. agentlens \
 gathers the pictures on one screen, so give it exactly this shape: the heading, then each bold label alone on its \
 line, with one or two short lines or a short list under it, and a blank line before the next. No tables and no \
 paragraphs. Leave out any other label with nothing worth saying under it.
@@ -105,20 +107,34 @@ What they have now that they didn't, in a line or two.
 
 **Architecture**
 ```
-the game screen (main.gd): shows the fight, takes the clicks
-├─ the battle rules (combat.gd): whose turn it is, damage, who wins
-│  └─ the cards (cards.gd): what each card costs and does
-└─ the saved run (save.gd): keeps the deck between fights
-```
-A tree like this one, of the parts of the code: what each is for, and under it the parts it uses. For a new project \
-all of them, else the ones this work touched and what they connect to, with "new" or "changed" at the end of those \
-that are. At most ten lines: group small files into one part. After it, in a line, why it's split this way if that \
-isn't plain.
+  you play a card
+      │ 1  which card
+      ▼
+● the game screen              main.gd
+      │ 2  "play this card"    ▲ 5  the damage, who won
+      ▼                        │
++ the battle rules             combat.gd
+      ├─ 3  which card? ─────────▶ + the cards      cards.gd
+      │◀ 4  its cost and damage ───┘
+      └─ 6  the deck, at the end ▶   the saved run  save.gd
 
-**Flow**
-1. What happens in the code when it runs, from start to end, and which part does it: "**You play a card**: the screen \
-hands it to the battle rules, which take its cost and work out the damage". The user's own steps in bold, seven steps \
-at most. Never the steps of your work, and not only what's seen on the screen
++ new   ● changed
+```
+
+- **the battle rules**: whose turn it is, the damage, who wins
+- **the cards**: what each card costs and does
+
+A map like this one of what happens when the code runs, in place of any list of steps. It starts from what sets it \
+going: the user, a command, a timer. Each arrow goes from the part that hands something on to the part that gets it, \
+and says in a few words what that is: the thing itself or what's asked, never only "uses" or "calls". Number the \
+arrows in the order they happen. An answer that matters gets an arrow back. A part is its plain name and its file, \
+with no description in the map, and stands in it once.
+Put in the parts this work touched and those they hand things to or get them from, for a new project all of them: \
+eight at most, with small files grouped into one. The main path runs down the page, and a part off to the side takes \
+one line, and its answer the line under it, as the cards do here. Keep it under 64 columns and 25 lines, line up the arrows and draw no boxes. When two \
+paths through the code differ, draw the one this work is about.
+Under the map, a line for each new or changed part, called what the map calls it: what it's for, and for a changed one \
+what's different now. Say nothing there that an arrow already says.
 
 **Different from the plan**
 What you did otherwise than they asked or agreed to, and why.

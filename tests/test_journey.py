@@ -92,8 +92,15 @@ def test_the_shapes_sessions_are_told_are_the_ones_read():
     found = journey.parse(journey.INSTRUCTION)
     assert [e.kind for e in found] == [PICTURE]  # the how is plain lines, not a block, and there are no notes
     assert [e.kind for e in journey.parse(journey.SUM_UP)] == [LEFT, DISCUSSION]
-    for label in ("Before", "Now", "Architecture", "Flow", "Different from the plan", "Still open"):
+    for label in ("Before", "Now", "Architecture", "Different from the plan", "Still open"):
         assert f"**{label}**" in found[0].body
+    assert "**Flow**" not in found[0].body  # the map's numbered arrows have it
+
+
+def test_the_map_sessions_are_shown_keeps_to_the_size_they_are_told():
+    drawn = journey.INSTRUCTION.split("```")[1].strip("\n").splitlines()
+    assert "under 64 columns and 25 lines" in " ".join(journey.INSTRUCTION.split())
+    assert len(drawn) < 25 and max(map(len, drawn)) < 64
 
 
 def test_the_how_is_asked_for_before_any_tool():

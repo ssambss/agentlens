@@ -724,16 +724,27 @@ A project opens in a fifth of the time.
 
 **Architecture**
 ```
-the project (project.py): opens a folder and goes through its files  changed
-└─ the parser (parser.py): turns one file into records  changed
-   └─ the schema cache (cache.py): reads the schema once and keeps it  new
+  you open a project
+      │ 1  its folder
+      ▼
+● the project              project.py
+      │ 2  one file        ▲ 5  its records
+      ▼                    │
+● the parser               parser.py
+      │ 3  which schema?   ▲ 4  the schema
+      ▼                    │
++ the schema cache         cache.py
+
++ new   ● changed
 ```
 
-**Flow**
-1. **You open a project**: the project lists its files
-2. It hands each to the parser, which asks the cache for the schema
-3. The cache reads it from disk the first time only
+- **the project**: goes through the folder's files, now with one cache for all of them
+- **the parser**: turns a file into records, and no longer reads the schema itself
+- **the schema cache**: reads the schema from disk the first time only
 ````
+
+An arrow goes from the part that hands something on to the part that gets it, and the numbers are the
+order.
 
 `J` gathers a session's blocks on one screen, on the wall or zoomed in: the newest work first,
 each with its full picture. A discussion, a decision, a document, setting up a project or a small
