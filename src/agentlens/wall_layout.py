@@ -1,0 +1,190 @@
+"""How the wall lays its sessions out: the ways to pick from in the settings (config.wall).
+
+The first is every session alike, with all there is to say about it. The others are quieter: they say each
+thing once, leave out what's as usual, and have a box to type in only on the session you're on. Of those, one
+shrinks the sessions you've read to a line each, and one gives most of the wall to the session you're on.
+
+`plan` works out where the panes go, and `step` where an arrow key leads; both only count, so they can be
+tried without a wall. `arrange` puts a plan on the wall's grid.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from rich.cells import cell_len, set_cell_size
+from rich.text import Text
+from textual.containers import Grid
+
+from agentlens.config import WALL_FULL, WALL_LARGE, WALL_LINES
+from agentlens.driver import ENDED, PAUSED
+from agentlens.live import APPROVAL, IDLE, QUESTION, WAITING, LiveSession
+
+if TYPE_CHECKING:
+    from agentlens.tui import SessionPane
+
+NAMES = {
+    "full": ("Full", "Every session alike, with where it runs, its model, what it's doing and a box to type in."),
+    "quieter": ("Quieter", "The same grid, with each thing said once: what's as usual is left out, and only the session "
+                "you're on has a box, so each shows more of its conversation."),
+    "lines": ("Read ones on a line", "Like Quieter, and a session you've opened since it stopped takes one line at the bottom, "
+              "so the rest get its room. Going to its line opens it there, and leaving folds it again."),
+    "large": ("One large", "Like Quieter, with the session you're on filling most of the wall and the others in a column beside "
+              "it. ↑ and ↓ bring in the one before and after."),
+}
+AT_REST = {WAITING, IDLE, ENDED, PAUSED}
+SAID_ANYWAY = {"turn finished", "new session", "nothing under way"}  # the border has it, in fewer words
+LARGE_SHARE = "2fr 1fr"
+BRIEF = 3  # a session at rest beside the large one: its border, and a line of what it said last
+LEAST = 5  # the fewest lines worth giving one that isn't
+
+
+def usual_columns(n: int) -> int:
+    return 1 if n <= 1 else 2 if n <= 4 else 3 if n <= 9 else 4
+
+
+@dataclass(frozen=True)
+class Plan:
+    columns: int
+    rows: tuple[str, ...]  # each row's height, as the grid takes it
+    order: tuple[str, ...]  # the panes, as the grid fills up
+    lines: frozenset[str] = frozenset()  # those on a line of their own at the bottom, the one you're on among them
+    large: str | None = None  # the one with the rest beside it
+    brief: frozenset[str] = frozenset()  # beside it: with a border and a line, or `thin`, a line
+    thin: bool = False
+
+    def span(self, key: str) -> int:
+        """How many columns a pane takes. The last before the lines has what's left of its row: with a gap there,
+        Textual's grid starts a line in it."""
+        if key in self.lines:
+            return self.columns
+        grid = len(self.order) - len(self.lines)
+        if self.lines and key == self.order[grid - 1]:
+            return 1 + -grid % self.columns
+        return 1
+
+    @property
+    def folded(self) -> frozenset[str]:
+        return self.brief if self.thin else frozenset()
+
+
+def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was: frozenset[str] = frozenset(),
+         columns: int | None = None, height: int = 0) -> Plan:
+    """Where the panes `keys`, in wall order, go. `resting`: those read and not at work. `on`: the one you're on.
+    `was`: the ones that had a line until now, so that going to one opens it where it is. `height`: the wall's."""
+    keys = tuple(keys)
+    if wall == WALL_LARGE and len(keys) > 1:
+        large = on if on in keys else keys[0]
+        beside = [k for k in keys if k != large]
+        brief = [k for k in beside if k in resting]
+        busy = len(beside) - len(brief)
+        thin = bool(height) and len(brief) * BRIEF + busy * LEAST > height
+        if thin and len(brief) + busy * LEAST > height:
+            brief = beside  # too many for the room: a line each, whatever they're doing
+        rows = tuple(("1" if thin else str(BRIEF)) if k in brief else "1fr" for k in beside)
+        return Plan(2, rows, (large, *beside), large=large, brief=frozenset(brief), thin=thin)
+    lines = [k for k in keys if k in resting and (k != on or k in was)] if wall == WALL_LINES and len(keys) > 1 else []
+    grid = [k for k in keys if k not in lines]
+    across = columns or usual_columns(len(grid))
+    if lines:
+        across = max(1, min(across, len(grid)))  # no empty columns beside a few
+    rows = ("1fr",) * max(1 if not lines else 0, -(-len(grid) // across))
+    rows += tuple("1fr" if k == on else "1" for k in lines)
+    return Plan(across, rows, (*grid, *lines), lines=frozenset(lines))
+
+
+def step(at: Plan, keys: Sequence[str], here: str, dx: int, dy: int) -> str | None:
+    """The pane an arrow key goes to from `here`, or None off the left edge, to the spaces."""
+    if at.large is not None:  # its place changes with each step, so what counts is the wall's own order
+        if dx < 0:
+            return None
+        index = list(keys).index(here) + (dx or dy)
+        return keys[max(0, min(len(keys) - 1, index))]
+    order, index = at.order, at.order.index(here)
+    grid = len(order) - len(at.lines)
+    if index >= grid:  # on a line, which goes all the way across
+        if dx:
+            return None if dx < 0 else here
+        if dy < 0 and index == grid and grid:
+            return order[(grid - 1) // at.columns * at.columns]  # the last row's first
+        return order[max(0, min(len(order) - 1, index + dy))]
+    if dx < 0 and index % at.columns == 0:
+        return None
+    if dy > 0 and at.lines and index // at.columns == (grid - 1) // at.columns:
+        return order[grid]
+    last = len(order) - 1 if not at.lines else grid - 1
+    return order[max(0, min(last, index + dx + dy * at.columns))]
+
+
+def arrange(grid: Grid, panes: Sequence[SessionPane], at: Plan, wall: str, on: str | None) -> None:
+    """Put a plan on the wall. Only what's different from before is set, so it can be called for every change."""
+    by_key = {pane.session_id: pane for pane in panes}
+    place = {key: i for i, key in enumerate(at.order)}
+    if [pane.session_id for pane in panes] != list(at.order):
+        # Those not showing go last: they take no room, and find their place once they do.
+        grid.sort_children(key=lambda child: place.get(getattr(child, "session_id", ""), len(place)))
+    for key, pane in by_key.items():
+        pane.set_class(wall != WALL_FULL, "quiet")
+        pane.set_class(wall != WALL_FULL and (key == on or pane.has_draft()), "open")
+        folded = (key in at.lines and key != on) or key in at.folded
+        changed = pane.has_class("fold") != folded or pane.has_class("brief") != (key in at.brief and not at.thin)
+        pane.set_class(folded, "fold")
+        pane.set_class(key in at.brief and not at.thin, "brief")
+        _set(pane.styles, "column_span", at.span(key))
+        _set(pane.styles, "row_span", len(at.rows) if key == at.large else 1)
+        if changed:
+            pane.paint_line()
+    _set(grid.styles, "grid_size_columns", at.columns)
+    _set(grid.styles, "grid_size_rows", max(1, len(at.rows)))
+    shape = (at.rows, at.large is not None)
+    if getattr(grid, "wall_shape", None) != shape:
+        grid.wall_shape = shape  # type: ignore[attr-defined]
+        grid.styles.grid_rows = " ".join(at.rows) if at.rows else "1fr"
+        grid.styles.grid_columns = LARGE_SHARE if at.large is not None else "1fr"
+
+
+def _set(styles, name: str, value: int) -> None:
+    if getattr(styles, name) != value:
+        setattr(styles, name, value)
+
+
+# What a quiet pane says ---------------------------------------------------------------------------------
+
+
+def state_word(s: LiveSession, box_says: bool, unread: bool) -> str:
+    """The state, for the border. `box_says`: the line above the pane's box has it, with how long."""
+    if box_says:
+        return ""
+    if s.state == WAITING:
+        return "your turn" if unread else "waiting" if s.by_program else "read"
+    return "asks you" if s.state == QUESTION else s.state
+
+
+def detail(s: LiveSession, box_says: bool) -> str:
+    """What the session is doing, where nothing else on the pane says so. `box_says`: what's above its box does."""
+    return "" if box_says or s.state in (QUESTION, APPROVAL) or s.detail in SAID_ANYWAY else s.detail
+
+
+def last_said(s: LiveSession) -> str:
+    """The first line of the last thing its program said, for a session on a line."""
+    said = next((e.text for e in reversed(s.feed) if e.kind == "claude"), "")
+    line = next((x for x in said.splitlines() if x.strip()), "") or s.detail
+    return line.replace("**", "").replace("`", "").lstrip("# ").strip()
+
+
+def one_line(title: Text, said: str, state: Text, width: int) -> Text:
+    """A session on a line: its title and place, what it said last where there's room, and its state at the end."""
+    room = width - state.cell_len - 2  # for the title and what it said
+    names = min(room, 48, max(20, room // 2))
+    if room - names < 12:
+        names = room
+    line = title.copy()
+    line.truncate(max(1, names), overflow="ellipsis", pad=True)
+    if (left := room - names - 2) > 0:
+        cut = said if cell_len(said) <= left else set_cell_size(said, left - 1).rstrip() + "…"
+        line.append("  " + set_cell_size(cut, left), style="dim")
+    line.append("  ")
+    line.append_text(state)
+    return line

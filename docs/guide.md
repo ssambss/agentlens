@@ -148,7 +148,7 @@ setting you're on. A setting that does nothing until another is on shows once it
 open on the topic you left, until you quit agentlens.
 
 - **Setup**: [who answers your sessions](#setups), in one pick.
-- **Look and keys**: theme, colours, columns, and whether the sidebar, tool calls and timestamps
+- **Look and keys**: theme, colours, [how the wall is laid out](#the-walls-layout), columns, and whether the sidebar, tool calls and timestamps
   show. Seven looks are agentlens's own (Violet, Oxblood, Plum night, Ember, Deep sea,
   Aurora, Forest); there are calm, colour-blind safe and vivid presets too. Change a
   colour… lists every colour agentlens uses, like the border of the session you're on, and
@@ -201,6 +201,27 @@ still change, and are off until you turn them on, by themselves or with a setup.
   what you changed within a couple of seconds and keeps the settings it changed itself
   meanwhile, so neither saves over the other. If what you saved has a mistake in it,
   agentlens says where and doesn't save over the file until it's put right.
+
+### The wall's layout
+
+**Wall**, under Look and keys in the settings, has four ways for your sessions to share the wall:
+
+- **Full**, as it comes: every session alike, with where it runs, its model, what it's doing and a box
+  to type in.
+- **Quieter**: the same grid, with each thing said once. The border has the title, the space and the
+  state, and what's as usual is left out: that agentlens runs it, the model most of your sessions run
+  on, the context window until it's nearly full, and counts of zero at the top. Only the session you're
+  on has a box, and one you've begun a message in keeps its.
+- **Read ones on a line**: quieter, and a session that isn't at work and that you've opened since it
+  stopped takes one line at the bottom, with what it said last. The rest get its room. `↓` past the grid
+  reaches the lines: the one you're on opens where it is, and folds again as you leave. It's back in the
+  grid once it's at work or needs you.
+- **One large**: quieter, with the session you're on filling most of the wall and the others in a column
+  beside it, in their usual order. `↑` and `↓` bring in the one before and after. The ones you've read
+  take less of the column, and with too many for the room, a line each. It has no columns to pick.
+
+After a click, the panes stay where they are for half a second, so a double click opens the one you
+clicked.
 
 ### Setups
 

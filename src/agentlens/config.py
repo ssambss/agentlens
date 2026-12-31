@@ -23,6 +23,8 @@ from agentlens.preferences import home, write_whole
 
 PANE_KEY = re.compile(r"d-[0-9a-f]{10}")  # DrivenSession.key: a pane's own id, not Claude Code's
 
+WALL_FULL, WALL_QUIETER, WALL_LINES, WALL_LARGE = WALLS = ("full", "quieter", "lines", "large")
+
 HEADER = """\
 # agentlens settings. Most of these change from inside the app (press , for settings), but
 # you can edit them here too. Spaces group sessions that belong together; a session stays in
@@ -35,6 +37,8 @@ HEADER = """\
 #   question, waiting, background, working, failed, other: pane borders by state
 #   coordinator: a goal's lead, unless it needs you, and the goal's name on its sessions' borders
 #   you, claude, tool, error, notice: the conversation; card: behind your messages
+# wall: how the wall lays your sessions out: full, quieter (each thing said once), lines (quieter, and those you've
+#   read take a line each) or large (quieter, and the one you're on fills most of it).
 # usage_minutes: how often the usage meter (top right) asks your Claude Code's /usage how much
 #   of your plan's limits is used, while Claude Code is at work on this PC: each ask counts as a
 #   Claude Code session of yours. No model call; 0 turns the meter off. With Codex among `providers`, how often
@@ -248,7 +252,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 # The settings that go to another PC (settings_file): how agentlens looks and behaves, and your editor.
 # Not this PC's spaces (its folders), its Claude Code, or its sessions. Nor whose sessions show (`providers`):
 # a file from somebody else mustn't have agentlens read another program's sessions here.
-PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
+PORTABLE = ("theme", "colors", "wall", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
             "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "decision_cards",
@@ -289,6 +293,7 @@ class Machine:
 class Config:
     theme: str = "textual-dark"
     colors: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLORS))
+    wall: str = WALL_FULL  # how the wall lays the sessions out: one of WALLS (agentlens.wall_layout)
     columns: int | None = None  # None: chosen from the number of panes
     sidebar: bool = True
     show_tools: bool = True
@@ -476,6 +481,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
     return Config(
         theme=str(data.get("theme", defaults.theme)),
         colors=with_all_colors({k: str(v) for k, v in colors.items() if k in DEFAULT_COLORS and v}),
+        wall=data["wall"] if data.get("wall") in WALLS else defaults.wall,
         columns=int(columns) if isinstance(columns, int) and columns > 0 else None,
         sidebar=bool(data.get("sidebar", defaults.sidebar)),
         show_tools=bool(data.get("show_tools", defaults.show_tools)),

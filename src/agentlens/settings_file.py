@@ -26,7 +26,7 @@ HEADER = """\
 """
 # What each one is called when an import says what it changed, as the settings screen calls them.
 NAMES = {
-    "theme": "theme", "colors": "colours", "columns": "columns", "sidebar": "spaces sidebar",
+    "theme": "theme", "colors": "colours", "wall": "the wall's layout", "columns": "columns", "sidebar": "spaces sidebar",
     "show_tools": "tool calls", "show_times": "timestamps", "refresh_seconds": "refresh interval",
     "usage_minutes": "usage meter", "budget_dollars": "monthly budget", "budget_since": "when the budget starts counting", "history_days": "how far back History goes",
     "history_keep_days": "how long sessions are kept", "default_mode": "mode for new sessions", "editor": "editor",

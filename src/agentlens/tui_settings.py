@@ -32,7 +32,8 @@ from textual.widgets.option_list import Option
 from agentlens import batching, budget as budget_mod, config as config_mod, editor as editor_mod, keys as keys_mod, preferences, providers, settings_file, setups
 from agentlens.frames import PacedScreen
 from agentlens.textbox import TextInput
-from agentlens import coordinator as coordinator_mod, exchange, noticing, tasks as tasks_mod, workers as workers_mod
+from agentlens import coordinator as coordinator_mod, exchange, noticing, tasks as tasks_mod, wall_layout
+from agentlens import workers as workers_mod
 from agentlens.autopilot import LEVELS as AUTOPILOT_LEVELS
 from agentlens.tui_colors import ColorsScreen
 from agentlens.tui_driven import MODE_LABELS, FolderPickerScreen
@@ -229,8 +230,12 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                          f"{looks[0].name} to {looks[-1].name} are themes too: pick one as the theme and "
                                          "keep the theme's colours to have it everywhere."))
                     yield Static(id="set-sample", classes="settings-sample")
+                    walls = wall_layout.NAMES
+                    yield row("Wall", Select([(name, id) for id, (name, _) in walls.items()], value=cfg.wall,
+                                             allow_blank=False, compact=True, id="set-wall"), gap=True,
+                              about=note("about-wall", "Wall"))
                     yield row("Columns", Select(columns, value=cfg.columns or 0, allow_blank=False, compact=True,
-                                                id="set-columns"), gap=True,
+                                                id="set-columns"), id="set-columns-row",
                               about=note("about-columns", "Columns", "How many panes the wall has side by side. "
                                          f"{keys_mod.name('columns-more')} and {keys_mod.name('columns-fewer')} on the wall "
                                          "change it too."))
@@ -500,6 +505,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     def _refresh_all(self) -> None:
         self._show_setup()
         self._paint_sample()
+        self._show_wall()
         self._show_editor()
         self._show_keys_note()
         self._show_batch()
@@ -717,6 +723,20 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             self._show_keys_note()
 
         self.app.push_screen(KeysScreen(), closed)
+
+    @on(Select.Changed, "#set-wall")
+    def _wall(self, event: Select.Changed) -> None:
+        if event.value != self._app.config.wall:
+            self._set("wall", event.value)
+            self._show_wall()
+
+    def _show_wall(self) -> None:
+        """What the layout you've picked does, and Columns while it has any to pick."""
+        name, what = wall_layout.NAMES[self._app.config.wall]
+        self.query_one("#about-wall", Static).update(Text(
+            f"How your sessions share the wall. {name}: {what[0].lower()}{what[1:]} "
+            "Each shows behind the settings as you pick it."))
+        self.query_one("#set-columns-row").display = self._app.config.wall != config_mod.WALL_LARGE  # it has its own
 
     @on(Select.Changed, "#set-columns")
     def _columns(self, event: Select.Changed) -> None:

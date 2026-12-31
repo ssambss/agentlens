@@ -37,6 +37,7 @@ from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.driver import Driver
+from textual.geometry import Size
 from textual.reactive import Reactive
 from textual.markup import escape
 from textual.notifications import Notification, Notify
@@ -56,6 +57,7 @@ from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
 from agentlens import batching, decisions as decisions_mod, goal_wall as goal_wall_mod, handoffs as handoffs_mod
 from agentlens import handoff_cards as handoff_cards_mod, workers as workers_mod
 from agentlens import config as config_mod, crash, version as version_mod
+from agentlens import wall_layout
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
@@ -93,6 +95,7 @@ from agentlens.driver import (
 from agentlens.engines.claude import default_client_factory, read_catalog
 from agentlens.keys import binding as bind
 from agentlens.tui_driven import (
+    ACTIVE,
     SPIN_SECONDS,
     SPINNER,
     ChoiceScreen,
@@ -184,6 +187,8 @@ STATE_COLOR = {
 }
 READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
+HOLD_CLICK = 0.5  # seconds a quieter wall's panes stay where they are after a click: time for a second one
+HOLD_DRAG = 10.0  # and while the button is down, as you select text
 METER_LEAVES = 16  # columns of its line the usage meter leaves for what else is there, in a narrow terminal
 TASKS_SHOWN = 20  # tasks handed over that the usage screen says what they used of, the newest first
 LEAD_COLORED = ("st-working", "st-background", "st-other")  # a goal's lead takes its own colour in these
@@ -416,6 +421,8 @@ class SessionPane(Vertical, can_focus=True):
         # What's on screen now. Updating a widget costs a repaint, and a layout of the whole
         # screen for most, so paint() only touches what changed.
         self._shown: dict[str, object] = {}
+        self._told: Size | None = None  # the size Textual last told it
+        self._line: tuple[Text, str, Text, str] | None = None  # quieter: title, last said, state and detail, for a line
 
     def _changed(self, part: str, value: object) -> bool:
         if part in self._shown and self._shown[part] == value:
@@ -430,6 +437,40 @@ class SessionPane(Vertical, can_focus=True):
 
     def on_mount(self) -> None:
         self.paint()
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._told = event.size
+        self.paint_line()  # cut to fit
+
+    def catch_up(self) -> None:
+        """Tell the pane and what's in it their size, if Textual didn't: when something scrolls just before a new
+        layout, its compositor counts them as laid out already, and their text stays wrapped for the old width."""
+        if self.display and self._told is not None and self.outer_size != self._told:
+            for widget in self.walk_children(with_self=True):
+                if isinstance(widget, Widget) and widget.is_on_screen:
+                    widget.post_message(events.Resize(widget.outer_size, widget.virtual_size, widget.container_size))
+
+    def has_draft(self) -> bool:
+        """Whether you've begun a message here, so a quieter wall doesn't put it away."""
+        return False
+
+    def paint_line(self) -> None:
+        """Quieter walls: the headline is what the session is doing, where nothing else says it. For one that has a
+        line, or little more, it's all there is to see of it."""
+        if self._line is None or not self.is_attached:
+            return
+        try:
+            headline = self.query_one(".headline", Static)
+        except NoMatches:
+            return
+        title, said, state, detail = self._line
+        if self.has_class("fold"):
+            text = wall_layout.one_line(title, said, state, self.content_size.width or self.app.size.width)
+        else:
+            text = Text(said if self.has_class("brief") else detail, style="dim", no_wrap=True, overflow="ellipsis")
+        if self._changed("line", text):
+            headline.update(text)
+        headline.display = bool(text)
 
     def on_click(self, event) -> None:
         if getattr(event, "chain", 1) == 2:
@@ -460,17 +501,22 @@ class SessionPane(Vertical, can_focus=True):
         state_class = STATE_CLASS[data.state if data.state not in NEEDS_YOU or app.needs_you(data) else OTHER]
         for cls in set(STATE_CLASS.values()):
             self.set_class(cls == state_class, cls)
+        quiet = app.config.wall != config_mod.WALL_FULL  # what's as usual goes without saying
         # Another machine's: its name, and bg there. One its agentlens runs is no more "here" than its others.
-        kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": " · here"}
+        kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": "" if quiet else " · here"}
         suffix = (f" · {data.machine}" if data.machine else "") + (
             " · run by a program" if data.by_program else kinds.get(data.kind, ""))
         runs_in = app.provider_of(data.provider)
         if len(app.config.providers) > 1 or data.provider != providers.CLAUDE:  # else it goes without saying
             suffix += f" · {runs_in.name}{' · read only' if runs_in.read_only else ''}"
-        if data.model:  # after here or bg: the model it runs on, as the zoom names it
+        if data.model and not (quiet and data.model == app.usual_model()):  # after here or bg, as the zoom names it
             suffix += f" · {model_name(data.model)}"
         driven = app.typeable(self.session_id)
         title: str | Text = pane_place(data, self.space) + suffix
+        box_says = False  # what's above its box says what it's doing
+        if quiet:
+            title = Text.assemble((pane_title(data, self.space), "bold"), f" · {title}".rstrip(" ·"))
+            box_says = driven is not None and driven.state in ACTIVE
         # A goal's lead and its sessions: double lines in the state's colour, the lead's in the coordinator's
         # own, and the goal's name first, in the coordinator's colour.
         role = app.goal_role(self.session_id) if driven is not None else None
@@ -485,6 +531,9 @@ class SessionPane(Vertical, can_focus=True):
             unread = app.unread(data)
             subtitle = Text(f"{'✓ ' if unread else ''}finished{when}",
                             style=Style(color=app.palette.claude, bold=True) if unread else "")
+        elif quiet:
+            word = wall_layout.state_word(data, box_says, app.unread(data))
+            subtitle = Text(f"{word}{when}" if word else "")
         else:
             subtitle = Text(f"{data.state}{when}")
         if driven is not None and (part := app.goal_label(self.session_id)):
@@ -494,14 +543,26 @@ class SessionPane(Vertical, can_focus=True):
             subtitle.append(" · ")
             subtitle.append(pilot, style=app.palette.notice)
         fill = data.context_fill
-        if fill is not None:  # in the border's colour until it's nearly full
+        if fill is not None and (not quiet or fill >= usage_mod.WARN_AT):  # in the border's colour until it's nearly full
             subtitle.append(" · ")
             subtitle.append(f"{fill:.0%} context",
                             style=usage_mod.fill_color(fill, app.meter_colors) if fill >= usage_mod.WARN_AT else "")
+        if quiet and subtitle.plain.startswith(" · "):  # its state is above its box
+            subtitle = subtitle[3:]
         if self._changed("subtitle", subtitle):
             self.border_subtitle = subtitle
+        if quiet:
+            asks = driven is not None and driven.pending is not None
+            self._line = (title if isinstance(title, Text) else Text(title), wall_layout.last_said(data), subtitle,
+                          wall_layout.detail(data, box_says or asks))
+            self.paint_line()
+            self._shown.pop("headline", None)
+        elif self._line is not None:  # back to the full wall
+            self._line = None
+            self._shown.pop("line", None)
+            headline.display = True
         shown_title = pane_title(data, self.space)  # depends on the space as well as the session
-        if self._changed("headline", (shown_title, data.detail)):
+        if not quiet and self._changed("headline", (shown_title, data.detail)):
             head = Text(shown_title, style="bold", no_wrap=True, overflow="ellipsis")
             head.append(f"\n{data.detail}", style="italic dim")
             headline.update(head, layout=False)  # fixed height: no need to lay out the screen again
@@ -540,6 +601,13 @@ class DrivenPane(SessionPane):
         yield Static(classes="subagents")
         yield Static(classes="goal-tasks")  # a goal's lead's, with goals, not sessions on: a line for each task
         yield Composer(self.session_id)
+
+    def has_draft(self) -> bool:
+        driven = self.app.typeable(self.session_id)  # type: ignore[attr-defined]
+        try:
+            return bool(self.query_one(ComposerInput).value or (driven is not None and driven.images))
+        except NoMatches:
+            return False
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -743,6 +811,12 @@ class QuietFocusScreen(PacedScreen):
 
 class WallScreen(QuietFocusScreen):
     """The wall of sessions: the app's first screen."""
+
+    def _forward_event(self, event: events.Event) -> None:
+        # Before the click moves focus: panes that moved between a double click's two would have it zoom another.
+        if isinstance(event, (events.MouseDown, events.MouseUp)):
+            self.app.hold_wall(isinstance(event, events.MouseDown))  # type: ignore[attr-defined]
+        super()._forward_event(event)
 
 
 class ZoomFeed(Feed, can_focus=True):
@@ -2249,6 +2323,15 @@ class AgentlensApp(App):
         SessionPane .subagents { height: auto; max-height: 4; text-wrap: nowrap; text-overflow: ellipsis; }
         SessionPane .goal-tasks { height: auto; max-height: 11; text-wrap: nowrap; text-overflow: ellipsis;
                                   border-top: solid $panel-lighten-2; display: none; }
+        /* The quieter walls (wall_layout). */
+        SessionPane.quiet { min-height: 3; }
+        SessionPane.quiet .headline { height: 1; }
+        SessionPane.quiet .composer-input, SessionPane.quiet .composer-hint { display: none; }
+        SessionPane.quiet.open .composer-input { display: block; }
+        SessionPane.quiet.open .composer:focus-within .composer-hint { display: block; }
+        SessionPane.quiet.fold { border: none; min-height: 1; padding: 0 2; }  /* over the border of its state */
+        SessionPane.fold Feed, SessionPane.fold Composer { display: none; }
+        SessionPane.brief Feed, SessionPane.brief Composer { display: none; }
         #empty, #looking { padding: 2 4; color: $text-muted; }
         #zoom-head { height: 2; padding: 0 2; background: $panel; }
         #zoom-head-top { height: 1; }
@@ -2510,6 +2593,10 @@ class AgentlensApp(App):
         self._reported = metrics_mod.Reported(claude_transcripts.replies)  # what tasks handed over used (handoffs)
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
+        self._wall_plan: wall_layout.Plan | None = None  # where the panes are
+        self._wall_shown = ""  # the layout they were last put in
+        self._wall_held = 0.0  # until when a click keeps them there
+        self._wall_timer = None
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
@@ -2676,6 +2763,7 @@ class AgentlensApp(App):
 
     def on_resize(self, event: events.Resize) -> None:
         self._hide_cursor()
+        self.call_after_refresh(self._rearrange)  # how much fits beside a large one
 
     def _hide_cursor(self) -> None:
         """Hide the cursor again in Windows' own console window, which shows it when resized."""
@@ -2931,6 +3019,9 @@ class AgentlensApp(App):
             self._apply_colors()
         elif name == "columns":
             self._layout()
+        elif name == "wall":
+            self._repaint()
+            self._apply_visibility()
         elif name == "sidebar":
             self._show_sidebar()
         elif name in ("show_tools", "show_times"):
@@ -3694,6 +3785,7 @@ class AgentlensApp(App):
         self._watch_cards()
         self._batch_check()
         self._summary()
+        self._rearrange()
 
     def _focused_driven(self, strict: bool = False) -> DrivenSession | None:
         session = self._focused_session(strict)
@@ -5280,6 +5372,7 @@ class AgentlensApp(App):
         # only sessions that need you showing, this one goes at the next refresh.
         self._update_sidebar()
         self._summary()
+        self._rearrange()
 
     def _drop_alert(self, session_id: str) -> None:
         """Forget a session's alert, and take its toast off the screen if it's still up."""
@@ -5291,6 +5384,7 @@ class AgentlensApp(App):
         """You're in this session now: commands act on it, and its alert has been followed."""
         self._last_key = session_id
         self._drop_alert(session_id)
+        self._rearrange()
 
     def action_jump(self) -> None:
         """Go to a session that needs you: the newest alert you haven't followed, else the next
@@ -5526,7 +5620,13 @@ class AgentlensApp(App):
             text.append("  ·  ")
             text.append(f"✓ {len(finished)} finished", style=Style(color=self.palette.claude, bold=True,
                                                                    meta={"@click": "app.open_finished"}))
-        text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only.total()} open")
+        if self.config.wall == config_mod.WALL_FULL:
+            text.append(f"  ·  {working} working  ·  {background} waiting on agents  ·  {len(sessions) - read_only.total()} open")
+        else:  # only what there is; the spaces list has how many are open
+            text.append("".join(f"  ·  {n} {what}" for n, what in ((working, "working"), (background, "waiting on agents")) if n))
+            if not needs:
+                text = text[len("0 need you"):]
+                text = text[5:] if text.plain.startswith("  ·  ") else text
         for provider in self.config.others():
             if read_only[provider]:  # recent: whether they're open isn't known
                 text.append(f"  ·  {read_only[provider]} from {providers.get(provider).name}")
@@ -5620,17 +5720,66 @@ class AgentlensApp(App):
     def _visible_panes(self) -> list[SessionPane]:
         return [p for p in self.query_one("#grid", Grid).query(SessionPane) if p.display]
 
+    def usual_model(self) -> str | None:
+        """The model most sessions here run on, which a quieter wall leaves unsaid."""
+        models = Counter(s.model for s in self.sessions.values() if s.model)
+        return max(models, key=lambda m: models[m]) if len(self.sessions) > 1 and models else None
+
+    def _at_rest(self, pane: SessionPane) -> bool:
+        """Whether a session is done with for now: not at work, and you've opened it since it stopped."""
+        s = self.sessions.get(pane.session_id)
+        return s is not None and s.state in wall_layout.AT_REST and not self.unread(s) and not pane.has_draft()
+
+    def _wall_keys(self, panes: list[SessionPane]) -> list[str]:
+        """The sessions showing, in wall order, wherever their panes are just now."""
+        keys = [p.session_id for p in panes]
+        if self.config.wall == self._wall_shown == config_mod.WALL_FULL:
+            return keys  # as they came
+        order = {sid: i for i, sid in enumerate(self.sessions)}
+        return sorted(keys, key=lambda sid: order.get(sid, len(order)))
+
     def _layout(self) -> None:
-        n = len(self._visible_panes())
-        cols = self.config.columns or (1 if n <= 1 else 2 if n <= 4 else 3 if n <= 9 else 4)
+        if self._wait_for_mouse():
+            return
+        panes, wall = self._visible_panes(), self.config.wall
         grid = self.query_one("#grid", Grid)
-        grid.styles.grid_size_columns = cols
-        grid.styles.grid_size_rows = max(1, -(-n // cols))
+        showing = {p.session_id for p in panes}
+        on = self._last_key if self._last_key in showing else None
+        resting = set() if wall == config_mod.WALL_FULL else {p.session_id for p in panes if self._at_rest(p)}
+        plan = wall_layout.plan(wall, self._wall_keys(panes), resting, on,
+                                self._wall_plan.lines if self._wall_plan is not None else frozenset(),
+                                self.config.columns, grid.size.height)
+        wall_layout.arrange(grid, panes, plan, wall, on)
+        if wall != config_mod.WALL_FULL or self._wall_shown != wall:  # their sizes change as you go
+            self.call_after_refresh(lambda: [p.catch_up() for p in panes if p.is_attached])
+        self._wall_plan, self._wall_shown = plan, wall
+
+    def _rearrange(self) -> None:
+        """After something a quieter wall goes by has changed: the session you're on, or what one is doing."""
+        if self.config.wall != config_mod.WALL_FULL:
+            self._layout()
+
+    def hold_wall(self, down: bool) -> None:
+        """You're clicking: a quieter wall's panes stay where they are until you've had time for a second click."""
+        self._wall_held = time.monotonic() + (HOLD_DRAG if down else HOLD_CLICK)
+
+    def _wait_for_mouse(self) -> bool:
+        left = self._wall_held - time.monotonic()
+        if self.config.wall == config_mod.WALL_FULL or self._wall_shown != self.config.wall or left <= 0:
+            return False
+        if self._wall_timer is not None:
+            self._wall_timer.stop()
+        self._wall_timer = self.set_timer(min(left, HOLD_CLICK) + 0.01, self._rearrange)
+        return True
 
     def _current_columns(self) -> int:
         return self.query_one("#grid", Grid).styles.grid_size_columns or 1
 
     def action_columns(self, delta: int) -> None:
+        if self.config.wall == config_mod.WALL_LARGE:
+            self.notify(f"The wall is “{wall_layout.NAMES['large'][0]}”, which has one column beside the session you're on. "
+                        f"Settings ({keys_mod.name('settings')}), Look and keys, has the others.", timeout=6)
+            return
         self.config.columns = max(1, min(6, self._current_columns() + delta))
         self._save_config()
         self._layout()
@@ -5639,13 +5788,25 @@ class AgentlensApp(App):
         if self.screen is not self.screen_stack[0] or isinstance(self.focused, SpacesTree):
             return
         panes = self._visible_panes()
-        columns = self._current_columns()
-        index = panes.index(self.focused) if self.focused in panes else 0
-        if dx < 0 and index % columns == 0 and self.config.sidebar:
+        by_key = {p.session_id: p for p in panes}
+        plan = self._wall_plan
+        if plan is None or set(plan.order) != set(by_key):
+            self._layout()
+            plan = self._wall_plan
+        here = self.focused if self.focused in panes else panes[0] if panes else None
+        if here is None or plan is None or here.session_id not in plan.order:
+            if dx < 0 and self.config.sidebar:
+                self.query_one(SpacesTree).focus()
+            return
+        keys = self._wall_keys(panes)
+        to = wall_layout.step(plan, keys, here.session_id, dx, dy)
+        if to is None and self.config.sidebar:
             self.query_one(SpacesTree).focus()  # off the left edge of the grid, into the spaces list
             return
-        if panes:
-            panes[max(0, min(len(panes) - 1, index + dx + dy * columns))].focus()
+        if to is None:
+            among = keys if plan.large is not None else plan.order
+            to = among[max(0, list(among).index(here.session_id) - 1)]
+        by_key[to].focus()
 
     def action_focus_sessions(self) -> None:
         """Back to the grid, on the pane you were last in if it's still showing."""

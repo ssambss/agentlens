@@ -1,0 +1,267 @@
+"""The ways the wall lays your sessions out (agentlens.wall_layout)."""
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+import yaml
+from rich.text import Text
+from test_driver import FakeClaude, app_with_session, done, started, text, until
+
+from agentlens import config as config_mod, wall_layout
+from agentlens.tui import SessionPane, SpacesTree, ZoomScreen
+from agentlens.wall_layout import plan, step
+
+KEYS = list("abcdefg")
+SCRIPTS = {
+    "fix the parser": [text("The schema is read again for every line."), ("pause", 60)],
+    "add the box": [text("Added the box. It stays signed in for 30 days."), done()],
+    "write the guide": [text("The guide is one page now."), done()],
+    "move the docs": [text("Moved the docs. Nothing links to the old place."), done()],
+}
+
+
+# Where they go ----------------------------------------------------------------------------------------
+
+
+def test_every_session_alike_in_a_grid_that_fits_how_many_there_are():
+    assert plan("full", KEYS, {"a"}, "b") == wall_layout.Plan(3, ("1fr",) * 3, tuple(KEYS))
+    assert plan("quieter", KEYS[:4], {"a"}, "b").columns == 2
+    assert plan("full", KEYS, set(), None, columns=5).rows == ("1fr", "1fr")
+    assert plan("full", [], set(), None).rows == ("1fr",)
+
+
+def test_read_ones_go_on_a_line_and_the_rest_get_the_room():
+    at = plan("lines", KEYS, {"b", "d", "f"}, "a")
+    assert at.order == tuple("acegbdf") and at.lines == {"b", "d", "f"}
+    assert at.columns == 2 and at.rows == ("1fr", "1fr", "1", "1", "1")
+
+
+def test_one_you_read_stays_in_the_grid_until_you_leave_it_and_its_line_opens_where_it_is():
+    at = plan("lines", KEYS[:4], {"a"}, "a")
+    assert at.lines == frozenset() and at.order == tuple("abcd")  # you're on it
+    left = plan("lines", KEYS[:4], {"a"}, "b", at.lines)
+    assert left.order == tuple("bcda") and left.rows == ("1fr", "1fr", "1")
+    back = plan("lines", KEYS[:4], {"a"}, "a", left.lines)
+    assert [left.span(k) for k in left.order] == [1, 1, 2, 2]  # no gap before the line
+    assert back.order == left.order and back.rows == ("1fr",) * 3
+    at_work = plan("lines", KEYS[:4], set(), "a", back.lines)  # you've written to it
+    assert at_work.order == tuple("abcd") and not at_work.lines
+
+
+def test_all_read_are_all_lines_and_one_alone_never_is():
+    at = plan("lines", KEYS[:3], set("abc"), None)
+    assert at.rows == ("1", "1", "1") and at.columns == 1
+    assert plan("lines", ["a"], {"a"}, None).rows == ("1fr",)
+
+
+def test_the_one_youre_on_is_large_and_the_rest_keep_their_order_beside_it():
+    at = plan("large", KEYS[:4], {"b"}, "c", height=40)
+    assert at.order == tuple("cabd") and at.large == "c" and at.rows == ("1fr", "3", "1fr")
+    assert plan("large", KEYS[:4], set(), None).large == "a"
+
+
+def test_with_too_many_for_the_room_those_beside_it_take_a_line():
+    read = set(KEYS[1:6])
+    assert plan("large", KEYS, read, "a", height=16).rows == ("1",) * 5 + ("1fr",)
+    assert plan("large", KEYS, set(), "a", height=16).rows == ("1",) * 6
+    assert plan("large", KEYS, read, "a", height=40).rows == ("3",) * 5 + ("1fr",)
+
+
+# Where the arrows go ----------------------------------------------------------------------------------
+
+
+def test_the_arrows_go_through_the_grid_and_on_down_the_lines():
+    at = plan("lines", KEYS, {"b", "d", "f"}, "a")  # a c / e g / b / d / f
+    assert [step(at, KEYS, "a", *d) for d in ((1, 0), (0, 1), (-1, 0), (0, -1))] == ["c", "e", None, "a"]
+    assert [step(at, KEYS, k, 0, 1) for k in "gbdf"] == ["b", "d", "f", "f"]
+    assert [step(at, KEYS, k, 0, -1) for k in "fdb"] == ["d", "b", "e"]
+    assert step(at, KEYS, "b", 1, 0) == "b" and step(at, KEYS, "b", -1, 0) is None
+
+
+def test_beside_a_large_one_the_arrows_go_through_the_sessions_in_wall_order():
+    at = plan("large", KEYS[:3], set(), "b")
+    assert [step(at, KEYS[:3], "b", *d) for d in ((0, 1), (1, 0), (0, -1), (-1, 0))] == ["c", "c", "a", None]
+    assert step(plan("large", KEYS[:3], set(), "c"), KEYS[:3], "c", 0, 1) == "c"
+
+
+def test_a_line_has_the_title_what_was_said_and_the_state_and_fits():
+    title, state = Text("Remember-me box · shop"), Text("finished 38m")
+    for width in (120, 70, 40, 24):
+        line = wall_layout.one_line(title, "Added the box, and it stays signed in for 30 days.", state, width)
+        assert line.cell_len == width and line.plain.endswith("  finished 38m"), width
+    assert "Added the box" in wall_layout.one_line(title, "Added the box.", state, 100).plain
+    assert "Added" not in wall_layout.one_line(title, "Added the box.", state, 40).plain
+
+
+# On the wall ------------------------------------------------------------------------------------------
+
+
+def wall(projects, tmp_path, monkeypatch, layout, prompts=tuple(SCRIPTS), size=(130, 44)):
+    """Runs steps(app, pilot, sessions) on a wall with a session for each prompt."""
+    app, folder, _ = app_with_session(projects, tmp_path, SCRIPTS)
+    app.config.path = tmp_path / "config.yaml"
+    app.config.wall = layout
+
+    def run(steps):
+        async def go():
+            async with app.run_test(size=size) as pilot:
+                sessions = [await started(app, pilot, folder, prompt=p) for p in prompts]
+                for d in sessions[1:] if prompts[0] == "fix the parser" else sessions:
+                    await until(pilot, lambda d=d: d.state == "waiting on you")
+                await pilot.pause(0.2)
+                await steps(app, pilot, sessions)
+        asyncio.run(go())
+    return run
+
+
+def pane(app, d) -> SessionPane:
+    return next(p for p in app.query(SessionPane) if p.session_id == d.key)
+
+
+def read(app, d):
+    app.mark_read(app.sessions[d.key])
+
+
+def plain(border) -> str:
+    return Text.from_markup(border or "").plain
+
+
+def shown(app) -> str:
+    return "\n".join("".join(s.text for s in strip) for strip in app.screen._compositor.render_strips())
+
+
+def test_the_wall_is_as_it_was_until_you_pick_another(projects, tmp_path, monkeypatch):
+    assert config_mod.parse({}).wall == "full" and config_mod.parse({"wall": "spiral"}).wall == "full"
+    assert "wall" in config_mod.PORTABLE and set(wall_layout.NAMES) == set(config_mod.WALLS)
+
+    async def steps(app, pilot, sessions):
+        first = pane(app, sessions[0])
+        assert not first.has_class("quiet") and "· here · Opus 5.5" in str(first.border_title)
+        assert all(p.query_one(".composer-input").display for p in app.query(SessionPane))
+        assert "0 waiting on agents" in str(app.query_one("#summary").content)
+
+    wall(projects, tmp_path, monkeypatch, "full")(steps)
+
+
+def test_a_quieter_wall_says_each_thing_once_and_has_one_box(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: pane(app, sessions[0]).has_class("open"))
+        await pilot.pause(0.1)
+        first, second = pane(app, sessions[0]), pane(app, sessions[1])
+        assert plain(first.border_title) == f"{app.sessions[sessions[0].key].title} · repo"
+        assert "working" not in plain(first.border_subtitle)  # the line above its box says it
+        assert "your turn" in str(second.border_subtitle)
+        assert not second.query_one(".headline").display  # "turn finished" goes without saying
+        boxes = [p.session_id for p in app.query(SessionPane) if p.query_one(".composer-input").display]
+        assert boxes == [sessions[0].key]
+        assert str(app.query_one("#summary").content) == "3 need you  ·  1 working"
+        app._focus_key(sessions[1].key)
+        await until(pilot, lambda: second.query_one(".composer-input").display)
+        second.query_one(".composer-input").value = "and the tests"
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: first.has_class("open"))
+        assert second.query_one(".composer-input").display  # what you began there still shows
+
+    wall(projects, tmp_path, monkeypatch, "quieter")(steps)
+
+
+def test_a_session_you_opened_goes_to_a_line_and_opens_there(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[1].key)
+        await pilot.pause(0.1)
+        await pilot.press("enter")  # opened, so it's read
+        await until(pilot, lambda: isinstance(app.screen, ZoomScreen))
+        for _ in range(3):  # out of its box, then out of the zoom
+            if isinstance(app.screen, ZoomScreen):
+                await pilot.press("escape")
+                await pilot.pause(0.1)
+        await until(pilot, lambda: app.focused is pane(app, sessions[1]))
+        it = pane(app, sessions[1])
+        assert not it.has_class("fold")  # you're on it
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: it.region.height == 1)
+        await until(pilot, lambda: "Moved the docs. Nothing links to the old place." in shown(app))  # wrapped again, for its room
+        assert "Added the box. It stays signed in" in shown(app) and it.has_class("fold")
+        [line] = [x for x in shown(app).splitlines() if "Added the box." in x]
+        assert "add the box · repo" in line and " read " in line  # no longer your turn
+        await pilot.press("down", "down")
+        await until(pilot, lambda: app.focused is it and it.size.height > 5)
+        assert it.query_one(".composer-input").display and "add the box" in shown(app)
+        assert it.region.width == max(p.region.width for p in app.query(SessionPane))
+        await pilot.press("up")
+        await until(pilot, lambda: it.region.height == 1)
+        assert app.focused is not it
+        await sessions[1].send("fix the parser")  # at work again: back in the grid, in its place
+        await until(pilot, lambda: not it.has_class("fold") and it.size.height > 5)
+        assert [p.session_id for p in app._visible_panes()] == [d.key for d in sessions]
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_the_session_youre_on_is_the_large_one(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[0].key)
+        read(app, sessions[2])
+        await until(pilot, lambda: pane(app, sessions[2]).size.height == 1)
+        first, second = pane(app, sessions[0]), pane(app, sessions[1])
+        await until(pilot, lambda: first.region.width > 1.8 * second.region.width)
+        assert first.region.height == app.query_one("#grid").size.height
+        assert "The guide is one page now." in shown(app)
+        await pilot.press("down")
+        await until(pilot, lambda: app.focused is second and second.region.width > 1.8 * first.region.width)
+        await pilot.press("plus")
+        assert app.config.columns is None and any("one column beside" in n.message for n in app._notifications)
+        await pilot.press("left")
+        assert isinstance(app.focused, SpacesTree)
+        await pilot.press("right")
+        assert app.focused is second
+
+    wall(projects, tmp_path, monkeypatch, "large")(steps)
+
+
+def test_a_click_moves_nothing_until_theres_been_time_for_a_second(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: app._wall_plan.large == sessions[0].key)
+        await pilot.pause(0.1)
+        third = pane(app, sessions[2])
+        before = third.region
+        await pilot.click(third, times=1)
+        assert app.focused is third and app._wall_plan.large == sessions[0].key and third.region == before
+        await until(pilot, lambda: app._wall_plan.large == sessions[2].key)
+        second = pane(app, sessions[1])
+        await pilot.click(second, times=2)
+        await until(pilot, lambda: isinstance(app.screen, ZoomScreen))
+        assert app.screen.session_id == sessions[1].key
+
+    wall(projects, tmp_path, monkeypatch, "large")(steps)
+
+
+def test_picking_one_in_the_settings_shows_at_once_and_is_saved(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        order = [p.session_id for p in app._visible_panes()]
+        for d in sessions[1:]:
+            read(app, d)
+        app._focus_key(sessions[0].key)
+        await pilot.press("comma")
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsScreen")
+        screen = app.screen
+        screen.open_topic("look")
+        for layout in ("large", "lines", "quieter", "full"):
+            screen.query_one("#set-wall").value = layout
+            await until(pilot, lambda: app._wall_shown == layout)
+            await pilot.pause(0.1)
+            assert yaml.safe_load(app.config.path.read_text(encoding="utf-8"))["wall"] == layout
+            assert screen.query_one("#set-columns-row").display == (layout != "large")
+            folded = [p for p in app.screen_stack[0].query(SessionPane) if p.has_class("fold")]
+            assert len(folded) == (3 if layout == "lines" else 0), layout
+        await pilot.press("escape")
+        await pilot.pause(0.1)
+        assert [p.session_id for p in app._visible_panes()] == order
+        for p in app.query(SessionPane):
+            assert not p.has_class("quiet") and p.query_one(".headline").content.plain.count("\n") == 1
+            assert p.query_one(".headline").display and p.styles.row_span == p.styles.column_span == 1
+
+    wall(projects, tmp_path, monkeypatch, "full")(steps)
