@@ -351,7 +351,8 @@ class DrivenSession:
         self.error, self.program_missing = None, False
         self._reader = asyncio.ensure_future(self._read(self._client))
         self._set(WAITING, "ready")
-        if self.resume and self.title and not self.known_as:
+        if (self.resume or self.titled) and self.title and not self.known_as:
+            # One of a goal's, which starts with its title: other sessions find it by that from the start.
             # One from before agentlens named its sessions, or one Claude Code never titled until now:
             # a named one takes its name back by itself, and a name you gave it stays.
             self._renaming = asyncio.ensure_future(self._give_name(self._client))

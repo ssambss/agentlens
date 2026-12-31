@@ -2640,7 +2640,7 @@ class AgentlensApp(App):
             close=self._close_task, call_you=self._call_you_if_quiet,
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
             models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
-            goals_not_sessions=self.goal_mode)
+            goals_not_sessions=self.goal_mode, names=self._names_of, paused_tools=self._paused_tools_for_lead)
         # Experimental: sessions of different programs handing each other work, or talking, when you ask.
         self.exchanges = exchange_mod.Exchanges(
             others=self._can_ask, open=self._open_partner, call_you=self._call_you_if_quiet,
@@ -3531,8 +3531,8 @@ class AgentlensApp(App):
         return driven
 
     def _use_tools(self, driven: DrivenSession) -> None:
-        """What a session's Claude Code starts with on top of its own. Not a goal's lead's, whose tools are the
-        board's: any other's Claude can find your sessions paused here. Part of no goal, when you ask, it can hand the
+        """What a session's Claude Code starts with on top of its own. Not a goal's lead's, which come with the
+        board's (_paused_tools_for_lead): any other's Claude can find your sessions paused here. Part of no goal, when you ask, it can hand the
         work planned in it to the coordinator. One that does a task handed over has its tools to ask and report, and
         asks you before each push, merge or pull request."""
         role = self.coordinator.role(driven.key)
@@ -3547,6 +3547,26 @@ class AgentlensApp(App):
         driven.options_extra = paused_mod.options(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
             lambda key: self._start_for(driven, key), hand_over=hand_over, more=more)
+
+    def _names_of(self, key: str) -> list[str]:
+        """What another session's Claude can call the session at `key` to message it."""
+        driven = self.driven.get(key)
+        return [n for n in (driven.known_as, driven.title, driven.listed_as) if n] if driven is not None else []
+
+    def _paused_tools_for_lead(self, goal_id: str) -> list:
+        """A goal's lead's tools for your sessions paused here. Not for its own tasks': message_task starts those."""
+        def lead() -> str:
+            return self.coordinator.lead_keys.get(goal_id, "")
+
+        def paused() -> list[paused_mod.Paused]:
+            return [p for p in self._paused_for_claude(lead())
+                    if (role := self.coordinator.role(p.key)) is None or role[0].id != goal_id]
+
+        async def start(key: str) -> tuple[bool, str]:
+            by = self.driven.get(lead())
+            return await self._start_for(by, key) if by is not None else (False, "this goal's lead was closed")
+
+        return paused_mod.tools(paused, self._conversation_of, start)
 
     def _engine(self, provider: str) -> Any:
         """What runs a session of a program besides Claude Code (agentlens.engines)."""
@@ -4554,6 +4574,8 @@ class AgentlensApp(App):
         if found is None:
             return
         goal, task = found
+        # Its title is its goal's or its task's, not one Claude Code makes up: what your other sessions find it by too.
+        driven.titled = bool(driven.title)
         if task is None:
             driven.options_extra = self.coordinator.lead_options(goal)
         driven.on_turn_end = self._goal_turn_ended

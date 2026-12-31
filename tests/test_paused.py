@@ -157,11 +157,12 @@ def test_a_session_finds_one_paused_here_reads_it_and_starts_it_to_message_it(pr
     asyncio.run(go())
 
 
-def test_a_goals_sessions_have_them_and_its_lead_has_only_the_boards(projects, tmp_path):
+def test_a_goals_sessions_and_its_lead_have_them_and_the_leads_leave_out_its_own_tasks(projects, tmp_path):
     from test_coordinator import Prefixes
     from test_driver import done, text
 
-    scripts = Prefixes({"Split the parser": [text("I'll plan it."), done()], "Do Parser.": [text("Split it."), done()]})
+    scripts = Prefixes({"Split the parser": [text("I'll plan it."), done()], "Do Parser.": [text("Split it."), done()],
+                        "Write the docs": [text("Planned."), done()]})
     app, folder, fakes = app_with_session(projects, tmp_path, scripts)
     app.config.coordinator, app.config.autopilot = True, "autonomous"
 
@@ -174,7 +175,19 @@ def test_a_goals_sessions_have_them_and_its_lead_has_only_the_boards(projects, t
             app.coordinator.start_task(goal, 1)
             await until(pilot, lambda: len(fakes) == 2)
             lead_tools, task_tools = fakes[0].options.allowed_tools, fakes[1].options.allowed_tools
-            assert not set(paused_mod.TOOL_NAMES) & set(lead_tools)  # it reads the repository and runs the board
+            assert set(paused_mod.TOOL_NAMES) <= set(lead_tools) and coordinator.DELEGATE_TOOL not in lead_tools
             assert set(paused_mod.TOOL_NAMES) <= set(task_tools) and coordinator.DELEGATE_TOOL not in task_tools
+            other = app.start_goal(str(folder), "Write the docs", "acceptEdits", "", title="Write the docs")
+            await until(pilot, lambda: len(fakes) == 3 and other.state == WAITING)
+            task = app.driven[app.coordinator.key_of(goal, goal.tasks[0])]
+            await until(pilot, lambda: task.state != "working")
+            for d in (task, other):
+                d.parked = True  # as after a restart
+            listed = {t.name: t for t in app._paused_tools_for_lead(goal.id)}[paused_mod.LIST]
+            said_of_them = said(await listed.handler({}))
+            assert '"Write the docs"' in said_of_them and '"Parser"' not in said_of_them  # message_task starts its own
+            start = {t.name: t for t in app._paused_tools_for_lead(goal.id)}[paused_mod.START]
+            assert '"Write the docs" is running now' in said(await start.handler({"session": "Write the docs"}))
+            assert other.detail == "ready · started so Split the parser can message it"
 
     asyncio.run(go())

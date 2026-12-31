@@ -595,6 +595,15 @@ the coordinator on get the tool the next time agentlens starts.
 The lead doesn't work on the code itself. It has Read, Grep and Glob, and agentlens's own
 tools for the board: add tasks, start one, message one, have some debate, finish one, ask you,
 finish the goal.
+
+It can also talk with your sessions outside its goal, other coordinators among them, as any
+Claude Code session here can: ask it to ("ask the docs coordinator what its goal says"), or it
+does when one knows or is changing something the goal depends on. It finds those running and those
+paused here, reads what a paused one said, and starts it only to message it. The answer comes back
+to it as a message. It gives those sessions no work or go-aheads, since they aren't its own, and
+takes none from them. A goal's lead and its sessions go by the names the wall shows, for your
+other sessions to find them by. Codex sessions aren't among those it can message.
+
 Its pane rings when it asks you something, answers you, or the goal is done. When it passes
 what you said on to its sessions, starting one or messaging one, it waits on them instead, as
 after any other turn of its own. What it asks

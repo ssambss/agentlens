@@ -409,11 +409,34 @@ def test_its_messages_are_told_from_yours_in_a_transcript():
 def test_the_lead_reads_the_repository_and_has_the_boards_tools_but_nothing_that_changes_files(tmp_path):
     c, goal = Panes().coordinator(tmp_path)
     options = c.lead_options(goal)
-    assert options["tools"] == ["Read", "Grep", "Glob"]
-    assert set(options["allowed_tools"]) == {"Read", "Grep", "Glob", *coordinator.TOOL_NAMES}
+    reads_and_talks = ["Read", "Grep", "Glob", "ListAgents", "SendMessage"]
+    assert options["tools"] == reads_and_talks
+    assert set(options["allowed_tools"]) == {*reads_and_talks, *coordinator.TOOL_NAMES}
     assert options["system_prompt"]["append"] == coordinator.INSTRUCTIONS
     assert options["mcp_servers"][coordinator.SERVER]["type"] == "sdk"
     assert "the developer" not in coordinator.INSTRUCTIONS  # it speaks of the user, as autopilot's rules don't
+
+
+def test_the_lead_messages_any_session_but_its_own_tasks_which_go_through_the_board(tmp_path):
+    c, goal = Panes().coordinator(tmp_path)
+    c.names = lambda key: {"k1": ["Parser", "s-parser"]}.get(key, [])
+    c.add_tasks(goal, tasks("Parser"))
+    c.start_task(goal, 1)
+    c.link("k1", goal, goal.tasks[0])
+    (matcher,) = c.lead_options(goal)["hooks"]["PreToolUse"]
+    assert matcher.matcher == "SendMessage"
+    (hook,) = matcher.hooks
+
+    def sent(to):
+        given = {"tool_name": "SendMessage", "tool_input": {"to": to, "message": "Which goal text did you get?"}}
+        return asyncio.run(hook(given, "t1", None))
+
+    assert sent("Another goal") == {} == sent("Parser docs") == sent("")
+    for own in ("Parser", "parser [k3f]", "s-parser"):
+        refused = sent(own)["hookSpecificOutput"]
+        assert refused["permissionDecision"] == "deny" and "message_task" in refused["permissionDecisionReason"]
+    c.finish_task(goal, 1, "Split it.")
+    assert sent("Parser") == {}  # done, it's no task of its own to answer any more
 
 
 def test_asking_you_ends_the_leads_turn_so_it_cant_say_it_again_under_the_question(tmp_path):
@@ -489,7 +512,7 @@ def test_g_starts_a_goal_whose_sessions_report_to_its_lead(projects, tmp_path):
                                           WAITING, None, "")])
             assert lead.title == "Split the parser"
             options = fakes[0].options
-            assert options.tools == ["Read", "Grep", "Glob"] and coordinator.SERVER in options.mcp_servers
+            assert options.tools == ["Read", "Grep", "Glob", "ListAgents", "SendMessage"] and coordinator.SERVER in options.mcp_servers
             assert options.permission_mode == "default"  # it changes nothing; its sessions get your mode
 
             goal = app.coordinator.role(lead.key)[0]
@@ -925,7 +948,7 @@ def test_n_starts_a_session_or_a_goal_while_the_coordinator_is_on(projects, tmp_
             [lead] = app.driven.values()
             assert app.coordinator.role(lead.key) is not None and lead.title == "Split the parser"
             await until(pilot, lambda: fakes and fakes[0].options is not None)
-            assert fakes[0].options.tools == ["Read", "Grep", "Glob"]  # a lead's
+            assert fakes[0].options.tools == [*coordinator.LEAD_TOOLS, *coordinator.TALK_TOOLS]  # a lead's
             assert app.config.coordinator  # the dialog left it as it was
 
             goal = await dialog("G")  # on the goal; Ctrl+G back to a session, which it starts
@@ -996,7 +1019,7 @@ def test_with_tasks_handed_over_on_a_planning_session_still_hands_its_work_to_on
             assert len(app.coordinator.lead_keys) == 1 and app.coordinator.handed == {}  # a goal and its lead
             (goal,) = app.coordinator.goals.values()
             assert app.coordinator.lead_keys[goal.id] in app.driven and not app.handoffs.all()
-            assert coordinator.SERVER in fakes[1].options.mcp_servers and fakes[1].options.tools == ["Read", "Grep", "Glob"]
+            assert coordinator.SERVER in fakes[1].options.mcp_servers and fakes[1].options.tools == [*coordinator.LEAD_TOOLS, *coordinator.TALK_TOOLS]
 
     asyncio.run(go())
 
