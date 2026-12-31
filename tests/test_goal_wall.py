@@ -15,7 +15,7 @@ from rich.text import Text
 from test_coordinator import Panes, Prefixes, said, tasks
 from test_driver import app_with_session, done, text, until
 from textual.geometry import Size
-from textual.widgets import Checkbox, Static
+from textual.widgets import Select, Static
 
 from agentlens import coordinator, decisions, goal_wall, tui as tui_mod
 from agentlens.coordinator import DONE, RUNNING
@@ -526,11 +526,11 @@ def test_the_setting_is_off_by_default_and_needs_the_coordinator(projects, tmp_p
             assert not app.config.goals_not_sessions and not config_mod.Config().goals_not_sessions
             await pilot.press("comma")
             await pilot.pause(0.2)
-            box = app.screen.query_one("#set-goal-wall", Checkbox)
-            assert not box.value and box.disabled  # the coordinator is off
-            app.screen.query_one("#set-coordinator", Checkbox).value = True
+            goals = app.screen.query_one("#set-goals", Select)
+            assert goals.value == "off"
+            goals.value = "panes"
             await pilot.pause(0.1)
-            assert not box.disabled
+            assert app.config.coordinator and not app.config.goals_not_sessions
             await pilot.press("escape")
             await pilot.pause(0.1)
 
@@ -539,14 +539,14 @@ def test_the_setting_is_off_by_default_and_needs_the_coordinator(projects, tmp_p
             assert lead.instructions() == [] and goal_done_takes() == {"summary"}
             await pilot.press("comma")
             await pilot.pause(0.2)
-            app.screen.query_one("#set-goal-wall", Checkbox).value = True
+            app.screen.query_one("#set-goals", Select).value = "lines"
             await pilot.pause(0.1)
             assert app.config.goals_not_sessions and config_mod.load(app.config.path).goals_not_sessions
             # From when its Claude Code next starts: it's told now, for then, and its tools take the new parts.
             assert lead.instructions() == [coordinator.LEAD_DECIDES, coordinator.GOALS_NOT_SESSIONS,
                                            coordinator.CARD_INSTRUCTIONS]
             assert goal_done_takes() == {"summary", *goal_wall.FIELDS}
-            app.screen.query_one("#set-goal-wall", Checkbox).value = False
+            app.screen.query_one("#set-goals", Select).value = "panes"
             await pilot.pause(0.1)
             assert lead.instructions() == [] and goal_done_takes() == {"summary"}
 

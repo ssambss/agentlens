@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.experimental:
         if not config_mod.load().findings_and_advice:
             console.print("Report, profile, rules and advice are early versions, and off. Their switch is hidden: "
-                          "Ctrl+D on the app's settings screen (,) shows it, under Advanced. Or put "
+                          "Ctrl+D on the app's settings screen (,) shows it, as Findings and advice. Or put "
                           f"findings_and_advice: true in {config_mod.config_path()}.", highlight=False)
             return 1
     try:

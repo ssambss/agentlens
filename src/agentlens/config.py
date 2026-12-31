@@ -251,7 +251,7 @@ def with_all_colors(saved: dict[str, str]) -> dict[str, str]:
 PORTABLE = ("theme", "colors", "columns", "sidebar", "show_tools", "show_times", "refresh_seconds", "usage_minutes",
             "goals_not_sessions",
             "budget_dollars", "budget_since", "history_days", "history_keep_days", "default_mode", "editor", "editor_terminal", "keys",
-            "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "new_offers_goal", "decision_cards",
+            "findings_and_advice", "autopilot", "autopilot_learns", "coordinator", "decision_cards",
             "batch_minutes", "batch_times", "quiet_alerts", "journey")
 # `notice` isn't among them either: it has your conversations read, so it's turned on where they are.
 
@@ -325,8 +325,6 @@ class Config:
     # program's session tells another goes to that one's company, so it's for you to turn on here.
     exchanges: bool = False
     exchange_projects: list[str] = field(default_factory=list)  # the folders it's allowed in; none: nowhere
-    # While the coordinator is on, n's dialog starts a goal too: you pick which. G opens it on a goal either way.
-    new_offers_goal: bool = True
     # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
     # while it needs you, and the goal ends with a summary card (agentlens.goal_wall).
     goals_not_sessions: bool = False
@@ -508,7 +506,6 @@ def parse(data: dict, path: Path | None = None) -> Config:
         handoff_turns=_days(data.get("handoff_turns"), defaults.handoff_turns),
         exchanges=bool(data.get("exchanges", defaults.exchanges)),
         exchange_projects=folders(data.get("exchange_projects")),
-        new_offers_goal=bool(data.get("new_offers_goal", defaults.new_offers_goal)),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         journey=bool(data.get("journey", defaults.journey)),

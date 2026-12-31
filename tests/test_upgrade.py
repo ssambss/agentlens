@@ -40,6 +40,7 @@ PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
        "exchanges": False, "exchange_projects": [], "drive": [], "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
        "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
+GONE = {"new_offers_goal"}  # n offers goals whenever they're on, as it did unless you turned that off
 
 
 @pytest.fixture
@@ -169,7 +170,8 @@ def test_upgrading_changes_nothing_for_someone_who_doesnt_turn_tasks_on_and_turn
     assert json.loads(after["goals.json"]) == json.loads(before["ben"]["goals.json"])
     read.ReadSessions(ben / "read.json")  # read marks are kept as before: for the sessions still listed
     saved, prior = yaml.safe_load(after["config.yaml"]), yaml.safe_load(before["ben"]["config.yaml"])
-    assert {k: v for k, v in saved.items() if k not in NEW} == prior and {k: saved[k] for k in NEW} == NEW
+    kept = {k: v for k, v in prior.items() if k not in GONE}
+    assert {k: v for k, v in saved.items() if k not in NEW} == kept and {k: saved[k] for k in NEW} == NEW
 
     # Ana turns tasks on, for the checkout they share, and one is handed over.
     monkeypatch.setenv("AGENTLENS_HOME", str(ana))

@@ -20,7 +20,7 @@ through Codex's command line. Everything else has been tried with stand-ins. To 
 
 ## Turn it on
 
-In the settings (`,`), under Advanced: **Tasks: From other programs**, and the projects it's for. A project is
+In the settings (`,`), under Other programs: **Tasks: From other programs**, and the projects it's for. A project is
 a folder, and what's in it counts too. With none listed, every task is turned down. Listing one is your go-ahead
 for a session to start there on each task that comes in, with the project's own Claude Code settings and hooks, as
 any session there has.
@@ -77,7 +77,7 @@ too. Otherwise the first of these that says one:
 2. **The project**: your pick for the one its folder is in, under **In a project**. The nearest, if one is in another.
 3. **Your default**: **Done by**, in the settings.
 
-Both settings are under Advanced, once tasks are on. Taking a pick back, or setting a project to **As above**,
+Both settings are under Other programs, once tasks are on. Taking a pick back, or setting a project to **As above**,
 leaves it to the next one. A task that has a session keeps the program of that, so a later change is for the next
 task, and another try goes to the same program.
 
@@ -143,7 +143,7 @@ the cards of its result and of one that has had its turns. They're apart from **
 Usage as before: a task's counts are never a share of that, which is all you run in that program, and nothing is
 priced. Asking how a task stands reads its record and those files: no model is asked, and no turn is taken.
 
-**Without you** (`handoff_turns`), under Advanced, is off unless you pick a number of turns. Once a task's
+**Without you** (`handoff_turns`), under Other programs, is off unless you pick a number of turns. Once a task's
 sessions have had that many since you last had it go on, nothing more starts for it by itself: an answer from the
 program that handed it over is kept for it, and one that waited for room waits on. For whoever asks it's `blocked` then,
 saying why, and waits on you. Its card in Decisions lets it go on, with as many again and what was kept, or cancels

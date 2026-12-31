@@ -469,6 +469,7 @@ def test_the_settings_turn_it_on_for_the_projects_you_pick(projects, project):
         app.action_settings()
         await until(pilot, lambda: bool(app.screen.query("#set-handoffs")))
         screen = app.screen
+        screen.open_topic("programs")
         box, own = screen.query_one("#set-handoffs", Checkbox), screen.query_one("#set-handoff-own")
         note = screen.query_one("#set-handoff-note", Static)
         assert not box.value and not own.display

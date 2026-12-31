@@ -48,6 +48,8 @@ def test_every_setup_is_explained_at_once_with_the_one_thats_on_marked(projects,
     async def steps(app, pilot):
         screen = await open_settings(app, pilot)
         shown = shown_setups(screen)
+        assert screen.focused is screen.query_one("#settings-topics")  # the first one, Setup
+        await pilot.press("right")
         assert screen.focused is screen.query_one(SetupList)
         assert shown.count("●") == 1 and f"● {setups.SETUPS['watch'].name}" in shown
         assert "Your own mix" not in shown  # only once you have one
@@ -69,9 +71,8 @@ def test_in_a_low_window_the_settings_open_at_the_top_and_follow_the_choice(proj
     async def steps():
         async with app.run_test(size=(60, 24)) as pilot:
             screen = await open_settings(app, pilot)
-            dialog = screen.query_one("#settings-dialog")
-            assert dialog.scroll_y == 0
-            await pilot.press("home")
+            assert screen.query_one("#page-setup").scroll_y == 0
+            await pilot.press("right", "home")
             for _ in range(3):
                 await pilot.press("down")
             await until(pilot, lambda: any("Your own mix" in line.text for line in screen._compositor.render_strips()))
@@ -94,7 +95,6 @@ def test_picking_a_setup_turns_on_what_belongs_together_and_the_switches_follow(
     async def steps(app, pilot):
         screen = await open_settings(app, pilot)
         assert screen.query_one(SetupList).value == "watch"
-        assert not screen.query_one("#set-advanced").display  # the setup says it all
         await pick(pilot, screen, "run")
         await until(pilot, lambda: app.config.goals_not_sessions)
         await until(pilot, lambda: screen.query_one("#set-journey", Checkbox).value)
@@ -103,9 +103,9 @@ def test_picking_a_setup_turns_on_what_belongs_together_and_the_switches_follow(
         assert screen.query_one("#set-autopilot", Select).value == "balanced"
         assert screen.query_one("#set-batch", Select).value == "quiet"
 
-        # A switch changed by itself makes it a mix of your own.
-        screen.query_one("#set-advanced-toggle").press()
-        await until(pilot, lambda: screen.query_one("#set-advanced").display)
+        assert screen.query_one("#set-goals", Select).value == "lines"
+
+        # A setting changed by itself makes it a mix of your own.
         screen.query_one("#set-journey", Checkbox).value = False
         await until(pilot, lambda: screen.query_one(SetupList).value == OWN_SETUP)
         assert not app.config.journey and app.config.coordinator
@@ -124,7 +124,7 @@ def test_a_mix_of_your_own_is_kept_and_comes_back_after_trying_a_setup(projects,
     async def steps(app, pilot):
         mine = setups.current(app.config)
         screen = await open_settings(app, pilot)
-        assert screen.query_one(SetupList).value == OWN_SETUP and screen.query_one("#set-advanced").display
+        assert screen.query_one(SetupList).value == OWN_SETUP
         assert setups.current(app.config) == mine  # looking changes nothing
         await pick(pilot, screen, "list")
         await until(pilot, lambda: setups.of(app.config) == "list")
@@ -207,3 +207,56 @@ def test_a_missing_claude_code_says_how_to_get_it_not_to_press_what_needs_it(pro
         await pilot.pause(0.3)  # its pane is up
 
     run_app(app, steps)
+
+
+def test_the_settings_are_a_page_for_each_topic_and_explain_only_the_row_youre_on(projects, tmp_path):
+    app = app_with(projects, tmp_path, [])
+
+    def explained(screen):
+        return " ".join(str(note.render()) for note in screen.query(".settings-note") if note.display)
+
+    def page(screen):
+        [shown] = [p.id for p in screen.query("Page") if p.display]
+        return shown
+
+    async def steps(app, pilot):
+        screen = await open_settings(app, pilot)
+        topics = screen.query_one("#settings-topics")
+        assert page(screen) == "page-setup" and explained(screen).startswith("Setup")
+        await pilot.press("down", "down", "down")
+        await until(pilot, lambda: page(screen) == "page-autopilot")
+        assert explained(screen).startswith("Autopilot and goals")
+        await pilot.press("right")
+        assert screen.focused is screen.query_one("#set-autopilot")
+        assert "When a turn ends" in explained(screen) and "starts a goal" not in explained(screen)
+        await pilot.press("tab", "tab")
+        assert screen.focused is screen.query_one("#set-goals")
+        assert "starts a goal" in explained(screen) and "When a turn ends" not in explained(screen)
+        await pilot.press("left")
+        assert screen.focused is topics
+
+        # What does nothing until another is on shows once it is.
+        screen.open_topic("questions")
+        assert not screen.query_one("#set-batch-row").display
+        screen.query_one("#set-decision-cards", Checkbox).value = True
+        await until(pilot, lambda: screen.query_one("#set-batch-row").display)
+
+        await pilot.press("escape")
+        screen = await open_settings(app, pilot)
+        assert page(screen) == "page-questions"  # where you left them
+
+    run_app(app, steps)
+
+
+def test_every_setting_is_on_a_page_and_has_an_explanation(projects, tmp_path):
+    async def steps(app, pilot):
+        screen = await open_settings(app, pilot)
+        ids = {note.id for note in screen.query(".settings-note") if note.id}
+        for made in screen.query("Row"):
+            assert made.about in ids, made
+        for topic in [option.id for option in screen.query_one("#settings-topics").options]:
+            screen.open_topic(topic)
+            await pilot.pause(0.05)
+            assert [widget for widget in screen.query_one(f"#page-{topic}").query("*") if widget.focusable], topic
+
+    run_app(app_with(projects, tmp_path, []), steps)

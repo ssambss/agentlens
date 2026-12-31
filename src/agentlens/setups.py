@@ -1,7 +1,7 @@
 """The setups the settings offer: how much agentlens does for you, as one pick rather than a switch for each part.
 
 Each turns on the features that belong together, and off the rest of them. Picking one only sets those settings,
-which are still there one by one under Advanced; change one there and you're on a mix of your own. What isn't here
+which are still there one by one on the other pages; change one there and you're on a mix of your own. What isn't here
 stays as you have it: what sends conversations somewhere new or needs folders listed (Codex's sessions, tasks from
 other programs, sessions asking each other, noticing) is for you to turn on by itself.
 """

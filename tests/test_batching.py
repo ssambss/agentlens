@@ -282,6 +282,7 @@ def test_the_settings_screen_picks_an_interval_or_times_of_day(projects, tmp_pat
         async with app.run_test(size=(160, 60)) as pilot:
             await pilot.press("comma")
             await pilot.pause(0.2)
+            app.screen.open_topic("questions")
             select = app.screen.query_one("#set-batch", Select)
             assert select.value == 0 and not select.disabled  # at once, by default
             assert not app.screen.query_one("#set-batch-own").display

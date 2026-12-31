@@ -2306,21 +2306,36 @@ class AgentlensApp(App):
             color: $foreground; background: $foreground 15%; text-style: none; }
         #pick-preview { height: auto; margin-top: 1; }
         SettingsScreen { align: center middle; }
-        #settings-dialog { width: 84; max-width: 100%; height: auto; max-height: 90%; padding: 1 2;
-                           border: round $accent; background: $surface; scrollbar-size-vertical: 1; }
-        #settings-dialog .settings-section { margin-top: 1; text-style: bold; }
+        /* As tall on every topic, so nothing jumps as you go through them. */
+        #settings-dialog { width: 112; max-width: 100%; height: 90%; max-height: 42; padding: 1 2;
+                           border: round $accent; background: $surface; }
+        #settings-file { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+        #settings-body { height: 1fr; margin-top: 1; }
+        #settings-topics { width: 25; height: 100%; background: transparent; border-right: solid $panel-lighten-2; }
+        #settings-topics > .option-list--option { padding: 0 1; }
+        #settings-topics > .option-list--option-highlighted { color: $foreground; background: $foreground 12%; text-style: bold; }
+        #settings-topics:focus > .option-list--option-highlighted { background: $primary 40%; }
+        Page { width: 1fr; height: 100%; padding: 0 0 0 2; scrollbar-size-vertical: 1; }
+        #settings-about { height: 8; border-top: solid $panel-lighten-2; scrollbar-size-vertical: 1; }
+        #settings-about:focus { background-tint: $foreground 5%; }
+        #settings-keys { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+        SettingsScreen.-low #settings-about { height: 5; }
+        SettingsScreen.-low #settings-dialog { height: 100%; padding: 0 2; }
+        SettingsScreen.-narrow #settings-topics { width: 23; }
+        SettingsScreen.-narrow .settings-row Label { width: 13; }
+        #settings-dialog .settings-section { text-style: bold; }
         #settings-dialog .settings-row { height: auto; }
-        #set-advanced { height: auto; margin-top: 1; }
-        #set-setup { height: auto; max-height: 100vh; margin-top: 1; }
+        #settings-dialog .settings-row.gap { margin-top: 1; }
+        #set-setup { height: auto; max-height: 100vh; }
         #set-setup > .option-list--option-highlighted, #set-setup:focus > .option-list--option-highlighted {
             color: $foreground; background: $foreground 15%; text-style: none; }
-        #settings-dialog .settings-row Label { width: 16; color: $text-muted; }
+        .settings-row Label { width: 18; padding-right: 1; color: $text-muted; }
         #settings-dialog .settings-row Select, #settings-dialog .settings-row Input { width: 1fr; }
         #settings-dialog .settings-row Checkbox { margin-right: 1; }
-        #settings-dialog .settings-note { color: $text-muted; padding-left: 16; }
-        #set-browse, #set-export, #set-import { margin-left: 1; width: auto; min-width: 0; }  /* room for the path */
-        #settings-buttons { height: auto; margin-top: 1; }
-        #settings-buttons Button { margin-right: 2; }
+        .settings-note { color: $text-muted; height: auto; }
+        .settings-sample { padding-left: 18; height: auto; }
+        #set-browse, #set-import { margin-left: 1; }
+        #set-browse, #set-export, #set-import { width: auto; min-width: 0; }  /* room for the path */
         #move-dialog { width: 64; max-width: 100%; height: auto; max-height: 24; padding: 1 2; border: round $accent;
                        background: $surface; }
         #move-options { height: auto; max-height: 12; margin: 1 0; }
@@ -2442,6 +2457,7 @@ class AgentlensApp(App):
         self.sessions: dict[str, LiveSession] = {}
         self.space_of: dict[str, str] = {}
         self.current_space = self.config.last_space or ALL
+        self.settings_topic = "setup"  # the page the settings open on: the one you were last on
         self.only_needs_you = False
         self.only_working = False
         self.view_mode = "conversation"
@@ -2752,7 +2768,7 @@ class AgentlensApp(App):
                                               f"pick “{setups.SETUPS['list'].name}” to turn them on.")
         if action == "journey":
             return "The journey is off", (f"With it on, this shows how a session's work changed the project. In settings "
-                                          f"({settings}), pick “{setups.SETUPS['run'].name}” to turn it on, or Journey under Advanced.")
+                                          f"({settings}), pick “{setups.SETUPS['run'].name}” to turn it on, or Journey, under Sessions.")
         if action not in ("compose", "interrupt", "choose", "detach", "bring_here", "attach"):
             return None
         session = self._focused_session(strict=True)
@@ -3289,7 +3305,7 @@ class AgentlensApp(App):
         if self.config.shows(providers.CLAUDE) or or_others and self._runs_others():
             return False
         self.notify("The sessions agentlens starts are Claude Code's, which are off. Turn them on in settings "
-                    f"({keys_mod.name('settings')}), under Advanced.", title=f"Only {self._whose()}'s sessions show",
+                    f"({keys_mod.name('settings')}), under Other programs.", title=f"Only {self._whose()}'s sessions show",
                     timeout=6)
         return True
 
@@ -4375,7 +4391,7 @@ class AgentlensApp(App):
                                                      mode=result["mode"], model=result["model"],
                                                      provider=result.get("provider") or providers.CLAUDE))
 
-        both = self.config.coordinator and self.config.new_offers_goal and self.config.shows(providers.CLAUDE)
+        both = self.config.coordinator and self.config.shows(providers.CLAUDE)
         runs = [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *self._runs_others()]
         self.push_screen(NewSessionScreen(self._new_session_folder(), self.config.default_mode, space, goal=goal,
                                           both=both, models=self.catalog.models, runs=runs), chosen)
@@ -4392,7 +4408,7 @@ class AgentlensApp(App):
 
     def action_new_goal(self) -> None:
         if not self.config.coordinator:
-            self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Advanced.",
+            self.notify(f"Turn it on in settings ({keys_mod.name('settings')}), under Autopilot and goals.",
                         title="The coordinator is off")
             return
         if (name := self._viewed_machine()):
@@ -4418,7 +4434,7 @@ class AgentlensApp(App):
             return False, "Give the goal in a line, and the plan."
         if not self.config.coordinator:
             return False, ("agentlens's coordinator is off. Tell the user to turn it on in agentlens's settings (,), "
-                           "under Advanced, and to ask again.")
+                           "under Autopilot and goals, and to ask again.")
         name = driven.title or "a session"
         space = self.space_of.get(driven.key, "")
         made = space in {s.name for s in self.config.spaces} and not self._named_after_a_repository(space)
@@ -4589,7 +4605,7 @@ class AgentlensApp(App):
 
     def _claude_code_ready(self) -> str:
         if not self.config.shows(providers.CLAUDE):
-            return ("Claude Code's sessions are off in agentlens's settings, under Advanced, so it can't do a task "
+            return ("Claude Code's sessions are off in agentlens's settings, under Other programs, so it can't do a task "
                     "here.")
         return "" if self._claude() else (
             "Claude Code isn't on this computer's PATH. Where it is can be set in agentlens's settings.")
@@ -5214,7 +5230,7 @@ class AgentlensApp(App):
         """Put the session you're on, or its goal, in front: the wall shows only that, and what the others need waits.
         Again, and they're back, and what waited calls you now, in one go."""
         if not self.quiet():
-            self.notify(f"Pick quiet alerts first, in the settings ({keys_mod.name('settings')}) under Advanced, "
+            self.notify(f"Pick quiet alerts first, in the settings ({keys_mod.name('settings')}) under Questions and alerts, "
                         "with decision cards on.", title="Nothing put in front", timeout=6)
             return
         if self.front:

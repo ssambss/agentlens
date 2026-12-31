@@ -938,27 +938,11 @@ def test_n_starts_a_session_or_a_goal_while_the_coordinator_is_on(projects, tmp_
             session = next(d for d in app.driven.values() if d is not lead)
             assert app.coordinator.role(session.key) is None
 
-            # Turned off in the settings: n is for sessions again, and G for goals.
-            await pilot.press("comma")
-            await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
-            box = app.screen.query_one("#set-new-goal", Checkbox)
-            assert box.value and not box.disabled and str(box.label) == "n starts them too"
-            box.value = False
-            await until(pilot, lambda: not app.config.new_offers_goal)
-            await pilot.press("escape")
-            new = await dialog("n")
-            assert not new.query("#new-kind") and not new.goal
-            await pilot.press("ctrl+g")
-            assert not new.goal
-            await pilot.press("escape")
-            goal = await dialog("G")
-            assert goal.goal and not goal.query("#new-kind")
-
     asyncio.run(go())
 
 
-def test_the_choice_in_n_is_off_with_the_coordinator_in_the_settings(projects, tmp_path):
-    from textual.widgets import Checkbox
+def test_the_settings_turn_goals_on_as_panes_or_lines_and_n_offers_them(projects, tmp_path):
+    from textual.widgets import Select
 
     from agentlens.tui_settings import SettingsScreen
 
@@ -966,12 +950,17 @@ def test_the_choice_in_n_is_off_with_the_coordinator_in_the_settings(projects, t
 
     async def go():
         async with app.run_test(size=(160, 44)) as pilot:
-            await pilot.press("comma")
-            await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
-            box = app.screen.query_one("#set-new-goal", Checkbox)
-            assert box.disabled  # it does nothing while the coordinator is off
-            app.screen.query_one("#set-coordinator", Checkbox).value = True
-            await until(pilot, lambda: app.config.coordinator and not box.disabled)
+            for picked, on, lines in (("panes", True, False), ("lines", True, True), ("off", False, False)):
+                await pilot.press("comma")
+                await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
+                app.screen.query_one("#set-goals", Select).value = picked
+                await until(pilot, lambda: (app.config.coordinator, app.config.goals_not_sessions) == (on, lines))
+                await pilot.press("escape", "n")
+                await until(pilot, lambda: bool(app.screen.query("#new-dialog")))
+                await pilot.pause(0.1)
+                assert bool(app.screen.query("#new-kind")) is on
+                await pilot.press("escape")
+                await pilot.pause(0.1)
 
     asyncio.run(go())
 

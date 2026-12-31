@@ -33,7 +33,7 @@ NAMES = {
     "editor_terminal": "whether your editor runs in the terminal", "keys": "keys",
     "findings_and_advice": "findings and advice", "autopilot": "autopilot",
     "autopilot_learns": "whether autopilot learns from answers you mark wrong", "coordinator": "the coordinator",
-    "new_offers_goal": "whether the new-session dialog starts goals too", "decision_cards": "decision cards",
+    "decision_cards": "decision cards",
     "journey": "the journey",
     "batch_minutes": "when alerts are batched", "batch_times": "the times of day alerts are batched for",
     "quiet_alerts": "quiet alerts",

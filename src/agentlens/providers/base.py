@@ -46,7 +46,7 @@ CAPABILITIES = {
     MACHINES: "Sessions from your other machines",
 }
 
-RUN_IT = " Or have agentlens run them, under Advanced in the settings."
+RUN_IT = " Or have agentlens run them, under Other programs in the settings."
 
 
 @dataclass(frozen=True)

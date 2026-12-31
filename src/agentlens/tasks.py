@@ -44,7 +44,7 @@ FOR_USER = "for_user"
 REFUSED = "refused"
 
 TURN_ON = ("agentlens doesn't take tasks from other programs: that's off. It's the user's to turn on, in agentlens's "
-           "settings (,), under Advanced, with the projects it's for.")
+           "settings (,), under Other programs, with the projects it's for.")
 NOT_OPEN = ("agentlens isn't open on this computer, or isn't answering. It has to be open for this: once the user has "
             "started it, try again. Asking the same again is safe.")
 OLDER = ("The agentlens that's open is an older version, which takes no tasks. Once the user has quit it and started "
@@ -173,7 +173,7 @@ def wrong_checkout(brief: Brief, projects: list[str]) -> str:
     over. Empty if nothing is."""
     if not _listed(brief, projects):
         return (f"{brief.repository} isn't in a project agentlens takes tasks for any more. Add it back in agentlens's "
-                "settings, under Advanced, or cancel the task.")
+                "settings, under Other programs, or cancel the task.")
     folder = whole(brief.repository)
     if folder is not None and not any((f / ".git").exists() for f in (folder, *folder.parents)):
         return (f"{brief.repository} isn't in a git repository, so it isn't the checkout the task is for. Put that "
@@ -192,7 +192,7 @@ def preferred(folder: Path, programs: dict[str, str]) -> str:
 def _in_projects(brief: Brief, projects: list[str]) -> None:
     if not _listed(brief, projects):
         raise TaskError(NOT_A_PROJECT, f"{brief.repository} isn't in a project agentlens takes tasks for. The user can "
-                                       "add it in agentlens's settings (,), under Advanced.")
+                                       "add it in agentlens's settings (,), under Other programs.")
 
 
 def _result(handoff: Handoff, handoffs: Handoffs) -> dict:

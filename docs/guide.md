@@ -142,22 +142,29 @@ wall, by its goal's name (`◆ Split the parser`). Its entry shows its lead and 
 together, whichever spaces they're in, and they stay in those spaces too. `[` `]` and ↑ ↓
 in the list reach them after the spaces. An entry goes once its lead and sessions are closed.
 
-Everything else is on the settings screen (`,`), saved as you pick:
+Everything else is on the settings screen (`,`), saved as you pick. Its topics are on the left: `↑` `↓`
+go through them, `→` or Tab goes into the one you're on, and `←` comes back. The bottom explains the
+setting you're on. A setting that does nothing until another is on shows once it is. The settings
+open on the topic you left, until you quit agentlens.
 
-- **Look**: theme, colours, columns, and whether the sidebar, tool calls and timestamps
+- **Setup**: [who answers your sessions](#setups), in one pick.
+- **Look and keys**: theme, colours, columns, and whether the sidebar, tool calls and timestamps
   show. Seven looks are agentlens's own (Violet, Oxblood, Plum night, Ember, Deep sea,
   Aurora, Forest); there are calm, colour-blind safe and vivid presets too. Change a
   colour… lists every colour agentlens uses, like the border of the session you're on, and
   Enter on one picks another for it: one of the theme's (it follows the theme), a fixed
   one, or one you type (`#ff8800`, `orange`, `$accent`). The rest stay as the preset had
   them, and picking a preset again puts all of its colours back.
+  The keys have a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
+  and Space goes to a session that needs you), and a way into the keys list.
 - **Sessions**: the permission mode for new sessions, your editor, which Claude Code to
-  run, how often the usage meter checks, and how far back History (`H`) goes: the past
+  run, and how far back History (`H`) goes: the past
   week unless you pick otherwise. History lists sessions as it reads them, and `m` there
   reaches further back. It also lists sessions whose transcripts Claude Code has deleted
   (it does 30 days after a session was last active): agentlens keeps what it found in
-  each session, for a year unless you pick otherwise.
-- **Editor**: where changed files, file links, `E` and the settings files open. Pick
+  each session, for a year unless you pick otherwise. The [journey](#journey) of a
+  session, for how its work changed the project, and your [adaptations](#adaptations) are here too.
+  The editor is where changed files, file links, `E` and the settings files open. Pick
   VS Code, Cursor, Windsurf, VSCodium, Zed, Sublime Text, a JetBrains IDE, Notepad++,
   Xcode or Visual Studio, which open beside agentlens, or Neovim, Vim, Emacs, Helix,
   micro or nano, which take over the terminal until you quit them. Each opens a file at
@@ -165,19 +172,19 @@ Everything else is on the settings screen (`,`), saved as you pick:
   `{file}` and `{line}` where they go, like `kate --line {line} {file}`. Left on
   *Automatic*, it's `$VISUAL` or `$EDITOR`, otherwise the first windowed editor that's
   installed. Under the picker you can see the exact command it will run.
-- **Keys**: a preset, agentlens's own or Vim's (`h` `j` `k` `l` move between panes too,
-  and Space goes to a session that needs you), and a way into the keys list.
-- **When your sessions need you**: [who answers them](#setups), in one pick.
-- **Advanced**: each part of that by itself: [autopilot](#autopilot) for the sessions agentlens runs, and whether it
-  [learns from the answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), the
-  [coordinator](#coordinator) for a goal that takes several,
-  [decision cards](#decision-cards) for their questions to you, [quiet](#quiet-alerts) or
-  [batched alerts](#batched-alerts),
-  the [journey](#journey) of a session, for how its work changed the project,
-  [goals, not sessions](#goals-not-sessions) for following a goal rather than its sessions,
-  [Codex's sessions](#codexs-sessions) beside Claude Code's, and
-  [tasks from other programs](handoffs.md), such as Codex, with the program that does them, and
-  [sessions asking another program](#sessions-asking-another-program), off until you turn them on.
+- **Autopilot and goals**: [autopilot](#autopilot) for the sessions agentlens runs, whether it [learns from the
+  answers you mark wrong](#autopilot-learns-from-the-answers-you-mark-wrong), and goals: off, on with a
+  pane for each session (the [coordinator](#coordinator)), or on with [tasks as lines](#goals-not-sessions).
+- **Questions and alerts**: [decision cards](#decision-cards), and once they're on, [quiet](#quiet-alerts) or
+  [batched alerts](#batched-alerts).
+- **Other programs**: [Codex's sessions](#codexs-sessions) beside Claude Code's, [tasks from other
+  programs](handoffs.md), and [sessions asking another program](#sessions-asking-another-program).
+- **Usage and this PC**: how often the usage meter checks, a monthly budget, taking your settings to another
+  PC, and the settings file.
+
+Autopilot, goals, decision cards, the journey, adaptations and what's under Other programs are new and may
+still change, and are off until you turn them on, by themselves or with a setup.
+
 - **Another PC**: Export saves your settings in one file, and Import on the other PC puts
   them in place of its own, straight away. That's the look, keys, how far back History goes
   and how long it keeps sessions, the usage meter, the mode for new sessions, autopilot
@@ -205,8 +212,7 @@ What happens when a session needs you is one pick, at the top of the settings (`
 | **Collect their questions in one list** | [Decision cards](#decision-cards) and [quiet alerts](#quiet-alerts) |
 | **Keep them going for me** | Those, [autopilot](#autopilot) on balanced, the [journey](#journey), the [coordinator](#coordinator) and [goals, not sessions](#goals-not-sessions) |
 
-A setup only sets those settings. They're each there by themselves under Advanced, which *Show each
-one* opens. Change one, or have them another way already, and the setup is *Your own mix*. Trying a
+A setup only sets those settings. They're each there by themselves on the other pages. Change one, or have them another way already, and the setup is *Your own mix*. Trying a
 setup from there replaces the mix, and picking it again brings it back, until you close the settings. No
 setup touches what sends conversations somewhere new or needs folders listed: Codex's sessions, tasks from
 other programs, sessions asking each other, noticing, and autopilot learning from your marks.
@@ -476,7 +482,7 @@ counts against your plan, including the `claude -p` that autopilot and the usage
 
 When autopilot goes ahead with something you'd have wanted to decide, you can mark that answer
 wrong and say what made it yours, and it takes that as a rule for next time. Turn on *Learn
-from answers you mark wrong* under Advanced in the settings (`,`); it's off unless you do.
+from answers you mark wrong* under Autopilot and goals in the settings (`,`); it's off unless you do.
 
 Then `x` on an answer in `D` opens a box under the list for one line on what made this one
 yours, like "it changed what's stored" or "it was a big change I hadn't seen". Enter marks the
@@ -530,7 +536,7 @@ autopilot's checks are as they were and nothing is learned; the rules stay in th
 ### Coordinator
 
 Autopilot answers one session. The coordinator runs a goal across several. Turn it on in the
-settings, under Advanced. Then `G` asks for a folder and the goal, like `n` does, and
+settings, under Autopilot and goals. Then `G` asks for a folder and the goal, like `n` does, and
 starts a lead Claude in a pane of its own, in the space you're in:
 
 1. The lead reads the repository and breaks the goal into tasks. Each task has a brief that a
@@ -554,9 +560,7 @@ starts a lead Claude in a pane of its own, in the space you're in:
 6. It tells you when the goal is done, and closes any of its sessions still open.
 
 `n` starts a goal too. While the coordinator is on, its dialog has a session or a goal to
-pick at the top, and Ctrl+G switches between them; `G` opens the same dialog on the goal. To
-keep `n` for sessions and `G` for goals, untick "n starts them too", beside the coordinator in
-the settings.
+pick at the top, and Ctrl+G switches between them; `G` opens the same dialog on the goal.
 
 You can also plan the work first, in an ordinary session you started here. When the plan is
 ready, tell that session to delegate it to a coordinator. While the coordinator is on, each
@@ -659,7 +663,7 @@ wraps under where it starts, so a long one doesn't run back under the labels. A 
 writer doesn't say what the session is working on, like Claude's own question or a permission
 prompt, says what you asked the session first instead (`You asked`).
 
-Turn it on in the settings, under Advanced. Then `b` lists the open cards, oldest first.
+Turn it on in the settings, under Questions and alerts. Then `b` lists the open cards, oldest first.
 A number picks that option on the card you're on and sends it to the session as your answer,
 just as if you'd typed it in its box: it's yours, not autopilot's or the coordinator's. `i`
 types an answer of your own instead, and Enter opens the session. A card leaves the list once
@@ -759,7 +763,7 @@ yours: it starts a paused session and costs a turn that reads the whole conversa
 while the session asks for permission or has a question open, and a decision it waits on is asked
 again at the end.
 
-Turn it on in the settings, under Advanced. Sessions are told the shape as Claude Code starts
+Turn it on in the settings, under Sessions. Sessions are told the shape as Claude Code starts
 for them: new ones, and those already open from when they next start. Codex keeps what a session was
 told at first, so one you continue is told anew in its conversation, once, when that has changed. A [coordinator](#coordinator)'s
 goal and its sessions aren't told, since they report to the lead, nor are sessions that do a task
@@ -807,7 +811,7 @@ yourself. A look asks your program twice, once for each. Suggestions stay in `~/
 
 A Claude Code session can hand work to Codex or talk something through with it, and a Codex session
 with Claude Code. You ask for it in your own words: "talk this design through with Codex", "have Claude do
-the tests". It's under Advanced in the settings, **Between programs**, off until you turn it on, and
+the tests". It's under Other programs in the settings, **Between programs**, off until you turn it on, and
 allowed only in the projects you list there. agentlens has to run both programs' sessions
 ([Codex's sessions](#codexs-sessions), *Run here too*).
 
@@ -836,7 +840,7 @@ Sessions are told how when their program next starts.
 With decision cards on, a session that has just finished calls you as loudly as one that can't go
 on without you, and either can come while you're writing to a third. Quiet alerts call you only
 for what waits on you, and only once you've paused. Pick them in the settings, under
-Advanced, below decision cards: **Alerts**, *Quiet: only when you're needed, once you pause*.
+Questions and alerts, below decision cards: **Alerts**, *Quiet: only when you're needed, once you pause*.
 
 - **Finished isn't a call.** A turn that ends with nothing for you to decide or do gets a mark:
   `✓ finished` on its pane, and `✓ 2 finished` in the line at the top. Read it when you like: `j`
@@ -874,7 +878,7 @@ Docs move: Which docs site should we move to?
  Decide   or press b
 ```
 
-Pick it in the settings, under Advanced, below decision cards: **Alerts** at once, as it
+Pick it in the settings, under Questions and alerts, below decision cards: **Alerts** at once, as it
 always was, or batched every 15 or 30 minutes, every hour or every 2 hours, or at times of day
 you type (`9:00 12:00 15:30`). Batches go by the clock: every 30 minutes is at :00 and :30,
 whenever you started.
@@ -1024,7 +1028,7 @@ with. Past 4 MB, it keeps the last three weeks.
 A goal the [coordinator](#coordinator) runs puts a pane on the wall for each session it
 starts, beside its lead's, and each one draws your eye as it works. With goals, not sessions
 on, you follow the goal instead: its lead's pane, with a line for each task, and a task's own
-pane only while it needs you. Turn it on in the settings, under Advanced. It needs the
+pane only while it needs you. Turn it on in the settings, under Autopilot and goals: *On, its tasks as lines under the goal*. It needs the
 coordinator on.
 
 ```
@@ -1107,7 +1111,7 @@ as they are.
 
 ### Codex's sessions
 
-Experimental, and off until you pick it. *Sessions from*, in the settings (`,`) under Advanced,
+Experimental, and off until you pick it. *Sessions from*, in the settings (`,`) under Other programs,
 has Claude Code, as always, *Claude Code and Codex*, or *Codex only*. With Codex picked, its
 sessions are on the wall beside the others and in History, and you follow them here. *Codex's
 sessions*, below it, is *Read only* until you have agentlens *Run here too*: then you start, continue,
