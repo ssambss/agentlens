@@ -2,7 +2,7 @@
 
 The first is every session alike, with all there is to say about it. The others are quieter: they say each
 thing once, leave out what's as usual, and have a box to type in only on the session you're on. Of those, one
-shrinks the sessions you've read to a line each, and one gives most of the wall to the session you're on.
+shrinks the sessions you've read to a line each, and one gives most of the wall to a session you pick.
 
 `plan` works out where the panes go, and `step` where an arrow key leads; both only count, so they can be
 tried without a wall. `arrange` puts a plan on the wall's grid.
@@ -30,8 +30,8 @@ NAMES = {
                 "you're on has a box, so each shows more of its conversation."),
     "lines": ("Read ones on a line", "Like Quieter, and a session you've opened since it stopped takes one line at the bottom, "
               "so the rest get its room. Going to its line opens it there, and leaving folds it again."),
-    "large": ("One large", "Like Quieter, with the session you're on filling most of the wall and the others in a column beside "
-              "it. The arrows bring in the one before (↑ or ←) and after (↓ or →)."),
+    "large": ("One large", "Like Quieter, with one session filling most of the wall and the others in a column beside it. "
+              "The arrows go to the column and along it, and Enter makes the one you're on the large one."),
 }
 AT_REST = {WAITING, IDLE, ENDED, PAUSED}
 SAID_ANYWAY = {"turn finished", "new session", "nothing under way"}  # the border has it, in fewer words
@@ -72,12 +72,13 @@ class Plan:
 
 
 def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was: frozenset[str] = frozenset(),
-         columns: int | None = None, height: int = 0) -> Plan:
+         columns: int | None = None, height: int = 0, large: str | None = None) -> Plan:
     """Where the panes `keys`, in wall order, go. `resting`: those read and not at work. `on`: the one you're on.
-    `was`: the ones that had a line until now, so that going to one opens it where it is. `height`: the wall's."""
+    `was`: the ones that had a line until now, so that going to one opens it where it is. `height`: the wall's.
+    `large`: the one picked as the large one; while that isn't showing, it's the one you're on."""
     keys = tuple(keys)
     if wall == WALL_LARGE and len(keys) > 1:
-        large = on if on in keys else keys[0]
+        large = next((k for k in (large, on) if k in keys), keys[0])
         beside = [k for k in keys if k != large]
         brief = [k for k in beside if k in resting]
         busy = len(beside) - len(brief)
@@ -98,15 +99,15 @@ def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was:
     return Plan(across, rows, (*grid, *lines), lines=frozenset(lines))
 
 
-def step(at: Plan, keys: Sequence[str], here: str, dx: int, dy: int) -> str | None:
+def step(at: Plan, here: str, dx: int, dy: int) -> str | None:
     """The pane an arrow key goes to from `here`, or None off the left edge, to the spaces."""
-    if at.large is not None:  # its place changes with each step, so what counts is the wall's own order
-        index = list(keys).index(here)
-        if dx < 0 and index == 0:
-            return None
-        # Round from the last to the first: the others are all there beside it, so no arrow may stop short of them.
-        return keys[(index + (dx or dy)) % len(keys)]
     order, index = at.order, at.order.index(here)
+    if at.large is not None:  # it's on the left, as high as the wall, and the rest are in a column beside it
+        if here == at.large:
+            return None if dx < 0 else order[1] if dx > 0 else here
+        if dx:
+            return at.large if dx < 0 else here
+        return order[max(1, min(len(order) - 1, index + dy))]
     grid = len(order) - len(at.lines)
     if index >= grid:  # on a line, which goes all the way across
         if dx:
@@ -131,7 +132,8 @@ def arrange(grid: Grid, panes: Sequence[SessionPane], at: Plan, wall: str, on: s
         grid.sort_children(key=lambda child: place.get(getattr(child, "session_id", ""), len(place)))
     for key, pane in by_key.items():
         pane.set_class(wall != WALL_FULL, "quiet")
-        pane.set_class(wall != WALL_FULL and (key == on or pane.has_draft()), "open")
+        # Beside a large one, the box stays on that one: you may only be passing the others.
+        pane.set_class(wall != WALL_FULL and (key == (at.large or on) or pane.has_draft()), "open")
         folded = (key in at.lines and key != on) or key in at.folded
         changed = pane.has_class("fold") != folded or pane.has_class("brief") != (key in at.brief and not at.thin)
         pane.set_class(folded, "fold")

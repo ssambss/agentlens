@@ -80,18 +80,20 @@ def test_the_large_one_has_the_whole_height_when_all_beside_it_are_read():
 
 def test_the_arrows_go_through_the_grid_and_on_down_the_lines():
     at = plan("lines", KEYS, {"b", "d", "f"}, "a")  # a c / e g / b / d / f
-    assert [step(at, KEYS, "a", *d) for d in ((1, 0), (0, 1), (-1, 0), (0, -1))] == ["c", "e", None, "a"]
-    assert [step(at, KEYS, k, 0, 1) for k in "gbdf"] == ["b", "d", "f", "f"]
-    assert [step(at, KEYS, k, 0, -1) for k in "fdb"] == ["d", "b", "e"]
-    assert step(at, KEYS, "b", 1, 0) == "b" and step(at, KEYS, "b", -1, 0) is None
+    assert [step(at, "a", *d) for d in ((1, 0), (0, 1), (-1, 0), (0, -1))] == ["c", "e", None, "a"]
+    assert [step(at, k, 0, 1) for k in "gbdf"] == ["b", "d", "f", "f"]
+    assert [step(at, k, 0, -1) for k in "fdb"] == ["d", "b", "e"]
+    assert step(at, "b", 1, 0) == "b" and step(at, "b", -1, 0) is None
 
 
-def test_beside_a_large_one_the_arrows_go_through_the_sessions_in_wall_order():
-    at = plan("large", KEYS[:3], set(), "b")
-    assert [step(at, KEYS[:3], "b", *d) for d in ((0, 1), (1, 0), (0, -1), (-1, 0))] == ["c", "c", "a", "a"]
-    last, first = plan("large", KEYS[:3], set(), "c"), plan("large", KEYS[:3], set(), "a")
-    assert [step(last, KEYS[:3], "c", *d) for d in ((0, 1), (1, 0), (0, -1))] == ["a", "a", "b"]  # round
-    assert step(first, KEYS[:3], "a", 0, -1) == "c" and step(first, KEYS[:3], "a", -1, 0) is None  # to the spaces
+def test_beside_a_large_one_the_arrows_go_by_whats_on_screen():
+    at = plan("large", KEYS[:4], set(), "b", large="c")  # c | a / b / d
+    assert at.large == "c" and at.order == tuple("cabd")  # moving along the column changes nothing
+    ways = (1, 0), (0, 1), (-1, 0), (0, -1)
+    assert [step(at, "c", *d) for d in ways] == ["a", "c", None, "c"]
+    assert [step(at, "a", *d) for d in ways] == ["a", "b", "c", "a"]
+    assert [step(at, "d", *d) for d in ways] == ["d", "d", "c", "b"]
+    assert plan("large", KEYS[:4], set(), "b", large="gone").large == "b"
 
 
 def test_a_line_has_the_name_the_project_and_the_state_in_columns_and_fits():
@@ -235,7 +237,7 @@ def test_a_goals_lead_on_a_line_has_no_border_and_says_its_state(projects, tmp_p
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
 
 
-def test_the_session_youre_on_is_the_large_one(projects, tmp_path, monkeypatch):
+def test_the_arrows_leave_the_large_one_and_enter_picks_it(projects, tmp_path, monkeypatch):
     async def steps(app, pilot, sessions):
         app._focus_key(sessions[0].key)
         read(app, sessions[2])
@@ -248,23 +250,67 @@ def test_the_session_youre_on_is_the_large_one(projects, tmp_path, monkeypatch):
         read(app, sessions[3])
         await until(pilot, lambda: all(pane(app, d).region.height == 3 for d in sessions[1:]))  # none needs the room
         assert first.region.height == app.query_one("#grid").size.height
-        await pilot.press("down")
-        await until(pilot, lambda: app.focused is second and second.region.width > 1.8 * first.region.width)
-        await pilot.press("plus")
-        assert app.config.columns is None and any("one column beside" in n.message for n in app._notifications)
-        await pilot.press("left")  # back to the one before, and from the first, to the spaces
-        await until(pilot, lambda: app.focused is first and app._wall_plan.large == sessions[0].key)
+        keys = app._wall_keys(app._visible_panes())
+        others = [k for k in keys if k != sessions[0].key]
+        places = {p.session_id: p.region for p in app.query(SessionPane)}
+        await pilot.press("right", "down")
+        await until(pilot, lambda: app.focused.session_id == others[1])
+        await pilot.pause(0.2)
+        assert {p.session_id: p.region for p in app.query(SessionPane)} == places  # nothing moves as you go
+        assert first.query_one(".composer-input").display
+        await pilot.press("left")
+        assert app.focused is first
         await pilot.press("left")
         assert isinstance(app.focused, SpacesTree)
+        await pilot.press("right", "right")
+        assert app.focused.session_id == others[0]
+        it = app.focused
+        await pilot.press("enter")  # the large one, and only then zoomed in
+        await until(pilot, lambda: it.region.width > 1.8 * first.region.width)
+        assert app.focused is it and not isinstance(app.screen, ZoomScreen)
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ZoomScreen))
+        assert app.screen.session_id == it.session_id
+        for _ in range(3):
+            if isinstance(app.screen, ZoomScreen):
+                await pilot.press("escape")
+                await pilot.pause(0.1)
+        assert app.focused is it
+        await pilot.press("plus")
+        assert app.config.columns is None and any("one column beside" in n.message for n in app._notifications)
         await pilot.press("right")
-        assert app.focused is first
-        keys = app._wall_keys(app._visible_panes())
-        app._focus_key(keys[-1])
-        await until(pilot, lambda: app._wall_plan.large == keys[-1])
-        await pilot.press("right")  # the others are to its right, though it's the last
-        await until(pilot, lambda: app._wall_plan.large == keys[0] and app.focused.session_id == keys[0])
+        beside = app.focused
+        app.action_compose()  # writing to one makes it the large one, with its box
+        await until(pilot, lambda: app._large == beside.session_id and beside.query_one(".composer-input").has_focus)
 
     wall(projects, tmp_path, monkeypatch, "large")(steps)
+
+
+def test_one_alone_opens_at_the_first_enter(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[0].key)
+        await pilot.pause(0.1)
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ZoomScreen))
+
+    wall(projects, tmp_path, monkeypatch, "large", prompts=("add the box",))(steps)
+
+
+def test_a_line_beside_the_large_one_shows_youre_on_it_and_stays_a_line(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        app._focus_key(sessions[0].key)
+        for d in sessions[1:]:
+            read(app, d)
+        await until(pilot, lambda: all(pane(app, d).region.height == 1 for d in sessions[1:]))
+        others = [p for p in app._visible_panes() if p.session_id != sessions[0].key]
+        await pilot.press("right")
+        await until(pilot, lambda: app.focused is others[0])
+        await pilot.pause(0.2)
+        assert [p.region.height for p in others] == [1, 1, 1]
+        assert others[0].styles.background != others[1].styles.background
+        assert others[0].styles.background.a > 0.25
+
+    wall(projects, tmp_path, monkeypatch, "large", size=(130, 10))(steps)
 
 
 def test_a_click_moves_nothing_until_theres_been_time_for_a_second(projects, tmp_path, monkeypatch):

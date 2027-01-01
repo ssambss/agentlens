@@ -219,10 +219,12 @@ still change, and are off until you turn them on, by themselves or with a setup.
   coordinator and its tasks. The rest get its room. `↓` past the grid
   reaches the lines: the one you're on opens where it is, and folds again as you leave. It's back in the
   grid once it's at work or needs you.
-- **One large**: quieter, with the session you're on filling most of the wall and the others in a column
-  beside it, in their usual order. `↑` or `←` brings in the one before, `↓` or `→` the one after, and
-  they go round at the ends, except that `←` from the first goes to the spaces list. The ones you've
-  read take less of the column, and with too many for the room, a line each. It has no columns to pick.
+- **One large**: quieter, with one session filling most of the wall and the others in a column beside
+  it, in their usual order. The arrows go by what's on screen: `→` into the column, `↑` and `↓` along it,
+  and `←` back to the large one, then to the spaces list. Nothing moves as you go. Enter makes the one
+  you're on the large one, and Enter on the large one zooms in. A click, or starting to type in one,
+  makes it the large one too. The ones you've read take less of the column, and with too many for the
+  room, a line each. It has no columns to pick.
 
 After a click, the panes stay where they are for half a second, so a double click opens the one you
 clicked.

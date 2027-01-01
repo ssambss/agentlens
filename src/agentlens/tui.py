@@ -215,6 +215,7 @@ def _state_css() -> str:
     for cls in LEAD_COLORED:
         rules.append(f"SessionPane.coordinated.lead.{cls} {{ border: double $al-coordinator; "
                      "border-title-color: $al-coordinator; }")
+    rules.append("SessionPane.fold:focus { background: $al-selected 30%; }")  # a line has no border to show you're on it
     rules.append("SessionPane.coordinated:focus-within { border: heavy $al-selected; }")
     rules.append("SessionPane.coordinated.lead:focus-within { border: heavy $al-selected; }")  # as specific
     return "\n".join(rules)
@@ -480,12 +481,15 @@ class SessionPane(Vertical, can_focus=True):
         if getattr(event, "chain", 1) == 2:
             self.screen.clear_selection()  # a double click selects the feed too; zooming is what you meant
             self.app.action_zoom()
+        else:
+            self.app.enlarge(self.session_id)
 
     def on_focus(self, event) -> None:
         self.app.visited(self.session_id)  # type: ignore[attr-defined]
 
     def on_descendant_focus(self, event) -> None:
         self.app.visited(self.session_id)  # type: ignore[attr-defined]
+        self.app.enlarge(self.session_id)  # type: ignore[attr-defined]  # you're in its box
 
     def show(self, data: LiveSession, now: datetime) -> None:
         self.data, self.now = data, now
@@ -2644,6 +2648,7 @@ class AgentlensApp(App):
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
         self._wall_plan: wall_layout.Plan | None = None  # where the panes are
+        self._large: str | None = None  # the session picked as the large one, on a wall that has one
         self._wall_shown = ""  # the layout they were last put in
         self._wall_held = 0.0  # until when a click keeps them there
         self._wall_timer = None
@@ -3955,6 +3960,7 @@ class AgentlensApp(App):
         for pane in self.query(SessionPane):
             if pane.session_id == key:
                 pane.focus()
+                self.enlarge(key)
 
     def _driven_changed(self, driven: DrivenSession) -> None:
         self._mark_dirty(driven.key)
@@ -3992,7 +3998,7 @@ class AgentlensApp(App):
         looking_at = self.screen.session_id if isinstance(self.screen, ZoomScreen) else self._last_key
         others_every = FLUSH_SECONDS * max(1.0, len(self._dirty) / STREAMING_PANES)
         keys = {key for key in self._dirty
-                if key == looking_at or clock - self._painted.get(key, 0.0) >= others_every
+                if key in (looking_at, self._large) or clock - self._painted.get(key, 0.0) >= others_every
                 or key not in self.driven or self.driven[key].state != getattr(self.sessions.get(key), "state", None)}
         self._dirty -= keys
         if self._dirty:
@@ -4413,7 +4419,10 @@ class AgentlensApp(App):
         scope = self.screen if isinstance(self.screen, ZoomScreen) else self
         for composer in scope.query(Composer):
             if composer.key == driven.key:
-                composer.focus_input()
+                if scope is self and self.enlarge(driven.key):
+                    self.call_after_refresh(composer.focus_input)  # its box shows once it's the large one
+                else:
+                    composer.focus_input()
                 return
 
     def action_interrupt(self) -> None:
@@ -6227,7 +6236,11 @@ class AgentlensApp(App):
         resting = set() if wall == config_mod.WALL_FULL else {p.session_id for p in panes if self._at_rest(p)}
         plan = wall_layout.plan(wall, self._wall_keys(panes), resting, on,
                                 self._wall_plan.lines if self._wall_plan is not None else frozenset(),
-                                self.config.columns, grid.size.height)
+                                self.config.columns, grid.size.height, self._large)
+        if plan.large is None:
+            self._large = None
+        elif on is not None:  # not while the wall fills up, before you're on any
+            self._large = plan.large
         wall_layout.arrange(grid, panes, plan, wall, on)
         if wall != config_mod.WALL_FULL or self._wall_shown != wall:  # their sizes change as you go
             self.call_after_refresh(lambda: [p.catch_up() for p in panes if p.is_attached])
@@ -6237,6 +6250,14 @@ class AgentlensApp(App):
         """After something a quieter wall goes by has changed: the session you're on, or what one is doing."""
         if self.config.wall != config_mod.WALL_FULL:
             self._layout()
+
+    def enlarge(self, key: str) -> bool:
+        """Make a session the large one, on a wall that has one. Whether it wasn't yet."""
+        if self.config.wall != config_mod.WALL_LARGE or self._large == key or len(self._visible_panes()) < 2:
+            return False
+        self._large = key
+        self._rearrange()
+        return True
 
     def hold_wall(self, down: bool) -> None:
         """You're clicking: a quieter wall's panes stay where they are until you've had time for a second click."""
@@ -6256,7 +6277,7 @@ class AgentlensApp(App):
 
     def action_columns(self, delta: int) -> None:
         if self.config.wall == config_mod.WALL_LARGE:
-            self.notify(f"The wall is “{wall_layout.NAMES['large'][0]}”, which has one column beside the session you're on. "
+            self.notify(f"The wall is “{wall_layout.NAMES['large'][0]}”, which has one column beside the large session. "
                         f"Settings ({keys_mod.name('settings')}), Look and keys, has the others.", timeout=6)
             return
         self.config.columns = max(1, min(6, self._current_columns() + delta))
@@ -6277,14 +6298,12 @@ class AgentlensApp(App):
             if dx < 0 and self.config.sidebar:
                 self.query_one(SpacesTree).focus()
             return
-        keys = self._wall_keys(panes)
-        to = wall_layout.step(plan, keys, here.session_id, dx, dy)
+        to = wall_layout.step(plan, here.session_id, dx, dy)
         if to is None and self.config.sidebar:
             self.query_one(SpacesTree).focus()  # off the left edge of the grid, into the spaces list
             return
         if to is None:
-            among = keys if plan.large is not None else plan.order
-            to = among[max(0, list(among).index(here.session_id) - 1)]
+            to = plan.order[max(0, plan.order.index(here.session_id) - 1)]
         by_key[to].focus()
 
     def action_focus_sessions(self) -> None:
@@ -6351,6 +6370,8 @@ class AgentlensApp(App):
     def action_zoom(self) -> None:
         session = self._focused_session()
         if session is None or isinstance(self.screen, ZoomScreen):
+            return
+        if self.enlarge(session.session_id):  # one beside the large one takes its place first
             return
         self.push_screen(ZoomScreen(session.session_id))  # it shows the session as it mounts
 
