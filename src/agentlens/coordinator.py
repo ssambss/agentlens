@@ -377,8 +377,17 @@ def instructions(program: str) -> str:
 In {name}, besides:
 - ask_you ends your turn: agentlens stops it there, and {name} may record that as the user interrupting you, or the \
 call as cut short. Neither is so: the user has your question, so don't ask it again.
-- Each push, merge or pull request in one of your {name} sessions waits for the user to allow it, at every autopilot \
-level, even with your go-ahead. It needs no ask_you from you."""
+{_go_ahead(f"one of your {name} sessions")}"""
+
+
+def _go_ahead(where: str) -> str:
+    """How a lead has a session in another program than Claude Code deliver (Coordinator.may_deliver, workers.plain)."""
+    return f"""\
+- Each push, merge or pull request in {where} waits for the user to allow it, and needs no ask_you from you. On \
+autonomous, the go-ahead is yours to give: once its work is done and checked, set message_task's deliver with the message \
+that has it deliver. Saying so in the message alone isn't enough. It holds for that session alone, until its turn ends, \
+you message it without deliver or the user writes to it, and lets through a plain push, a merge into a branch and a pull \
+request opened. A force-push, a tag, a release, anything published and merging a pull request still wait for the user."""
 
 
 # With decision cards on, what a goal's lead is told after INSTRUCTIONS (DrivenSession.instructions): ask_you's
@@ -454,6 +463,10 @@ def lead_instructions(goals: bool, programs: list[str] | None = None, lead: str 
 
 def other_programs(programs: list[str], lead: str = providers.CLAUDE) -> str:
     names = _listed([providers.get(p).name for p in programs])
+    # A lead in another program has one in Claude Code wait for you each time.
+    delivers = _go_ahead("such a session") if providers.CLAUDE not in programs else """\
+- Each push, merge or pull request in such a session waits for the user to allow it, at every autopilot level, even \
+with your go-ahead. It needs no ask_you from you."""
     return f"""The user lets a goal's tasks run in {names} too, with start_task's program. {providers.get(lead).name} is the default: \
 give another only for a task the user wants there, by name or by a rule they gave you.
 
@@ -462,8 +475,7 @@ of it is past the limit), don't start it in another: tell the user with ask_you.
 - Its model is one of that program's own, and only when the user wants the task on one.
 - You don't see the replies of a session in another program, only what it writes to you as its turn ends. It gets its \
 brief and your messages, which that program's company reads: leave out what it doesn't need.
-- Each push, merge or pull request in such a session waits for the user to allow it, at every autopilot level, even \
-with your go-ahead. It needs no ask_you from you."""
+{delivers}"""
 
 
 def task_instructions(lead: str) -> str:
@@ -476,7 +488,8 @@ def task_instructions(lead: str) -> str:
 hasn't seen this conversation, and leave out anything private it doesn't need. The answer comes as your next message.
 - Other sessions work in this repository at the same time: keep your changes apart from theirs, the way it does that.
 - Don't push, merge or open a pull request unless your brief or a later message asks for it. agentlens stops each one \
-for the user to allow, whatever their rules allow. If they say no, leave it and say so.
+for the user to allow, whatever their rules allow, unless the coordinator has given the go-ahead for it. Write such a \
+command plainly, on its own. If they say no, leave it and say so.
 - Do the task in this session: don't hand it on to another session or program."""
 
 
@@ -544,6 +557,8 @@ class Coordinator:
         self._yours: set[tuple[str, int]] = set()
         # What each session with TELL has written to its goal in the turn under way, by its pane's key.
         self._told: dict[str, list[str]] = {}
+        # (goal, task): when its lead gave it the go-ahead to deliver (may_deliver). Not kept over a restart.
+        self._deliver: dict[tuple[str, int], str] = {}
 
     def save(self) -> None:
         save(self.goals, self.file)
@@ -702,6 +717,18 @@ class Coordinator:
         return "\n\n".join(told or []) or (SAID_NOTHING if debating else
                                            TOLD_NOTHING.format(program=providers.get(task.program).name))
 
+    def may_deliver(self, key: str) -> bool:
+        """Whether the lead has given the session at `key` the go-ahead to deliver, and it still holds: on autonomous,
+        through the turn it was given for, unless the lead has messaged it since without it or you have. Only the lead's
+        own message_task gives it, as a field: nothing anyone writes in a message does."""
+        found = self.role(key)
+        if found is None or found[1] is None:
+            return False
+        goal, task = found
+        when = self._deliver.get((goal.id, task.id))
+        return (when is not None and self.level() == "autonomous" and task.status == RUNNING and not goal.done
+                and not self.yours(goal, task) and not self.yours_since(key, when))
+
     def never_started(self, key: str, why: str) -> None:
         """The program of the task's session at `key` couldn't start, or stopped before there was a conversation. The task
         is planned again, for the same program, and the lead hears why. The pane says it too, and is no task's now."""
@@ -784,6 +811,7 @@ class Coordinator:
             return
         goal = found[0]
         for task in goal.tasks:
+            self._deliver.pop((goal.id, task.id), None)
             task_key = self.key_of(goal, task)
             if task.waiting_on_lead and self.alive(task_key):
                 task.waiting_on_lead = False
@@ -839,6 +867,7 @@ class Coordinator:
     def _task_turn_ended(self, goal: Goal, task: Task, yours: bool, reply: str, failed: str,
                          cut_off: bool = False) -> tuple[bool, str] | None:
         reply = self._heard(goal, task, reply)
+        self._deliver.pop((goal.id, task.id), None)  # it was for that turn: another's message may start the next
         if yours:
             task.in_a_row = 0  # you spoke to it: its reply is for you, and the lead counts again from here
             task.waiting_on_lead = False
@@ -1185,7 +1214,8 @@ class Coordinator:
         on = (f", in {name}" if self.apart(goal, task) else "") + (f", on {model}" if model else "")
         return _text(f"Started task {task.id}, {task.title}{on}. Its replies come to you as it ends its turns.{again}")
 
-    def message_task(self, goal: Goal, task_id: Any, message: str) -> dict:
+    def message_task(self, goal: Goal, task_id: Any, message: str, deliver: bool = False) -> dict:
+        """`deliver`: this message has it deliver, so its plain pushes don't wait for you on autonomous (may_deliver)."""
         task = goal.task(task_id)
         if task is None or task.status != RUNNING:
             return _text(f"Task {task_id} isn't running.", error=True)
@@ -1199,12 +1229,19 @@ class Coordinator:
         ended = self._step_in(goal, task, f"you messaged task {task.id}")
         if not self.send(self.key_of(goal, task), message, NOTE, COORDINATOR):
             return _text(f"{ended}Task {task.id}'s session is closed.", error=True)
+        level, note = self.level(), ""
+        self._deliver.pop((goal.id, task.id), None)  # the last message says how it stands
+        if deliver and task.program != providers.CLAUDE:
+            if level == "autonomous":
+                self._deliver[goal.id, task.id] = _now()
+            else:
+                note = f" The user's autopilot level is {level}, so a push in it still waits for them."
         task.in_a_row += 1
         task.waiting_on_lead = False
         self._yours.discard((goal.id, task.id))  # at work for the goal again
         self._passed_on[goal.id] = _now()
         self.save()
-        return _text(f"{ended}Sent to task {task.id}.")
+        return _text(f"{ended}Sent to task {task.id}.{note}")
 
     def finish_task(self, goal: Goal, task_id: Any, report: str) -> dict:
         task = goal.task(task_id)
@@ -1280,6 +1317,12 @@ class Coordinator:
         where = {"program": {"type": "string", "enum": [goal.program, *others], "description":
                              "The program its session runs in, only when the user wants that task in one. Left out: "
                              f"{name}, or the one it was to start in before"}} if others else {}
+        # Where any of its tasks can run in another program than Claude Code, or one does.
+        elsewhere = any(p != providers.CLAUDE for p in (goal.program, *others, *(t.program for t in goal.tasks)))
+        deliver = {"deliver": {"type": "boolean", "description":
+                               "True only if this message has it deliver work that's done and checked: on autonomous, its "
+                               "plain pushes then go through without the user, until its turn ends. Left out: they wait for "
+                               "the user. For a Claude Code session it changes nothing"}} if elsewhere else {}
         named = "as /model names it (such as fable, opus or sonnet)" if not goal.runtime else f"by {name}'s name for it"
         tools = [
             bound("board", "The goal's tasks, what each is doing, and the limits.", {"type": "object", "properties": {}},
@@ -1305,8 +1348,8 @@ class Coordinator:
                   lambda g, a: self.start_task(g, a.get("task"), a.get("model"), a.get("program"))),
             bound("message_task", "Send one of the goal's sessions a message, as the user would.", {
                 "type": "object", "required": ["task", "message"],
-                "properties": {"task": task_id, "message": {"type": "string"}}},
-                  lambda g, a: self.message_task(g, a.get("task"), a.get("message", ""))),
+                "properties": {"task": task_id, "message": {"type": "string"}, **deliver}},
+                  lambda g, a: self.message_task(g, a.get("task"), a.get("message", ""), a.get("deliver") is True)),
             bound("debate", "Have two or more of the goal's sessions debate a question with each other: each "
                   "one's replies go to the others, word for word, then each side's last reply to you.", {
                 "type": "object", "required": ["tasks", "rounds", "question"],

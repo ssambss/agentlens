@@ -881,17 +881,18 @@ class CodexEngine(Engine):
 
     async def may_run(self, s: DrivenSession, call: dict) -> str:
         """agentlens's hook asks, before each tool of a session with always_yours, those of its subagents too. One that's
-        yours waits here for your answer. One that only reads runs agentlens's tools alone. `call`: as Codex gives it to a
-        hook."""
+        yours waits here for your answer, unless its goal's lead has given it in your place (DrivenSession.goes_ahead).
+        One that only reads runs agentlens's tools alone. `call`: as Codex gives it to a hook."""
         name, given = str(call.get("tool_name") or ""), call.get("tool_input")
         if s.reads_only:
             return codex_reads.may_run(s.toolset, name)
         if name == "apply_patch":
             return ""  # its `command` is the patch: what's written in a file isn't run
+        sure = True
         try:
             what = s.always_yours(name, given) if s.always_yours is not None else ""
         except Exception as e:  # noqa: BLE001 - not known to be fine, so it's yours
-            what = f"something agentlens couldn't check ({type(e).__name__})"
+            what, sure = f"something agentlens couldn't check ({type(e).__name__})", False
         if not what:
             return ""
         from agentlens.driver import running
@@ -900,6 +901,14 @@ class CodexEngine(Engine):
         command = given.get("command")
         tool = "Shell" if isinstance(command, str) else name.removeprefix("mcp__").replace("__", ": ")
         summary = _line(command if isinstance(command, str) else json.dumps(given), 400)
+        try:
+            goes = sure and s.goes_ahead is not None and s.goes_ahead(name, given) is True
+        except Exception:  # noqa: BLE001 - not known to be fine, so it's yours
+            goes = False
+        if goes:
+            self._allowed.add(str(call.get("tool_use_id") or ""))  # as your own yes: Codex's question of it is answered too
+            s._note(f"Let through on the coordinator's go-ahead: {summary}")
+            return ""
         task = asyncio.current_task()
         self._stops[task] = str(call.get("turn_id") or "")
         try:

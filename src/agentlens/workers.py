@@ -8,8 +8,9 @@ over, so another takes either side once agentlens can do with it what's in NEEDS
 
 What it's held to: a push, a merge, a pull request and the like stop for you each time, even where your permission
 rules allow them (`delivery`, asked before every tool by driver.DrivenSession.always_yours). How that's done is the
-program's engine's, and one that can't make sure of it doesn't start. Its questions and its
-result go into the task's record through tools of its own (`tools`), so whoever handed it over can read them without
+program's engine's, and one that can't make sure of it doesn't start. A goal's task in another program than Claude Code
+is held to the same, but on autonomous its lead can let a plain one through (`plain`, Coordinator.may_deliver). Its
+questions and its result go into the task's record through tools of its own (`tools`), so whoever handed it over can read them without
 its conversation. It says who a question is for: one for you can't be answered by that program.
 """
 
@@ -125,21 +126,25 @@ def _past_options(words: list[str], start: int = 0) -> Iterator[int]:
 
 
 def _runs(command: str) -> str:
-    """What a command does that's yours to allow, read word by word: quick, however long it is."""
+    """What a command does that's yours to allow, empty if nothing is."""
     if attention.DELIVERS.search(command):
         return DELIVERS
-    command = _GOES_ON.sub(" ", command)
+    return next((what for _, what in _sends(_GOES_ON.sub(" ", command))), "")
+
+
+def _sends(command: str) -> Iterator[tuple[int, str]]:
+    """Each program in a command that sends work out: where its name starts, and what it does. Read word by word: quick,
+    however long it is."""
     for found in _PROGRAM.finditer(command):
         program, words = found[1].lower(), _words(command, found.end())
         for at in _past_options(words):
             then = _SENDS[program].get(words[at].lower())
             if then is not None and (not then or any(words[i].lower() in then for i in _past_options(words, at + 1))):
-                return HANDS_ON if program == "agentlens" else DELIVERS
+                yield found.start(), HANDS_ON if program == "agentlens" else DELIVERS
             if program == "gh" and words[at] == "api" and _calls(words[at + 1:]):
-                return DELIVERS
+                yield found.start(), DELIVERS
         if program in ("docker", "podman") and "--push" in words:
-            return DELIVERS
-    return ""
+            yield found.start(), DELIVERS
 
 
 def _calls(words: list[str]) -> bool:
@@ -174,6 +179,53 @@ def delivery(tool: str, given: Any) -> str:
         if _TOOL_DELIVERS.search(name):
             return DELIVERS
     return ""
+
+
+# What a goal's lead can let through ------------------------------------------------------------------
+
+# Only what's written here is plain; anything else, and anything these can't read to its end, stays yours.
+_STARTS = re.compile(r"(?:^|[;&|\n{(])\s*$")  # what's before it: it's a command of its own, not another's argument
+_ENDS = r"(?=[^\S\n]*(?:$|[;&|\n]|\}[^\S\n]*(?:$|[;\n]|else\b)))"
+_GIT = r"""git(?:\.exe)?(?:[^\S\n]+(?:--no-pager|-C[^\S\n]+(?:"[^"$`\n]*"|'[^'\n]*'|[^\s"'$`;&|<>(){}]+)))*[^\S\n]+"""
+_GIT_SENDS = re.compile(rf"{_GIT}(push|review)((?:[^\S\n]+[\w./@:%=,+-]+)*){_ENDS}")
+_GIT_MERGES = re.compile(rf"{_GIT}merge(?![-\w])")
+_OPENS = re.compile(r"""(?:gh(?:\.exe)?[^\S\n]+pr[^\S\n]+(?:create|ready)|glab(?:\.exe)?[^\S\n]+mr[^\S\n]+create)"""
+                    r"""((?:[^\S\n]+(?:"(?:[^"\\$`]|\\.)*"|'[^']*'|[^\s;&|"'$`<>(){}])+)*)""" + _ENDS, re.DOTALL)
+_ELSEWHERE = re.compile(r"""(?:^|\s)["']?(?:--repo\b|-\w*R)""")  # a pull request in another repository
+_OPTION = {"push": re.compile(r"-[nquv]+|--(?:set-upstream|quiet|verbose|porcelain|progress|no-progress|atomic|dry-run)"),
+           "review": re.compile(r"-[ty]|--topic|--yes")}
+_REMOTE = re.compile(r"\w[\w.-]*")  # by its name, not an address
+_BRANCH = re.compile(r"\w[\w./@-]*(?::\w[\w./@-]*(?:%(?:wip|ready|private|(?:topic|hashtag|r|cc)=[\w.@-]+))?)?")
+# A tag, or a branch that others build a release from or publish, by its name.
+_RELEASES = re.compile(r"(?:^|[:/])(?:tags?(?:/|$)|v\d|\d+\.\d|(?:releases?|deploy|publish|production|prod|gh-pages)(?:[/._-]|$))",
+                       re.IGNORECASE)
+_BOTH_OUTPUTS = re.compile(r"[^\S\n]2>&1(?!\S)")
+
+
+def _plain_at(command: str, at: int) -> bool:
+    if not _STARTS.search(command, max(0, at - 50), at):
+        return False
+    if found := _GIT_SENDS.match(command, at):
+        names = [w for w in found[2].split() if not _OPTION[found[1]].fullmatch(w)]
+        remote, branches = (names[:1], names[1:]) if found[1] == "push" else ([], names)
+        return (all(map(_REMOTE.fullmatch, remote)) and all(map(_BRANCH.fullmatch, branches))
+                and not any(map(_RELEASES.search, branches)))
+    if _GIT_MERGES.match(command, at):
+        return True  # into the branch that's checked out: nothing leaves this computer
+    return bool((found := _OPENS.match(command, at)) and not _ELSEWHERE.search(found[1]))
+
+
+def plain(tool: str, given: Any) -> bool:
+    """Whether all that a call delivers is plain: a push of branches to a remote by its name, a merge into a branch here, a
+    change sent for review or a pull request opened. Not what's always yours: a force-push, a branch deleted, a tag, a
+    release, something published. Nor merging a pull request, which may need someone's review. As with `delivery`, it's
+    known by how it's written, so what isn't recognized isn't plain."""
+    command = given.get("command") if isinstance(given, dict) else None
+    if not isinstance(command, str) or tool.startswith("mcp__"):
+        return False
+    command = _BOTH_OUTPUTS.sub(" ", _GOES_ON.sub(" ", command))
+    sends = {at for at, _ in _sends(command)} | {found.start() for found in attention.DELIVERS.finditer(command)}
+    return bool(sends) and all(_plain_at(command, at) for at in sends)
 
 
 # The session that does it ------------------------------------------------------------------------------

@@ -693,16 +693,47 @@ Codex", "in Codex, on gpt-6-luna". A goal can have both at once.
   session writes to the lead, with a tool it has for that, never its replies or the rest of its conversation. If it
   writes nothing, the lead is told so and can ask. In a debate between the two, each side also gets only what the other
   wrote for it.
-- **A push waits for you.** Each push, merge or pull request in a goal's Codex session stops for you to allow, on
-  autonomous too, whatever your Codex's approvals and rules allow, as in [a task handed
-  over](handoffs.md#when-codex-does-it). If agentlens can't make sure of that, the session isn't started, and the
-  lead hears why. What gets past it there gets past it here. A goal's Claude Code sessions follow your permission mode,
-  as before.
+- **A push waits for you, or on autonomous for the lead.** Each push, merge or pull request in a goal's Codex session
+  stops, whatever your Codex's approvals and rules allow, as in [a task handed
+  over](handoffs.md#when-codex-does-it). Who lets it through [follows your autopilot
+  level](#when-a-goals-codex-task-may-push). If agentlens can't make sure that it stops, the session isn't started, and
+  the lead hears why. What gets past it there gets past it here. A goal's Claude Code sessions follow your permission
+  mode, as before.
 - **Its mode is Codex's.** The mode you start the goal in is for its Claude Code sessions. One in Codex starts in the mode
   you've picked under *New in Codex* in the settings: as your Codex is set up, unless you pick another.
 
 Turning it off starts no more there. Those under way go on, with the stop. The setting is this PC's: Export leaves it
 out. A goal that has had a task started with the setting on isn't read by an agentlens from before it.
+
+##### When a goal's Codex task may push
+
+Whether its lead runs in Claude Code or Codex:
+
+- **Off and balanced**: each push, merge or pull request waits for you, whatever the lead has told the session.
+- **Autonomous**: it waits for you until the lead has given that task the go-ahead to deliver. Then a plain one goes
+  through without you, and the session's pane says that it did and what ran. That answers Codex's own question about it
+  too, if it has one, as your yes does.
+
+The go-ahead is a field of the tool the lead messages its sessions with, apart from the message. So nothing written in a
+message gives one, by the lead, the task's session or another one. It's for that task alone, and ends when:
+
+- the session's turn ends, or agentlens restarts
+- the lead messages the session again without it
+- you write to the session or close the lead
+- you turn autopilot down from autonomous
+
+Plain is a push of branches to a remote by its name, a merge into a branch in the checkout, a change sent to Gerrit
+for review, or a pull request opened with `gh` or `glab`, written as a command of its own. These wait for you with the
+go-ahead too:
+
+- a force-push, deleting a branch, or pushing a tag
+- a branch named as a release or a version, such as `release/2` or `v1.2`
+- a release, or publishing a package or an image
+- merging a pull request, as it may need someone's review
+- a push or a pull request through an MCP server
+- anything agentlens can't read to its end, such as a push with a variable in it
+
+It goes by how the command is written, as the stop does: a bare `git push` goes where the repository's settings send it.
 
 #### A goal Codex leads
 
@@ -714,8 +745,9 @@ The lead has the same board, limits and autopilot levels, and the goal looks the
 
 - **Its tasks run in Codex.** To let it have some in Claude Code, pick *Or in Claude Code, when you ask for it* beside *Led
   by another* in the settings, under Autopilot and goals, and tell the lead which. The lead's messages to such a task go to
-  Anthropic then, and the lead gets only what the task's session writes to it. Each push, merge or pull request in any task
-  of this goal waits for you, in either program, on autonomous too.
+  Anthropic then, and the lead gets only what the task's session writes to it. A push in its Codex tasks [waits for you,
+  or on autonomous for the lead](#when-a-goals-codex-task-may-push). Each push, merge or pull request in its Claude Code
+  tasks waits for you, on autonomous too.
 - **Its mode is one of Codex's**, for the tasks it starts there: you pick it in the dialog, as for a Codex session. The
   lead's own is always to read only. A task in Claude Code starts in the mode you last picked for that.
 - **It can only read and ask.** It gets no shell and no way to change a file. It reads with tools of agentlens's own:

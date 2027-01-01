@@ -3597,7 +3597,8 @@ class AgentlensApp(App):
         sessions paused here, and message them (_talk). Part of no goal, when you ask, it can hand the work planned in it
         to the coordinator, whose lead then runs in the same program: what's said in it is no other's to read. One that
         does a task handed over has its tools to ask and report, and asks you before each push, merge or pull request. So
-        does a goal's task in another program than Claude Code or its lead's. Where its lead or those it may debate run in
+        does a goal's task in another program than Claude Code or its lead's; one in another than Claude Code goes ahead
+        with a plain one on its lead's word, on autonomous. Where its lead or those it may debate run in
         another program, it writes to them with a tool."""
         provider = self.provider_of(driven.provider)
         claude = driven.provider == providers.CLAUDE
@@ -3614,6 +3615,9 @@ class AgentlensApp(App):
             more = [self.coordinator.tell_tool(driven.key)]
         if task_id or self._goal_task(driven.key) and (apart or not claude):
             driven.always_yours = workers_mod.delivery
+        if self._goal_task(driven.key) and not claude:
+            driven.goes_ahead = lambda tool, given: (workers_mod.plain(tool, given)
+                                                     and self.coordinator.may_deliver(driven.key))
         driven.toolset = paused_mod.toolset(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
             lambda key: self._start_for(driven, key), hand_over=hand_over, more=more,

@@ -305,7 +305,7 @@ def test_a_goal_with_a_task_in_codex_from_start_to_done(going):
         assert started["model"] == "gpt-other" and "only what you write with tell_goal" in started["developerInstructions"]
         assert workers.INSTRUCTIONS not in started["developerInstructions"]
         assert at.goal.task(1).session_id == "codex-thr-new" and codex.events[0].tag == COORDINATOR
-        # Autonomous, and the lead has it delivered: the push waits for you all the same.
+        # Autonomous, and the lead tells it to deliver, but not by the field that is its go-ahead (test_goal_deliver.py).
         assert at.app.config.autopilot == "autonomous"
         await at.tool("message_task", task=1, message="Deliver it.")
         await at.until(lambda: codex.state == PERMISSION)

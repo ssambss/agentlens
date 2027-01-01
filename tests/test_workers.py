@@ -425,3 +425,50 @@ def test_one_whose_session_isnt_at_it_is_yours_to_have_carry_on(lens, tmp_path):
     assert "is paused" in made.card.happened
     made.picks[0].does(after.handoffs)
     assert after.sent == [(session, CARRY_ON)] and not after.launched
+
+
+# What a goal's lead can let through ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "git push", "git push origin main", "git push -u origin HEAD", "git push --set-upstream origin worktree-parser",
+    "git push origin HEAD:main 2>&1 | tail -5", "git -C ../demo push origin main", 'git -C "D:/my work" push -q origin main',
+    "git fetch && git merge --ff-only origin/main && git push origin main", "cd demo && git add . && git commit -m 'x' && git push",
+    "git push origin main; if ($?) { git push origin docs }", "git push \\\n  origin main", "git merge feature",
+    "git push origin HEAD:refs/for/main", "git push origin HEAD:refs/for/main%topic=parser", "git review", "git review -t parser",
+    "gh pr create --fill", 'gh pr create --title "Split it" --body "Two files.\n\n- Read\n- Write"', "gh pr ready 7",
+    "glab mr create --fill"])
+def test_a_plain_push_merge_or_pull_request_can_go_on_the_leads_word(command):
+    assert workers.delivery("Bash", {"command": command}) and workers.plain("Bash", {"command": command})
+
+
+@pytest.mark.parametrize("command", [
+    # a force-push, however it's written
+    "git push --force origin main", "git push -f", "git push -uf origin main", "git push origin main --force-with-lease",
+    "git push --forc origin main", "git push origin +main", "git push origin 'main' \"--force\"", "git push origin main,--force",
+    "git push \\\n --force origin main", "git push origin main && git push --force origin docs", "git push origin $ARGS",
+    "git push origin main $(echo --force)", "echo --force | xargs git push origin main", "git push --mirror",
+    "git -c remote.origin.mirror=true push", "GIT_CONFIG_COUNT=1 git push",
+    # a branch deleted, a tag, a release, something published, or to somewhere else
+    "git push origin :main", "git push -d origin main", "git push origin --delete main", "git push --tags", "git push --follow-tags",
+    "git push origin v1.2.0", "git push origin tag first", "git push origin HEAD:refs/tags/first", "git push origin 1.2.0",
+    "git push origin main:release/2", "git push origin gh-pages", "git push https://example.invalid/demo main",
+    "git push origin main && npm publish", "git push origin main && gh release create v1", "npm publish", "docker push example/demo",
+    "git push origin HEAD:refs/for/main%submit", "gh pr create --fill --repo example/other", "gh pr create -dR example/other",
+    # what may need someone's review, or isn't known to be plain
+    "gh pr merge 7 --squash", "gh pr merge 7 --admin", "gh pr close 7", "gh api -X POST repos/example/demo/pulls",
+    "glab mr merge 7", "git subtree push --prefix docs a b", "bash -c 'git push'", "git push>log.txt",
+    "agentlens task submit brief.json", "git merge feature && git push -f", 'git merge -m "$(git push -f)" feature',
+    "git status", "echo hi"])
+def test_whatever_else_stays_yours_whoever_leads(command):
+    assert not workers.plain("Bash", {"command": command})
+
+
+def test_only_a_command_can_be_plain():
+    assert not workers.plain("mcp__github__create_pull_request", {}) and not workers.plain("Bash", None)
+    assert not workers.plain("mcp__shell__push", {"command": "git push"}) and not workers.plain("Bash", {"command": 3})
+    for command in ("git push " + "a " * 50_000 + "$", "git push" + " " * 100_000, 'gh pr create -b "' + "a " * 50_000,
+                    "git push\n" * 10_000, "git push -C" + " a b" * 30_000):
+        before = time.perf_counter()
+        workers.plain("Bash", {"command": command})
+        assert time.perf_counter() - before < 5

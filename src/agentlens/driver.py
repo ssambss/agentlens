@@ -277,6 +277,9 @@ class DrivenSession:
         # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
         # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
         self.always_yours: Callable[[str, Any], str] | None = None
+        # For a goal's task in another program than Claude Code: whether its lead has said yes to such a call in your
+        # place (Coordinator.may_deliver, workers.plain). None: it's always you.
+        self.goes_ahead: Callable[[str, Any], bool] | None = None
         # For a goal's lead in another program than Claude Code (whose options_extra say it): held to agentlens's own tools,
         # which only read and ask, or it isn't started. And those of them that end its turn.
         self.reads_only = False
