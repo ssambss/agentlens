@@ -22,6 +22,8 @@ from agentlens.usage import run_probe  # the real one; tests get a stand-in by d
 
 def test_every_claude_agentlens_starts_leaves_the_tab_alone(monkeypatch):
     # Each shares agentlens's terminal and would rename the tab "claude".
+    import mcp  # noqa: F401  # it needs the real Popen as it loads, which a driven session has it do
+
     envs = []
 
     def run(cmd, **kw):
@@ -183,6 +185,7 @@ def test_x_is_asked_about_shift_on_this_computers_desktop_only(monkeypatch, disp
 def test_alt_enter_comes_through_as_such(monkeypatch):
     # Textual reads ESC and \r as Enter; it's Alt+Enter, and Shift+Enter in terminals Claude
     # Code's /terminal-setup set up.
+    pytest.importorskip("termios")  # Linux and macOS: on Windows neither the driver nor this is used
     from textual._xterm_parser import XTermParser
     from textual.drivers import linux_driver
 

@@ -820,7 +820,7 @@ def test_each_coordinator_has_a_colour_and_an_entry_of_its_own_under_the_spaces(
 
     def rows():
         """The spaces list's lines, without how many need you: that comes and goes as the lead calls you."""
-        return [re.sub(r"  ●\d+$", "", node.label.plain) for node in app.query_one(tui_mod.SpacesTree).root.children]
+        return [re.sub(r"  ● \d+$", "", node.label.plain) for node in app.query_one(tui_mod.SpacesTree).root.children]
 
     def shown():
         return {p.session_id for p in app.query(tui_mod.SessionPane) if p.display}
