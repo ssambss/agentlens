@@ -724,8 +724,8 @@ Windows), that sandbox let a push through: a rule of yours that allows a command
 hold MCP servers' and apps' tools either. So agentlens starts the lead's Codex with those parts switched off, over what your
 config says, and with a hook that refuses every tool but agentlens's own for that session. The sandbox is on as well. With a
 config and rules that allow everything, the lead's attempts to write a file, push and reach a web server all failed: by a
-shell, a patch, an MCP server's tool, a subagent, and a script, which is how the newest models call their tools. The same
-attempts by a Codex session without this got through.
+shell, a patch, an MCP server's tool, a subagent, and a script, which is how the newest models call their tools. A Codex
+session without this, given the same config and rules, did get through by the shell and by the MCP server's tool.
 
 Before the lead is told anything, agentlens checks with Codex that all this is in force. If Codex doesn't say so, the lead
 isn't started and its pane says why. That can happen after an update to Codex. The checks were made with a scripted
