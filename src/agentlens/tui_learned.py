@@ -10,10 +10,11 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.widgets import Header, Input, OptionList, Static
+from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from agentlens import keys as keys_mod, learned
+from agentlens.header import Header
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind
 from agentlens.textbox import TextInput

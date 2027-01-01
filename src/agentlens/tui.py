@@ -49,7 +49,7 @@ from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import (
-    DataTable, Footer, Header, Input, Label, LoadingIndicator, Markdown, OptionList, Static, TextArea, Tree,
+    DataTable, Footer, Input, Label, LoadingIndicator, Markdown, OptionList, Static, TextArea, Tree,
 )
 from textual.widgets.option_list import Option
 from textual.widgets.tree import TreeNode
@@ -68,6 +68,7 @@ from agentlens import adaptations as adaptations_mod, engines as engines_mod, le
 from agentlens import exchange as exchange_mod, peers as peers_mod, session_tools, setups
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
+from agentlens.header import Header
 from agentlens.remote import RemoteDriven
 from agentlens.adapters import Reader, Source, claude_transcripts
 from agentlens.adapters.claude_transcripts import (
@@ -3266,6 +3267,8 @@ class AgentlensApp(App):
                driven_tails: dict[str, Session | None] | None = None, generation: int | None = None,
                first_look: bool = False, listed: bool = True) -> None:
         """`listed`: Claude Code's sessions have been, so it's known which of last time's are open elsewhere."""
+        if not self.query("#grid"):
+            return  # agentlens is closing, and its wall is gone: a listing under way came in after that
         self._monitored = monitored
         if driven_tails is not None:
             self._driven_tails = driven_tails

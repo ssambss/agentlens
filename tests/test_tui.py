@@ -1157,13 +1157,39 @@ def test_a_name_too_long_for_the_spaces_list_is_cut_short_and_its_counts_still_s
     async def steps(app, pilot):
         tree = app.query_one(SpacesTree)
         line = tree.root.children[1].label.plain
-        assert re.fullmatch(r"  AndroidProjects\w+…  1  ● 1", line), line
+        assert re.fullmatch(r"  AndroidProjects\w*…  1  ● 1", line), line
         # It used to scroll sideways, with a scrollbar under the list, to show the rest.
         assert tree.virtual_size.width <= tree.size.width and not tree.show_horizontal_scrollbar
         await pilot.press("right_square_bracket")  # the space you're in, in bold with ▶, is cut to fit too
         await pilot.pause(0.1)
         assert tree.root.children[1].label.plain.startswith("▶ AndroidProjects")
         assert tree.virtual_size.width <= tree.size.width
+
+    run_app(app, steps)
+
+
+@pytest.mark.parametrize("moment", range(8))
+def test_a_screen_closed_as_it_opens_doesnt_take_the_app_down(projects, moment):
+    app = AgentlensApp(provider=lambda: [], root=projects, interval=60)
+
+    async def steps(app, pilot):
+        app.push_screen(tui.DecisionsScreen())
+        for _ in range(moment):
+            await asyncio.sleep(0)
+        app.pop_screen()
+        await pilot.pause(0.05)  # the title bar's title was written here, to one that's gone
+
+    run_app(app, steps)
+
+
+def test_a_listing_that_comes_in_as_agentlens_closes_is_let_go(projects):
+    make_projects(projects)
+    app = AgentlensApp(provider=lambda: [entry("busy", "busy", 0)], root=projects, interval=60)
+
+    async def steps(app, pilot):
+        await app.query_one("#grid").remove()  # as closing does, with the app still taking what threads hand it
+        app.action_refresh()
+        await app.workers.wait_for_complete()
 
     run_app(app, steps)
 

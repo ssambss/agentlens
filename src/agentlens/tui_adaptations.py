@@ -18,10 +18,11 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.widgets import Header, OptionList, Static
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from agentlens import adaptations, noticing, providers
+from agentlens.header import Header
 from agentlens.adaptations import Adaptation
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind

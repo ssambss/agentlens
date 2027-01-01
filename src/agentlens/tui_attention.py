@@ -21,10 +21,11 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.css.query import NoMatches
-from textual.widgets import Header, OptionList, Static
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from agentlens import attention, keys as keys_mod
+from agentlens.header import Header
 from agentlens.attention import Measures
 from agentlens.coordinator import BOARD, COORDINATOR, DEBATE, HANDOFF, HANDOVER, YOUR_ANSWER
 from agentlens.exchange import TAG as EXCHANGE
