@@ -38,6 +38,7 @@ from agentlens import autopilot, coordinator, providers, session_tools
 from agentlens.adapters import Conversation, Reader, codex_programs, codex_used
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, ask_you_event, image_marks, short_path
 from agentlens.model import (
+    AUTOPILOT,
     AWAY,
     DORMANT,
     MODEL,

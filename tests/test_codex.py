@@ -7,10 +7,11 @@ from codex_records import (
     CWD, NOW, FakeServer, changed, conversation, entry, program, ran, said, thread, turn, you,
 )
 
-from agentlens import live, providers
+from agentlens import autopilot, coordinator, live, providers
 from agentlens.adapters import codex as codex_mod
 from agentlens.adapters.codex import AppServer, Codex, CodexError, Refused, reading
 from agentlens.model import (
+    AUTOPILOT,
     AWAY,
     MODEL,
     TURN_APPROVAL,
@@ -107,6 +108,13 @@ def test_missing_fields_and_records_of_a_newer_codex_are_left_out_not_fatal():
     assert found.turn == TURN_NONE
     shown = live.from_reading(found, now=NOW, watching=NOW)
     assert (shown.state, shown.context_tokens, shown.model) == (live.IDLE, None, "")  # unknown, never made up
+
+
+@pytest.mark.parametrize("note, tag", [(autopilot.NOTE, AUTOPILOT), (coordinator.NOTE, coordinator.COORDINATOR)])
+def test_a_message_agentlens_sent_there_is_read_as_its_own(note, tag):
+    found = reading(thread("thr-1", NOW), [turn("t1", NOW, NOW, items=[you(f"Go on.\n\n{note}")])])
+    (event,) = found.feed
+    assert (event.kind, event.text, event.tag) == ("you", "Go on.", tag)
 
 
 def test_what_you_didnt_allow_and_files_it_deleted():
