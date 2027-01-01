@@ -31,7 +31,7 @@ NAMES = {
     "lines": ("Read ones on a line", "Like Quieter, and a session you've opened since it stopped takes one line at the bottom, "
               "so the rest get its room. Going to its line opens it there, and leaving folds it again."),
     "large": ("One large", "Like Quieter, with the session you're on filling most of the wall and the others in a column beside "
-              "it. ↑ and ↓ bring in the one before and after."),
+              "it. The arrows bring in the one before (↑ or ←) and after (↓ or →)."),
 }
 AT_REST = {WAITING, IDLE, ENDED, PAUSED}
 SAID_ANYWAY = {"turn finished", "new session", "nothing under way"}  # the border has it, in fewer words
@@ -85,6 +85,8 @@ def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was:
         if thin and len(brief) + busy * LEAST > height:
             brief = beside  # too many for the room: a line each, whatever they're doing
         rows = tuple(("1" if thin else str(BRIEF)) if k in brief else "1fr" for k in beside)
+        if "1fr" not in rows and (not height or len(rows) < height):
+            rows += ("1fr",)  # none beside it takes the room that's left, so an empty row does, for the large one
         return Plan(2, rows, (large, *beside), large=large, brief=frozenset(brief), thin=thin)
     lines = [k for k in keys if k in resting and (k != on or k in was)] if wall == WALL_LINES and len(keys) > 1 else []
     grid = [k for k in keys if k not in lines]
@@ -99,10 +101,11 @@ def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was:
 def step(at: Plan, keys: Sequence[str], here: str, dx: int, dy: int) -> str | None:
     """The pane an arrow key goes to from `here`, or None off the left edge, to the spaces."""
     if at.large is not None:  # its place changes with each step, so what counts is the wall's own order
-        if dx < 0:
+        index = list(keys).index(here)
+        if dx < 0 and index == 0:
             return None
-        index = list(keys).index(here) + (dx or dy)
-        return keys[max(0, min(len(keys) - 1, index))]
+        # Round from the last to the first: the others are all there beside it, so no arrow may stop short of them.
+        return keys[(index + (dx or dy)) % len(keys)]
     order, index = at.order, at.order.index(here)
     grid = len(order) - len(at.lines)
     if index >= grid:  # on a line, which goes all the way across

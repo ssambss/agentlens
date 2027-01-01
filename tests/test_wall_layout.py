@@ -65,8 +65,14 @@ def test_the_one_youre_on_is_large_and_the_rest_keep_their_order_beside_it():
 def test_with_too_many_for_the_room_those_beside_it_take_a_line():
     read = set(KEYS[1:6])
     assert plan("large", KEYS, read, "a", height=16).rows == ("1",) * 5 + ("1fr",)
-    assert plan("large", KEYS, set(), "a", height=16).rows == ("1",) * 6
+    assert plan("large", KEYS, set(), "a", height=16).rows == ("1",) * 6 + ("1fr",)
     assert plan("large", KEYS, read, "a", height=40).rows == ("3",) * 5 + ("1fr",)
+
+
+def test_the_large_one_has_the_whole_height_when_all_beside_it_are_read():
+    at = plan("large", KEYS[:3], set("bc"), "a", height=40)
+    assert at.rows == ("3", "3", "1fr") and at.order == tuple("abc")
+    assert plan("large", KEYS, set(KEYS), "a", height=6).rows == ("1",) * 6  # the lines fill it already
 
 
 # Where the arrows go ----------------------------------------------------------------------------------
@@ -82,8 +88,10 @@ def test_the_arrows_go_through_the_grid_and_on_down_the_lines():
 
 def test_beside_a_large_one_the_arrows_go_through_the_sessions_in_wall_order():
     at = plan("large", KEYS[:3], set(), "b")
-    assert [step(at, KEYS[:3], "b", *d) for d in ((0, 1), (1, 0), (0, -1), (-1, 0))] == ["c", "c", "a", None]
-    assert step(plan("large", KEYS[:3], set(), "c"), KEYS[:3], "c", 0, 1) == "c"
+    assert [step(at, KEYS[:3], "b", *d) for d in ((0, 1), (1, 0), (0, -1), (-1, 0))] == ["c", "c", "a", "a"]
+    last, first = plan("large", KEYS[:3], set(), "c"), plan("large", KEYS[:3], set(), "a")
+    assert [step(last, KEYS[:3], "c", *d) for d in ((0, 1), (1, 0), (0, -1))] == ["a", "a", "b"]  # round
+    assert step(first, KEYS[:3], "a", 0, -1) == "c" and step(first, KEYS[:3], "a", -1, 0) is None  # to the spaces
 
 
 def test_a_line_has_the_name_the_project_and_the_state_in_columns_and_fits():
@@ -236,14 +244,25 @@ def test_the_session_youre_on_is_the_large_one(projects, tmp_path, monkeypatch):
         await until(pilot, lambda: first.region.width > 1.8 * second.region.width)
         assert first.region.height == app.query_one("#grid").size.height
         assert "The guide is one page now." in shown(app)
+        read(app, sessions[1])
+        read(app, sessions[3])
+        await until(pilot, lambda: all(pane(app, d).region.height == 3 for d in sessions[1:]))  # none needs the room
+        assert first.region.height == app.query_one("#grid").size.height
         await pilot.press("down")
         await until(pilot, lambda: app.focused is second and second.region.width > 1.8 * first.region.width)
         await pilot.press("plus")
         assert app.config.columns is None and any("one column beside" in n.message for n in app._notifications)
+        await pilot.press("left")  # back to the one before, and from the first, to the spaces
+        await until(pilot, lambda: app.focused is first and app._wall_plan.large == sessions[0].key)
         await pilot.press("left")
         assert isinstance(app.focused, SpacesTree)
         await pilot.press("right")
-        assert app.focused is second
+        assert app.focused is first
+        keys = app._wall_keys(app._visible_panes())
+        app._focus_key(keys[-1])
+        await until(pilot, lambda: app._wall_plan.large == keys[-1])
+        await pilot.press("right")  # the others are to its right, though it's the last
+        await until(pilot, lambda: app._wall_plan.large == keys[0] and app.focused.session_id == keys[0])
 
     wall(projects, tmp_path, monkeypatch, "large")(steps)
 
