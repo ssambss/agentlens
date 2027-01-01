@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import yaml
 from rich.text import Text
+from textual import events
 from test_driver import FakeClaude, app_with_session, done, started, text, until
 
 from agentlens import config as config_mod, wall_layout
@@ -380,3 +381,53 @@ def test_picking_one_in_the_settings_shows_at_once_and_is_saved(projects, tmp_pa
             assert p.query_one(".headline").display and p.styles.row_span == p.styles.column_span == 1
 
     wall(projects, tmp_path, monkeypatch, "full")(steps)
+
+
+def test_an_arrow_key_styles_each_pane_once_and_lays_out_only_what_moved(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        for d in sessions[1:]:
+            read(app, d)
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: sum(p.region.height == 1 for p in app.query(SessionPane)) == 3)
+        await pilot.press("down")
+        await until(pilot, lambda: app.focused.size.height > 5)
+        await pilot.pause(0.2)
+        styled, left = [], app.focused
+        apply = app.stylesheet.apply
+        monkeypatch.setattr(app.stylesheet, "apply", lambda node, **kw: (styled.append(node), apply(node, **kw))[1])
+        resting = next(p for p in app.query(SessionPane) if p is not left and p.has_class("fold")
+                       and p.session_id != app._wall_plan.order[app._wall_plan.order.index(left.session_id) + 1])
+        before = resting.query_one(".headline")._layout_updates
+        await pilot.press("down")
+        await until(pilot, lambda: app.focused is not left and app.focused.size.height > 5 and left.region.height == 1)
+        feeds = [node for node in styled if node.has_class("feed-body")]
+        assert len(feeds) == 2  # the one you left and the one you went to, once each
+        assert resting.query_one(".headline")._layout_updates == before  # the others stay as they are
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_with_an_arrow_held_down_the_wall_follows_and_i_still_finds_the_box(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        for d in sessions[1:]:
+            read(app, d)
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: sum(p.region.height == 1 for p in app.query(SessionPane)) == 3)
+        laid_out, follow = [], app._follow
+        monkeypatch.setattr("agentlens.tui.HELD_KEY", 1.0)  # a busy computer is no slower than that
+        monkeypatch.setattr(app, "_follow", lambda: (laid_out.append(app._last_key), follow())[1])
+        last = app._wall_plan.order[-1]
+        now = app._key_at + 10
+        for i in range(3):  # 30 ms apart, whenever their turn comes
+            key = events.Key("down", None)
+            key.time = now + i * 0.03
+            app.post_message(key)
+        await until(pilot, lambda: app._last_key == last)  # each step counts
+        assert len(laid_out) <= 1 and app._follow_timer is not None  # not a layout for each
+        app.action_compose()
+        assert app._follow_timer is None and laid_out[-1] == last
+        await until(pilot, lambda: app.focused.has_class("composer-input"))
+        assert app._focused_session().session_id == last
+        await until(pilot, lambda: pane(app, next(d for d in sessions if d.key == last)).size.height > 5)
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)

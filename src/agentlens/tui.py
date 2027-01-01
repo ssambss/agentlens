@@ -47,6 +47,7 @@ from textual.markup import escape
 from textual.notifications import Notification, Notify
 from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import (
     DataTable, Footer, Input, Label, LoadingIndicator, Markdown, OptionList, Static, TextArea, Tree,
@@ -191,6 +192,7 @@ STATE_COLOR = {
 }
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
 HOLD_CLICK = 0.5  # seconds a quieter wall's panes stay where they are after a click: time for a second one
+HELD_KEY = 0.08  # seconds: keys that come closer than this are one held down; how often the wall follows it, too
 HOLD_DRAG = 10.0  # and while the button is down, as you select text
 METER_LEAVES = 16  # columns of its line the usage meter leaves for what else is there, in a narrow terminal
 TASKS_SHOWN = 20  # tasks handed over that the usage screen says what they used of, the newest first
@@ -475,7 +477,7 @@ class SessionPane(Vertical, can_focus=True):
         else:
             text = Text(said if self.has_class("brief") else detail, style="dim", no_wrap=True, overflow="ellipsis")
         if self._changed("line", text):
-            headline.update(text)
+            headline.update(text, layout=False)  # one line, always
         headline.display = bool(text)
 
     def on_click(self, event) -> None:
@@ -484,6 +486,16 @@ class SessionPane(Vertical, can_focus=True):
             self.app.action_zoom()
         else:
             self.app.enlarge(self.session_id)
+
+    def watch_has_focus(self, _has_focus: bool) -> None:
+        self.restyle()
+
+    def restyle(self) -> None:
+        """Style the pane alone: no rule is about what's in it for the pane having the keys. Textual goes through
+        the rules for everything in it, twice on each arrow key for the pane you leave and the one you go to."""
+        self.app.stylesheet.update_nodes([self], animate=True)
+        for widget in self.walk_children():
+            widget.notify_style_update()  # its text is drawn on the pane's background, which it remembers
 
     def on_focus(self, event) -> None:
         self.app.visited(self.session_id)  # type: ignore[attr-defined]
@@ -508,8 +520,7 @@ class SessionPane(Vertical, can_focus=True):
             return  # not composed yet; on_mount paints
         app: AgentlensApp = self.app  # type: ignore[assignment]
         state_class = STATE_CLASS[data.state if data.state not in NEEDS_YOU or app.needs_you(data) else OTHER]
-        for cls in set(STATE_CLASS.values()):
-            self.set_class(cls == state_class, cls)
+        self.update_classes({cls: cls == state_class for cls in set(STATE_CLASS.values())})
         quiet = app.config.wall != config_mod.WALL_FULL  # what's as usual goes without saying
         # Another machine's: its name, and bg there. One its agentlens runs is no more "here" than its others.
         kinds = {"background": " · bg"} if data.machine else {"background": " · bg", "agentlens": "" if quiet else " · here"}
@@ -848,6 +859,13 @@ class WallScreen(QuietFocusScreen):
         if isinstance(event, (events.MouseDown, events.MouseUp)):
             self.app.hold_wall(isinstance(event, events.MouseDown))  # type: ignore[attr-defined]
         super()._forward_event(event)
+
+    def _update_focus_styles(self, focused: Widget | None = None, blurred: Widget | None = None) -> None:
+        # From pane to pane, only the panes themselves: see SessionPane.watch_has_focus.
+        panes = [widget for widget in (focused, blurred) if isinstance(widget, SessionPane)]
+        super()._update_focus_styles(None if focused in panes else focused, None if blurred in panes else blurred)
+        for pane in panes:
+            pane.restyle()
 
 
 class ZoomFeed(Feed, can_focus=True):
@@ -2653,6 +2671,9 @@ class AgentlensApp(App):
         self._wall_shown = ""  # the layout they were last put in
         self._wall_held = 0.0  # until when a click keeps them there
         self._wall_timer = None
+        self.key_held = False  # the last key came so soon after the one before that it's held down
+        self._key_at = 0.0  # when it was pressed
+        self._follow_timer: Timer | None = None  # the wall lays itself out for where you are by then
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
@@ -4419,6 +4440,8 @@ class AgentlensApp(App):
         driven = self._focused_typeable()
         if driven is None:
             return
+        if self._follow_timer is not None:
+            self._follow()  # its box shows once the wall has caught up with you
         scope = self.screen if isinstance(self.screen, ZoomScreen) else self
         for composer in scope.query(Composer):
             if composer.key == driven.key:
@@ -5875,6 +5898,24 @@ class AgentlensApp(App):
         """You're in this session now: commands act on it, and its alert has been followed."""
         self._last_key = session_id
         self._drop_alert(session_id)
+        # With an arrow key held down, every step shows where you are, but the wall's layout follows a few times a
+        # second: at every step it took longer than the next key did to come, and went on moving after you let go.
+        if not self.key_held:
+            self._follow()
+        elif self._follow_timer is None:
+            self._follow_timer = self.set_timer(HELD_KEY, self._follow)
+
+    async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, events.Key) and not event.is_forwarded:
+            # By when it was pressed, not when its turn came: with much going on, that's later.
+            self.key_held, self._key_at = event.time - self._key_at < HELD_KEY, event.time
+        await super().on_event(event)
+
+    def _follow(self) -> None:
+        """Lay a quieter wall out for the session you're on."""
+        if self._follow_timer is not None:
+            self._follow_timer.stop()
+            self._follow_timer = None
         self._rearrange()
 
     def action_jump(self) -> None:
@@ -6308,7 +6349,9 @@ class AgentlensApp(App):
             return
         if to is None:
             to = plan.order[max(0, plan.order.index(here.session_id) - 1)]
-        by_key[to].focus()
+        # At once, not with focus(), which waits its turn: with much going on, the next key came before it had, set out
+        # from the same session, and two presses made one step.
+        self.screen.set_focus(by_key[to])
 
     def action_focus_sessions(self) -> None:
         """Back to the grid, on the pane you were last in if it's still showing."""

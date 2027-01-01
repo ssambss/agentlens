@@ -384,3 +384,15 @@ def test_the_effort_is_what_the_transcript_last_reports(tmp_path):
     assert effort() == effort(text(1)) == effort(high, text(2)) == ""
     assert effort(high, ran(2, "effort", "Effort level set to auto (this session only)")) == ""
     assert effort(high, ran(2, "model", "Set model to `Haiku 5.5` for this session only")) == ""
+
+
+def test_a_transcript_found_once_isnt_looked_for_again_unless_it_moves(projects, monkeypatch):
+    path = write_jsonl(projects / "demo" / "sess-1.jsonl", common([human(0), text(1)], "sess-1"))
+    tails = TranscriptTails(projects)
+    assert tails.get("sess-1")[0] is not None and tails.get("none") == (None, {})
+    looked, glob = [], type(projects).glob
+    monkeypatch.setattr(type(projects), "glob", lambda self, pattern: (looked.append(self), glob(self, pattern))[1])
+    assert tails.get("sess-1")[0] is not None and projects not in looked
+    (projects / "moved").mkdir()
+    path.rename(projects / "moved" / path.name)
+    assert tails.get("sess-1")[0] is not None and projects in looked

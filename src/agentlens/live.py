@@ -237,13 +237,20 @@ class TranscriptTails:
         self.root = root
         self.tail_bytes = tail_bytes
         self._cache: dict[Path, tuple[tuple, Tail]] = {}
+        self._paths: dict[str, Path] = {}  # where each transcript was found
         # A working session's transcript changes on every refresh; its subagents, mostly, don't.
         self._subagents: dict[Path, tuple] = {}
 
     def get(self, session_id: str) -> Tail:
-        path = next(iter(self.root.glob(f"*/{session_id}.jsonl")), None)
-        if path is None:
-            return None, {}
+        # Kept once found: looking goes through every project's folder, and doing that for every session
+        # at every refresh held up the keys you pressed meanwhile.
+        path = self._paths.get(session_id)
+        if path is None or not path.is_file():
+            path = next(iter(self.root.glob(f"*/{session_id}.jsonl")), None)
+            if path is None:
+                self._paths.pop(session_id, None)
+                return None, {}
+            self._paths[session_id] = path
         subagent_files = sorted((path.parent / session_id / "subagents").glob("*.jsonl"))
         key = (_stat(path), tuple(_stat(p) for p in subagent_files))
         cached = self._cache.get(path)

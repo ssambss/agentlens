@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual.containers import Grid
+from textual.css.scalar import Scalar
 
 from agentlens.config import WALL_FULL, WALL_LARGE, WALL_LINES
 from agentlens.driver import ENDED, PAUSED
@@ -136,13 +137,14 @@ def arrange(grid: Grid, panes: Sequence[SessionPane], at: Plan, wall: str, on: s
         # Those not showing go last: they take no room, and find their place once they do.
         grid.sort_children(key=lambda child: place.get(getattr(child, "session_id", ""), len(place)))
     for key, pane in by_key.items():
-        pane.set_class(wall != WALL_FULL, "quiet")
-        # Beside a large one, the box stays on that one: you may only be passing the others.
-        pane.set_class(wall != WALL_FULL and (key == (at.large or on) or pane.has_draft()), "open")
         folded = (key in at.lines and key != on) or key in at.folded
-        changed = pane.has_class("fold") != folded or pane.has_class("brief") != (key in at.brief and not at.thin)
-        pane.set_class(folded, "fold")
-        pane.set_class(key in at.brief and not at.thin, "brief")
+        brief = key in at.brief and not at.thin
+        changed = pane.has_class("fold") != folded or pane.has_class("brief") != brief
+        # All at once: each change by itself has Textual style the pane and everything in it again.
+        pane.update_classes({
+            "quiet": wall != WALL_FULL, "fold": folded, "brief": brief,
+            # Beside a large one, the box stays on that one: you may only be passing the others.
+            "open": wall != WALL_FULL and (key == (at.large or on) or pane.has_draft())})
         _set(pane.styles, "column_span", at.span(key))
         _set(pane.styles, "row_span", len(at.rows) if key == at.large else 1)
         if changed:
@@ -152,13 +154,22 @@ def arrange(grid: Grid, panes: Sequence[SessionPane], at: Plan, wall: str, on: s
     shape = (at.rows, at.large is not None)
     if getattr(grid, "wall_shape", None) != shape:
         grid.wall_shape = shape  # type: ignore[attr-defined]
-        grid.styles.grid_rows = " ".join(at.rows) if at.rows else "1fr"
-        grid.styles.grid_columns = LARGE_SHARE if at.large is not None else "1fr"
+        _tracks(grid, "grid_rows", " ".join(at.rows) if at.rows else "1fr")
+        _tracks(grid, "grid_columns", LARGE_SHARE if at.large is not None else "1fr")
 
 
 def _set(styles, name: str, value: int) -> None:
     if getattr(styles, name) != value:
         setattr(styles, name, value)
+
+
+def _tracks(grid: Grid, name: str, value: str) -> None:
+    """The heights of the grid's rows, or the widths of its columns. Set as a style, Textual lays out and paints
+    again every widget in every pane, and a line that opens as you go to it changes the rows at each arrow key.
+    Only the panes that come out another size need that, and the layout finds them."""
+    sizes = tuple(Scalar.parse(size) for size in value.split())
+    if grid.styles.set_rule(name, sizes):
+        grid.refresh(layout=True)
 
 
 # What a quiet pane says ---------------------------------------------------------------------------------
