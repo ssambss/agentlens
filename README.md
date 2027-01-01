@@ -4,7 +4,8 @@ agentlens is one place to work with your AI coding agents, whichever company mak
 your terminal, and it's built around you rather than the agents: it helps you focus on your work,
 understand what's being built, and get better at working with AI.
 
-It works with **Claude Code** and **Codex** today. The aim is that you can use any provider you like.
+It works with **Claude Code** and **Codex** today, and you can do nearly all the same things with both.
+The aim is that you can use any provider you like.
 
 ![The wall: a pane for each open session, and the spaces they're in on the left](docs/wall.svg)
 
@@ -20,6 +21,8 @@ Several agents at once can mean a day spent checking on them. agentlens keeps tr
   it recommends, so you can answer without reading back through the conversation.
 - **Quiet alerts** call you only when something waits on you, and only once you pause.
 - **Autopilot** can answer the "shall I go on?" questions for you, and leaves the big decisions to you.
+- **Goals** (`G`) give a bigger piece of work to a lead session, which splits it between others and
+  brings you what needs deciding.
 
 ### Understand what you're building
 
@@ -44,7 +47,8 @@ The way you ask often decides between an easy answer and going in circles.
 
 - **Side by side**: Claude Code's and Codex's sessions share one wall, or you can have Codex alone.
 - **Together, when you ask**: a Claude Code session can hand work to Codex or talk a design through
-  with it, and the other way round, in the projects you allow.
+  with it, and the other way round, in the projects you allow. Either can lead a goal, and give the
+  other tasks in it if you let it.
 - **Your conversations stay with their provider**: when autopilot or noticing needs a model to read a
   session, it asks that session's own, through the program and plan you already have.
 
@@ -63,8 +67,8 @@ agentlens
 
 **Using Codex?** agentlens starts with Claude Code's sessions only. Press `,`, and under *Other programs*
 set *Sessions from* to *Claude Code and Codex* or *Codex only*. Then set *Codex's sessions* to *Run here
-too*, to start and answer them here. Until then you only read them, and the wall can't tell when one
-waits on you for an approval or a question.
+too*, to start and answer them here. Until then you only read them. Codex doesn't say which sessions are
+open, so the wall has those active in the past day.
 
 1. **Your open sessions are there already**, from terminals, editors and the background. The border
    says how each stands: yellow needs you, green is working. Those in a terminal or an editor you
@@ -92,26 +96,28 @@ waits on you for an approval or a question.
 
 Ctrl+P finds any command by name.
 
-## What each provider has
+## Where Claude Code and Codex differ
 
-| | Claude Code | Codex |
-|---|---|---|
-| See its sessions, past ones and your plan's usage | Yes | Yes |
-| Start, continue and answer sessions here | Yes | Yes, with *Run here too* |
-| Autopilot, the journey, adaptations | Yes | Yes, with *Run here too* |
-| Do a task another program hands over | Yes | Yes, with *Run here too* |
-| Do a task of a goal split between sessions | Yes | Yes, with *Run here too* |
-| Lead a goal split between sessions (`G`) | Yes | Yes, with *Run here too* |
-| Leave it working in the background, or open it in its own program | Yes | Yes, with *Run here too* |
-| Sessions from your other computers, over SSH | Yes | Yes |
+With *Run here too* on, a Codex session does here what a Claude Code one does: you start, continue and
+answer it, leave it working in the background, or open it in its own program, and it can do tasks or
+lead a goal. Autopilot, the journey and adaptations work for both. What's different:
 
-Codex support is newer and still experimental. The guide has [the full comparison](docs/guide.md#codexs-sessions).
+- **Codex sessions you only read**: the wall can't tell when one waits on you for an approval or a
+  question, because Codex shows that only in its own window.
+- **Pushes in a goal**: a Codex task's wait for your yes or, with autopilot on autonomous, a plain one for
+  the lead's go-ahead. A Claude Code task's follow your permission mode, and wait for you if Codex leads.
+- **Codex tasks and leads** can't be moved to the background.
+
+Codex support is newer and still experimental, and some of it has been tried only with stand-ins for the
+real model. Codex sessions from your other computers haven't yet been tried between two real ones. The
+guide has [the full comparison](docs/guide.md#codexs-sessions).
 
 ## Good to know
 
 - **It runs on your machine**, on the files your agents' programs keep there and what those programs
   tell it. There's no agentlens account or server. Some parts ask your own `claude` or `codex`
   something, like how much of your plan is used: [what leaves your machine](docs/privacy.md).
+- **Your other computers' sessions** can be on the wall too, over SSH.
 - **A provider's update can change what agentlens reads.** It skips what it doesn't know.
 
 ## More
