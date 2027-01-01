@@ -766,6 +766,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             with select.prevent(Select.Changed):  # showing them changes nothing: your pick is kept for when it's back
                 select.set_options(self._meter_choices())
                 select.value = self._app.config.meter_provider()
+            self._show_who_can()
 
     @staticmethod
     def _others() -> list[providers.Provider]:
@@ -788,6 +789,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                  if (event.value == "run" if p == provider else p in self._app.config.drive)]
         if drive != self._app.config.drive:
             self._set("drive", drive)
+            self._show_who_can()
 
     @on(Input.Submitted, ".set-program")
     @on(Input.Blurred, ".set-program")
@@ -863,7 +865,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         return [(providers.get(p).name + (" (can't do tasks here)" if self._cannot(p) else ""), p) for p in picks]
 
     def _cannot(self, program: str) -> str:
-        return workers_mod.cannot(program, self._app.task_drivers)
+        return workers_mod.cannot(program, self._app.task_drivers, self._app.config.drives)
 
     def _worker_of(self, project: str) -> str:
         """The program picked for the tasks of a project, as it's listed; empty for the one any task goes to."""
@@ -878,6 +880,16 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
     @on(Select.Changed, "#set-handoff-project")
     def _handoff_project(self, event: Select.Changed) -> None:
         self._show_worker()
+
+    def _show_who_can(self) -> None:
+        """Which programs can do tasks goes by whose sessions agentlens runs."""
+        select = self.query_one("#set-handoff-worker", Select)
+        with select.prevent(Select.Changed):
+            select.set_options(self._programs(self._app.config.handoff_worker))
+            select.value = self._app.config.handoff_worker
+        self._show_worker()
+        self._show_handoffs()
+        self._show_exchanges()
 
     def _show_worker(self) -> None:
         """The program of the project picked beside it."""

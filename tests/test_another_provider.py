@@ -2,26 +2,29 @@
 goes by the list takes it from there, beside Codex, with nothing named after it anywhere else."""
 
 import asyncio
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 import yaml
 from codex_records import FakeServer, conversation
+from test_handoffs import brief
 from test_session_tools import run
 from test_tui import entry, make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
-from agentlens import autopilot, learned, noticing, providers
+from agentlens import autopilot, learned, noticing, providers, workers
 from agentlens import config as config_mod
 from agentlens.adapters import Conversation, Reader
 from agentlens.adapters.codex import Codex, CodexError
-from agentlens.driver import WAITING
+from agentlens.driver import PERMISSION, WAITING
 from agentlens.engines import Engine
+from agentlens.handoffs import BLOCKED, NOT_YET
 from agentlens.learned import Case, Rule
 from agentlens.model import TURN_ENDED, AgentRun, Event, Reading, Session
-from agentlens.providers.base import APPROVE, HISTORY, LIVE_STATE, MESSAGE, START, USAGE, WALL, Provider
+from agentlens.providers.base import APPROVE, HISTORY, LIVE_STATE, MESSAGE, START, STOP, USAGE, WALL, Provider
 from agentlens.tui import AgentlensApp, SessionPane
 from agentlens.usage import Window
 
@@ -66,17 +69,37 @@ class OtherReader(Reader):
         self.closed = True
 
 
+class Inbox(asyncio.Queue):
+    session = None
+
+
+async def ask_first(server, call) -> dict:
+    """As what its program runs before a tool asks agentlens, with that session's token."""
+    env = server["env"]
+    reader, writer = await asyncio.open_connection("127.0.0.1", int(env["AGENTLENS_SESSION_PORT"]))
+    for said in ({"type": "auth", "role": "stop", "token": env["AGENTLENS_SESSION_TOKEN"]}, call):
+        writer.write((json.dumps(said) + "\n").encode())
+    answer = json.loads(await reader.readline())
+    writer.close()
+    return answer
+
+
 class OtherEngine(Engine):
     provider = OTHER
+    stops = True  # it asks agentlens before each of its tools
 
     def __init__(self, program=None):
         self.program = program
 
     def make(self, session):
-        return asyncio.Queue()
+        return Inbox()
 
     async def connect(self, session, client):
-        session.session_id = session.session_id or "s-new"
+        names.append(f"s-{len(names) + 1}")
+        if session.always_yours is not None and not self.stops:
+            raise RuntimeError("Other can't stop a push for you.")
+        session.new_id = None if session.session_id else providers.key(OTHER, names[-1])
+        client.session = session
         servers.append(await session.tools_server())
 
     async def messages(self, client):
@@ -89,7 +112,18 @@ class OtherEngine(Engine):
         session.turn_ended()
 
     async def send(self, client, text, images):
+        client.session.session_id = client.session.session_id or client.session.new_id
+        if client.session.always_yours is not None:
+            told.append(text)
+            call = {"tool_name": "sh", "tool_input": {"command": "git push"}}
+            ran.append(await ask_first(servers[-1], call))
         client.put_nowait(f"Heard: {text}")
+
+    async def may_run(self, session, call):
+        if not (what := session.always_yours(call["tool_name"], call["tool_input"])):
+            return ""
+        answer = await session.asks("permission", call["tool_name"], call["tool_input"], "git push", yours=what)
+        return "" if answer.allow else answer.message
 
     async def disconnect(self, client):
         client.put_nowait(None)
@@ -109,16 +143,19 @@ class OtherProvider(Provider):
 
 
 asked: list = []
+names: list = []  # of its sessions, which it gives them itself
+told: list = []  # what a session that does a task was sent
+ran: list = []  # what agentlens said of each push there
 answers: list = []
 servers: list = []  # the MCP server each of its sessions was given for agentlens's tools
 
 
 @pytest.fixture(autouse=True)
 def other(monkeypatch):
-    asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
+    names.clear(), told.clear(), ran.clear(), asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
     monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
         OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE}),
-        runs=frozenset({LIVE_STATE, START, MESSAGE, APPROVE}),
+        runs=frozenset({LIVE_STATE, START, MESSAGE, APPROVE, STOP}),
         about="Other's come from Other."))
 
 
@@ -246,6 +283,51 @@ def test_each_session_of_its_has_agentlenss_tools_by_a_token_of_its_own(projects
         (read,), _ = await run(server, {"id": 1, "method": "tools/call", "params": {
             "name": "read_paused_session", "arguments": {"session": "Tune the parser"}}})
         assert "Otto:\nHeard: hello" in read["result"]["content"][0]["text"]
+
+    run_app(app, steps)
+
+
+def handing(projects, tmp_path, **settings):
+    (tmp_path / ".git").mkdir()
+    return app_with(projects, ["claude", OTHER], drive=[OTHER], handoffs=True, handoff_projects=[str(tmp_path)],
+                    handoff_worker=OTHER, **settings)
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_it_does_a_task_with_the_same_stop_and_record(projects, tmp_path, yes):
+    app = handing(projects, tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: app.link is not None)
+        app.handoffs.submit(brief(tmp_path))
+        assert app.handoffs.dispatch("split-parser").session_id.startswith(NOT_YET)
+        await until(pilot, lambda: any(d.state == PERMISSION for d in app.driven.values()))
+        (driven,) = app.driven.values()
+        assert driven.pending.always_yours == workers.DELIVERS and len(told) == 1
+        assert app.handoffs.get("split-parser").session_id == "other-s-1"  # the name it gave it
+        driven.allow(always=True) if yes else driven.deny("not now")
+        await until(pilot, lambda: driven.state == WAITING)
+        assert ran == [{"may_run": yes, "why": "" if yes else "not now"}]
+        task = app.handoffs.get("split-parser")
+        assert task.turns == 1 and app.handoffs.usage(task) is None  # nothing here reads what it used: unknown
+        answer = await ask_first({"env": {**servers[-1]["env"], "AGENTLENS_SESSION_TOKEN": "x"}}, {})
+        assert answer["may_run"] is False
+
+    run_app(app, steps)
+
+
+def test_one_that_cant_stop_a_push_isnt_given_a_task(projects, tmp_path, monkeypatch):
+    monkeypatch.setattr(OtherEngine, "stops", False)
+    app = handing(projects, tmp_path)
+
+    async def steps(app, pilot):
+        app.handoffs.submit(brief(tmp_path))
+        app.handoffs.dispatch("split-parser")
+        await until(pilot, lambda: app.handoffs.get("split-parser").state == BLOCKED)
+        assert "can't stop a push" in app.handoffs.get("split-parser").why and told == []
+        provider = providers.PROVIDERS[OTHER]  # nor if it says so itself
+        monkeypatch.setitem(providers.PROVIDERS, OTHER, replace(provider, runs=provider.runs - {STOP}))
+        assert app._cannot_do_tasks(OTHER).startswith("Other can't do a task here.")
 
     run_app(app, steps)
 

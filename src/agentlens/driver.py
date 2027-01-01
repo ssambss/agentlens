@@ -33,7 +33,7 @@ from agentlens.background import BackgroundWork
 from agentlens.clipboard import PastedImage
 from agentlens.commands import Catalog
 from agentlens.config import repo_name
-from agentlens.engines import Answer, Engine, ProgramMissing
+from agentlens.engines import Answer, ConversationGone, Engine, ProgramMissing
 from agentlens.model import AUTOPILOT, Event
 from agentlens.session_tools import Toolset
 
@@ -215,7 +215,7 @@ class DrivenSession:
         self._streamed: dict[str | None, int] = {}  # characters of each reply still streaming, by subagent
         self.pending: PendingRequest | None = None
         self.cost_usd = 0.0
-        self.result_id = ""  # the id Claude Code gave the last turn's end, so one told twice is one (handoffs)
+        self.result_id = ""  # the id its program gave the last turn's end, so one told twice is one (handoffs)
         self.error: str | None = None
         self.program_missing = False  # the error is that its program isn't where agentlens looks
         self.parked = False  # restored from last time: connects to Claude Code when you next type
@@ -277,6 +277,9 @@ class DrivenSession:
         # instructions of agentlens's settings that are on, such as decision cards. Read each time Claude Code
         # starts for it, so a setting changed meanwhile reaches it then.
         self.instructions: Callable[[], list[str]] = lambda: []
+        # Called once its program has started and said which session it is, before it's given anything to do. If it raises,
+        # the session doesn't start.
+        self.before_first: Callable[[DrivenSession], None] | None = None
         # Decision cards (the setting): the card the reply that last ended a turn ends with, or autopilot's
         # for it, until a message goes to it or another turn starts. The app lists it while it waits on you.
         self.decision_cards = False
@@ -349,7 +352,12 @@ class DrivenSession:
         try:
             self._client = self.engine.make(self)
             await self.engine.connect(self, self._client)
+            if self.before_first is not None:
+                self.before_first(self)
         except Exception as e:  # noqa: BLE001 - shown in the pane, never fatal to the app
+            if isinstance(e, ConversationGone) and self.always_yours is not None:
+                # A task's, which can start afresh: paused, it would be tried again for ever.
+                self.new_id, self.session_id = self.session_id, None
             if self._closing:
                 self._client = None  # close() shuts it down: a message that waited for it goes nowhere
                 return
@@ -789,11 +797,11 @@ class DrivenSession:
         self.title, self.titled = title[:TITLE_CHARS], True
 
     async def asks(self, kind: str, tool_name: str, tool_input: dict, summary: str, suggestions: list | None = None,
-                   then: str = "") -> Answer:
+                   then: str = "", yours: str = "") -> Answer:
         """It asks you something and waits for your answer: a permission, a question (tool_input has its
         questions, as Claude Code's AskUserQuestion gives them) or a plan to approve. `summary`: what it's about, in
         a line. `suggestions`: what allowing it always would add, as its program says. `then`: what it's doing once
-        you've allowed a permission."""
+        you've allowed a permission. `yours`: what it would do that's yours to allow each time, if that's known already."""
         if kind == "question":
             state, detail = QUESTION, "asked you a question"
         elif kind == "plan":
@@ -803,7 +811,7 @@ class DrivenSession:
         future = asyncio.get_running_loop().create_future()
         self.pending = PendingRequest(kind, tool_name, tool_input, summary, list(suggestions or []), future)
         if kind == "permission" and self.always_yours is not None:
-            self.pending.always_yours = self.always_yours(tool_name, tool_input)
+            self.pending.always_yours = yours or self.always_yours(tool_name, tool_input)
         self._set(state, detail)
         try:
             return await future

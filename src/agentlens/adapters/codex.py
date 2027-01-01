@@ -1,7 +1,7 @@
 """Adapter for Codex sessions, read through Codex's own `codex app-server`.
 
 That's the interface Codex documents for other programs (https://learn.chatgpt.com/docs/app-server). Its session
-files under ~/.codex aren't documented, so agentlens leaves them alone. agentlens keeps one app-server
+files under ~/.codex aren't documented, so agentlens leaves them alone, but for what a task's replies used (codex_used). agentlens keeps one app-server
 running while Codex is picked in the settings, and asks it only for what's saved: which sessions there are
 (thread/list), their turns (thread/turns/list) and what was said and done in them (thread/items/list), and for
 your plan's limits (account/rateLimits/read). None of these starts a turn, resumes a session or changes one.

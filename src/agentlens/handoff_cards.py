@@ -88,7 +88,7 @@ def task_card(handoff: Handoff, record: Handoffs, *, key: str = "", paused: bool
         if made is None:
             return None
     elif record.not_open(handoff) or paused and record.on_you(handoff):
-        there = ("Its session is paused: agentlens was closed, or Claude Code stopped, while it was at it." if paused
+        there = (f"Its session is paused: agentlens was closed, or {name(handoff.runtime)} stopped, while it was at it." if paused
                  else "Its session isn't open here. If it's open in another agentlens or a terminal, it goes on there.")
         made = _Made(f"Have {task_id} carry on?", there, [
             Pick("Carry on", "its session goes on from where it was", lambda r: r.retry(task_id)), _cancel(task_id)])

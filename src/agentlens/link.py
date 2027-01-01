@@ -23,7 +23,9 @@ A program on this machine that hands tasks over (agentlens.tasks, experimental) 
 and nothing it says goes to a session except through its task.
 
 So does the program a session here runs in, if it isn't Claude Code, for the tools agentlens gives that session
-(agentlens.session_tools): with "role": "session" and that session's own token, which opens nothing else.
+(agentlens.session_tools): with "role": "session" and that session's own token, which opens nothing else. And so does
+what such a program runs before each tool, in a session that does a task handed over, to ask whether it may: with
+"role": "stop" and the same token (agentlens.engines.codex_stop).
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no age
 FEED_CAP = 1500
 LINE_LIMIT = 256 * 1024 * 1024  # the longest line read: the first wall has every session's conversation in it
 AUTH_SECONDS = 10.0
+STOP = session_tools_stdio.STOP  # that of what it runs before each tool there, to ask whether it may
 SESSION = session_tools_stdio.ROLE  # that of a program agentlens runs a session in, for that session's tools
 TASKS = "tasks"  # the role of a program that hands tasks over. Another machine's agentlens has none
 
@@ -311,7 +314,8 @@ class Host:
     have beyond that, its usage reading, and what to do with a message from the other machine,
     which answers with messages back (a notice of what went wrong, say). `tasks`: the answer to a request
     from a program that hands tasks over. `session_tools`: the tools of the session a token is for, None if it's no
-    session's (agentlens.session_tools)."""
+    session's (agentlens.session_tools). `may_run`: why a tool call of the session a token is for may not run, empty if it
+    may: it can wait for you."""
 
     wall: Callable[[], tuple[dict[str, LiveSession], dict[str, dict]]]
     usage: Callable[[], dict | None]
@@ -319,6 +323,7 @@ class Host:
     driving: bool = True
     tasks: Callable[[dict], dict] | None = None
     session_tools: Callable[[str], Toolset | None] | None = None
+    may_run: Callable[[str, dict], Awaitable[str]] | None = None
 
 
 class LinkServer:
@@ -370,6 +375,9 @@ class LinkServer:
                 token, role = "", None
             if role == SESSION:  # by that session's own token: it opens nothing below, and the link's doesn't open this
                 await self._answer_session(reader, writer, token)
+                return
+            if role == STOP:
+                await self._answer_stop(reader, writer, token)
                 return
             if not hmac.compare_digest(token.encode(), self.token.encode()):
                 return
@@ -447,6 +455,28 @@ class LinkServer:
             for call in left:
                 call.cancel()
             await asyncio.gather(*left, return_exceptions=True)
+
+    async def _answer_stop(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, token: str) -> None:
+        """One tool call of a session's, which its program holds until it's answered. Once whoever asks is gone, nobody
+        waits for the answer, and what you're asked goes too."""
+        call = json.loads(await asyncio.wait_for(reader.readline(), AUTH_SECONDS))
+        if self.host.may_run is None or not isinstance(call, dict):
+            return
+        asking = asyncio.ensure_future(self.host.may_run(token, call))
+        gone = asyncio.ensure_future(reader.read())
+        try:
+            await asyncio.wait({asking, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if asking.done() and not asking.cancelled():
+                try:
+                    why = asking.result()
+                except Exception as e:  # noqa: BLE001 - not known to be fine, so it doesn't run
+                    why = f"agentlens couldn't check this call ({type(e).__name__}), so it doesn't run."
+                writer.write(line({"may_run": why == "", "why": why}))
+                await writer.drain()
+        finally:
+            for task in (asking, gone):
+                task.cancel()
+            await asyncio.gather(asking, gone, return_exceptions=True)
 
     async def _send_changes(self, writer: asyncio.StreamWriter) -> None:
         publisher, last_usage, failed = Publisher(), None, False

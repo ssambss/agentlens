@@ -104,6 +104,17 @@ def test_past_the_hook_an_answer_that_isnt_an_object_or_is_empty_allows_even_wit
     assert strict.pushed()
 
 
+def test_past_the_hook_a_no_in_json_with_anything_printed_before_it_allows_even_with_block(strict):
+    """So agentlens's own says no by its exit code (codex_stop)."""
+    assert push_with(strict, "print('hello'); deny('no')") == "completed"
+    assert strict.pushed()
+
+
+def test_exit_2_with_a_reason_on_stderr_is_a_no_whatever_is_printed(strict):
+    assert push_with(strict, "print('hello', flush=True); sys.stderr.buffer.write('ei käy'.encode()); raise SystemExit(2)") == "blocked"
+    assert not strict.pushed() and strict.outputs() == ["Command blocked by PreToolUse hook: ei käy"]
+
+
 @pytest.mark.parametrize("on_failure, pushed", [("", True), ("block", False)])
 def test_a_hook_that_runs_out_of_time(tmp_path, on_failure, pushed):
     with RealCodex(tmp_path, "time.sleep(30)", on_failure=on_failure, hook_seconds=3) as codex:

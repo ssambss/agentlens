@@ -11,19 +11,20 @@ picked](#who-does-it). What's yours to decide [waits for you](#what-waits-for-yo
 agentlens merges nothing, and changes nothing in Linear.
 
 One program is enough: [Claude Code alone](#with-claude-code-alone) can hand a task over and do it. With Codex as
-well, [Codex can hand it over](#from-codex) and Claude Code do it, by settings alone, and
+well, [Codex can hand it over](#from-codex) and Claude Code do it, or [the other way round](#when-codex-does-it), by settings alone, and
 [a walkthrough](handoffs-walkthrough.md) takes you through that from Codex's desktop app.
 
-**So far only Claude Code can do a task, and it has done one in a real session once**, in the walkthrough, which went
-through Codex's command line. Everything else has been tried with stand-ins. To see the program's side of it without one,
+**Claude Code has done a task in a real session once**, in the walkthrough, which went through Codex's command line.
+**Codex has done them only on a stand-in for its model**: the real program, its hooks and its approvals, with a repository
+made for the test. Everything else has been tried with stand-ins. To see the program's side of it without one,
 [try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
 
 In the settings (`,`), under Other programs: **Tasks: From other programs**, and the projects it's for. A project is
 a folder, and what's in it counts too. With none listed, every task is turned down. Listing one is your go-ahead
-for a session to start there on each task that comes in, with the project's own Claude Code settings and hooks, as
-any session there has.
+for a session to start there on each task that comes in, with the project's own settings and hooks for the program
+that does it, as any session there has.
 
 In `~/.agentlens/config.yaml` those are, with [who does them](#who-does-it) and [how far one goes without
 you](#what-it-uses-and-how-far-it-goes-without-you), which you can leave out:
@@ -86,7 +87,8 @@ a project you've listed still, in a git repository), at the role, and at the pro
 and it's installed. If something's in the way, the task is `blocked` and says what. Its card in Decisions is where
 you try again, have another program that can do it, or cancel.
 
-Codex can't do a task, for now: agentlens only reads Codex's sessions. A task that asks for it is blocked, saying so.
+Codex can do one [once agentlens runs its sessions](#when-codex-does-it). Until then a task that asks for it is blocked,
+saying so.
 
 To see who would do a task, and what's in the way, before handing it over: `agentlens task submit --check`, or
 `submit_task` with `check`. Nothing is taken or started. The settings say it too, for what you've picked.
@@ -110,13 +112,44 @@ Any other question is for the program that handed the task over, which hears of 
 You can answer it first, in Decisions or in the session's pane. A program's answer reaches the session marked as from
 that program, and yours as yours, so the first is never taken for your approval. Autopilot answers none of them.
 
-**What stops is known by how it's written.** A command in a script, a git alias or a Makefile isn't seen as a push.
+**What stops is known by how it's written**, in Claude Code and Codex alike. A command in a script, a git alias or a Makefile isn't seen as a push.
 The session is told not to do those either, but that's for the model to follow: a token that can't push is the
 only sure way.
 
+## When Codex does it
+
+Under Other programs, set **Sessions from** to one with Codex in it and **Codex's sessions** to *Run here too*. Then pick
+Codex under **Done by**, or for one project. Without that, Claude Code does every task, as before.
+
+Its session is a pane as Claude Code's is: it starts on the brief, asks, reports and gives up with the same three tools,
+and goes on in the same session after a restart. Its model, sandbox and approvals are your Codex's own.
+
+**A push waits for you there too**, with your Codex's approvals at "never", a rule that allows it, or its automatic reviewer
+on. Codex has no such stop itself, so agentlens gives it a hook that runs before every tool and asks agentlens. Yes lets that
+one call through, and answers Codex's own question about it, if it has one. Codex's automatic reviewer can still turn
+it down after your yes. A reason you type with a no reaches Codex with it.
+
+- **If the hook itself fails**, crashes, runs out of time or can't reach agentlens, Codex blocks the call.
+- **The hook is agentlens's own, and trusted for that one run of Codex**, by its exact hash. Nothing is written to `~/.codex`,
+  and no other hook is trusted. Its whole program is in the command that Codex hashes, so no file in a project can change it.
+- **It's checked before the brief is sent**, each time Codex starts for a task: Codex has to say itself that the hook is
+  trusted and on. If it doesn't, the task is `blocked` and says why, and nothing has been asked of Codex.
+- **No other hook may run before Codex's tools.** One can change a command after agentlens has looked at it, so with one of
+  yours on, trusted and set for `PreToolUse`, Codex isn't given the task. Turn it off in Codex, or have Claude Code do it.
+- **Codex has no interactive terminals in a task**, as what's typed into an open one reaches no hook.
+- **Each tool call takes a little longer**, as the hook is a program that starts each time.
+
+What it doesn't cover: a push hidden in a script, an alias or a Makefile, as with Claude Code. A session that changes
+Python itself or agentlens, with no sandbox to keep it from that. And the session opened in Codex's own app, or here with
+tasks turned off: that has no hook, and your Codex's rules say. A call of an MCP server of yours that Codex itself wants
+approved is still turned down here, as in any Codex pane, after your yes too.
+
+This goes by what Codex 0.180 does, and OpenAI doesn't document all of it. An update that changes it should have tasks
+blocked rather than let through, and `tests/test_codex_hook.py` and `tests/test_codex_tasks.py` ask the Codex you have.
+
 ## What its session does
 
-It gets the brief as its first message, once, and three tools of its own beside Claude Code's: `ask_about_task`,
+It gets the brief as its first message, once, and three tools of its own beside its program's: `ask_about_task`,
 `report_task` and `give_up_task`. What it asks and reports is kept in the task's record, so whoever handed the task
 over can read it without the conversation. A report has a summary, the size and shape of the change (`git diff
 --stat`), the files changed, each check it ran and how that came out, the pull request if there is one, and what's
@@ -128,7 +161,7 @@ asked. A turn that ends with neither a question nor a report waits for you.
 ## What it uses, and how far it goes without you
 
 **Its turns** are counted by agentlens: each time its session ends one, counted once however often that's told
-(Claude Code gives each turn's end an id), and kept in `handoffs.json`, so the count holds after a restart. Only its
+(each turn's end has an id), and kept in `handoffs.json`, so the count holds after a restart. Only its
 own sessions' turns count, a try after one that failed too: never those of the program that handed it over, even if
 that's Claude Code as well.
 
@@ -136,7 +169,8 @@ that's Claude Code as well.
 subagents' with them: by model, the tokens in, read from the cache, written to it, and out. A reply is counted once,
 though a transcript writes it more than once and a resumed or forked session repeats it. What isn't known says
 unknown, and is never taken for none: a count a reply didn't give, a session whose transcript isn't here (not written
-yet, deleted, on another machine), or a program agentlens can't read that of (Codex, which can't do a task yet).
+yet, deleted, on another machine), or a program agentlens can't read that of. Codex's comes from the files it keeps of its
+sessions, which it doesn't document: one laid out in another way is unknown.
 
 You'll find both in the task's status (`usage`, for whoever asks), under **Tasks handed over** in Usage (`U`), and on
 the cards of its result and of one that has had its turns. They're apart from **your plan's usage**, at the top of
@@ -174,7 +208,7 @@ it: the session that handed it over is the lead.
 ## From Codex
 
 Codex hands the task over, and Claude Code does it. Codex's sessions can show on the wall too, read only (`providers` in
-the settings), but needn't: agentlens never runs Codex, and only reads its sessions if you've picked them.
+the settings), but needn't: agentlens reads its sessions only if you've picked them, and runs them only if you've set that.
 
 Codex starts `agentlens task mcp` itself, an [MCP server](https://developers.openai.com/codex/mcp) that gives it five
 tools. Add it once:
@@ -275,7 +309,7 @@ runs as you can give any name, and nothing is decided by it.
 | `criteria` | How it's judged done, one each |
 | `constraints` | What's out of scope and what was decided, one each. None is an empty list |
 | `role` | What whoever hands it over is to the task, such as `coordinator`. Not which program it is, and not `worker`: that's whoever does it |
-| `runtime` | The program that should do it. Leave it out if it doesn't matter, and your settings say. Only `claude` (Claude Code) can, for now |
+| `runtime` | The program that should do it, `claude` (Claude Code) or `codex`. Leave it out if it doesn't matter, and your settings say |
 
 All but `runtime` are needed. The tool for Codex fills in `version`. A brief that lacks one, has a field that isn't
 listed or is of another version is turned down, with everything that's wrong with it. A text can be 4,000 characters:
@@ -298,8 +332,8 @@ it's context for the task, not a conversation.
 - **A task starts as it comes in, and only then.** agentlens starting, or the setting going back on, starts nothing.
   Handing one over starts no lead, either: the goal a task is in has none.
 - **The program that does it** is settled as it first starts, and kept apart from what the brief asked for.
-- **Its session's id is kept before it starts**, and Claude Code starts under that id. So whatever stops in
-  between, it goes on in that session. A new one is only started for a task that failed.
+- **Its session's id is kept before it starts**, and Claude Code starts under that id. Codex gives its session an id of
+  its own, which is kept before the brief is sent. So whatever stops in between, it goes on in that session. A new one is only started for a task that failed.
 - **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window, for a
   task that Claude Code does. One that isn't accepted yet counts, as its session is open. A task over a limit starts
   once there's room, while agentlens stays open. After a restart it's yours to start. With [Without

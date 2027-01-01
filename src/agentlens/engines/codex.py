@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -33,7 +34,7 @@ from agentlens import providers, session_tools
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, question_event, short_path
 from agentlens.adapters import codex as adapter, codex_programs
 from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool
-from agentlens.engines import Answer, Engine
+from agentlens.engines import Answer, ConversationGone, Engine, codex_stop
 from agentlens.model import Event
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ WAITS = ("Another Codex has this session open (its app, say), and only one can w
          "its icon by the clock too, and your message goes by itself. Stop the turn here to stop waiting.")
 WAITING_FOR_IT = "waiting for the other Codex to close"
 GAVE_UP = "you stopped waiting for the other Codex to close, so your message wasn't sent."
+NOTHING_SAVED = ("no rollout found", "thread not loaded")  # Codex 0.180's, for a session it has nothing of
 HAS_A_WRITER = "already has an active writer"  # Codex 0.179's words for a session another Codex has open
 AGAIN_SECONDS = 2.0  # how often it's asked for again
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
@@ -109,6 +111,7 @@ class AppServerClient:
 
     def __init__(self, command: list[str], cwd: str, on_stderr: Callable[[str], None] = lambda line: None) -> None:
         self.command, self.cwd, self.on_stderr = command, cwd, on_stderr
+        self.env: dict[str, str] = {}  # beside agentlens's own environment
         self.thread_id = ""  # the session it runs
         self.turn_id = ""  # the turn under way, if one is
         self._process: asyncio.subprocess.Process | None = None
@@ -125,7 +128,8 @@ class AppServerClient:
         try:
             self._process = await asyncio.create_subprocess_exec(
                 *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, cwd=cwd, limit=LINE_BYTES, **flags)
+                stderr=asyncio.subprocess.PIPE, cwd=cwd, limit=LINE_BYTES,
+                env={**os.environ, **self.env} if self.env else None, **flags)
         except OSError as e:
             raise CodexError(f"Couldn't start Codex ({self.command[0]}): {e.strerror or e}.") from e
         self._tasks = [asyncio.ensure_future(self._read()), asyncio.ensure_future(self._listen())]
@@ -267,6 +271,8 @@ class CodexEngine(Engine):
         self._one_at_a_time = asyncio.Lock()  # a pane asks you one thing at once
         self._output_before: int | None = None  # its output tokens before this turn
         self._told_continued = False
+        self._allowed: set[str] = set()  # the calls you've allowed at the stop, by id, for Codex's own asking after
+        self._stops: dict[asyncio.Task, str] = {}  # the calls stopped for you now, each with its turn's id
         self._waits: asyncio.Event | None = None  # while it waits for another Codex to let go: set, it gives up
 
     # Its program ---------------------------------------------------------------------------
@@ -277,14 +283,36 @@ class CodexEngine(Engine):
             raise CodexError(NOT_FOUND)
         return self.client_factory([program, "app-server"], session.cwd, session._on_stderr)
 
-    async def connect(self, s: DrivenSession, client: Any) -> None:
+    async def _start_with_stop(self, s: DrivenSession, client: Any, server: dict | None) -> None:
+        """Start it with what stops a push for you (codex_stop), and make sure that's in force. A run of its own says the
+        hook's hash first, as Codex takes what it trusts only as it starts: a tenth of a second."""
+        if server is None:
+            raise CodexError(codex_stop.NOT_SURE.format(why=codex_stop.NOT_LISTENING))
+        first = self.make(s)
+        for one in (first, client):
+            one.env = {**one.env, **server["env"]}
+            one.command = [*one.command, *codex_stop.flags()]
+        try:
+            await first.start()
+            hook = await codex_stop.find(first, s.cwd)
+        finally:
+            await first.close()
+        client.command += codex_stop.trust(hook)
         await client.start()
+        await codex_stop.check(client, {"cwds": [s.cwd]})
+
+    async def connect(self, s: DrivenSession, client: Any) -> None:
+        server = await s.tools_server()
+        if s.always_yours is not None:
+            await self._start_with_stop(s, client, server)
+        else:
+            await client.start()
         params: dict = {"cwd": s.cwd}
         if s.model:
             params["model"] = s.model
         if told := "\n\n".join(text for text in s.instructions() if text):
             params["developerInstructions"] = told
-        if server := await s.tools_server():
+        if server:
             # For this session alone, beside the servers of your own config, on a new one and on one resumed (seen with
             # 0.180.0-alpha.5.1). Its tools are agentlens's own, so none asks you first, as in Claude Code: unsaid, Codex asks for
             # each call, or refuses it where your approvals are "never".
@@ -300,6 +328,8 @@ class CodexEngine(Engine):
         client.thread_id = str(thread.get("id") or "")
         if not client.thread_id:
             raise CodexError("Codex didn't say which session it started.")
+        if s.always_yours is not None:  # before anything is asked of it
+            await codex_stop.check(client, {"threadId": client.thread_id})
         key = providers.key(providers.CODEX, client.thread_id)
         if s.resume:
             await self._tell_again(client, told, str(thread.get("path") or ""))
@@ -359,14 +389,21 @@ class CodexEngine(Engine):
         except Refused as e:
             if HAS_A_WRITER in str(e):
                 return None
+            if NOTHING_SAVED[0] in str(e):
+                raise ConversationGone("Codex has nothing saved of this session.") from e
             raise
 
     @staticmethod
     async def _running_elsewhere(client: Any, thread_id: str) -> bool:
         """Whether the session's last turn has no end saved, and a Codex that could be at it is running. One cut off,
         as by a restart of the computer, never gets an end: with nobody at it, it's continued."""
-        result = await client.request("thread/turns/list", {"threadId": thread_id, "limit": 1, "sortDirection": "desc",
-                                                            "itemsView": "notLoaded"})
+        try:
+            result = await client.request("thread/turns/list", {"threadId": thread_id, "limit": 1, "sortDirection": "desc",
+                                                                "itemsView": "notLoaded"})
+        except Refused as e:
+            if NOTHING_SAVED[1] in str(e):
+                return False  # resuming it says what's wrong
+            raise
         data = result.get("data")
         last = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
         if not last or last.get("completedAt") or last.get("status") not in ("inProgress", "interrupted"):
@@ -398,6 +435,8 @@ class CodexEngine(Engine):
         for task in self._asking.values():
             task.cancel()
         self._asking.clear()
+        for stop in self._stops:
+            stop.cancel()
         if self._waits is not None:
             self._waits.set()
         await client.close()
@@ -430,6 +469,11 @@ class CodexEngine(Engine):
         elif method == "turn/completed":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             said.client.turn_id = ""
+            for stop, turn_id in self._stops.items():
+                if turn_id == turn.get("id"):
+                    stop.cancel()  # the turn was stopped while it waited on you: Codex runs nothing of it
+            self._allowed.clear()
+            s.result_id = str(turn.get("id") or "")
             if s.partial.strip():  # a reply cut off, as when you stop it: what it had written stays
                 s.events.append(Event(now, "claude", _line(s.partial), s.partial))
             errors = None
@@ -539,6 +583,39 @@ class CodexEngine(Engine):
 
     # What it asks you ------------------------------------------------------------------------
 
+    async def may_run(self, s: DrivenSession, call: dict) -> str:
+        """agentlens's hook asks, before each tool of a session with always_yours, those of its subagents too. One that's
+        yours waits here for your answer. `call`: as Codex gives it to a hook."""
+        name, given = str(call.get("tool_name") or ""), call.get("tool_input")
+        if name == "apply_patch":
+            return ""  # its `command` is the patch: what's written in a file isn't run
+        try:
+            what = s.always_yours(name, given) if s.always_yours is not None else ""
+        except Exception as e:  # noqa: BLE001 - not known to be fine, so it's yours
+            what = f"something agentlens couldn't check ({type(e).__name__})"
+        if not what:
+            return ""
+        from agentlens.driver import running
+
+        given = given if isinstance(given, dict) else {}
+        command = given.get("command")
+        tool = "Shell" if isinstance(command, str) else name.removeprefix("mcp__").replace("__", ": ")
+        summary = _line(command if isinstance(command, str) else json.dumps(given), 400)
+        task = asyncio.current_task()
+        self._stops[task] = str(call.get("turn_id") or "")
+        try:
+            async with self._one_at_a_time:
+                answer = await s.asks("permission", tool, given, summary, then=running(tool, summary), yours=what)
+        finally:
+            del self._stops[task]
+        if answer.allow:
+            self._allowed.add(str(call.get("tool_use_id") or ""))
+            return ""
+        now = datetime.now(timezone.utc)  # Codex tells nothing of a call that a hook turned down
+        s.events += [Event(now, "tool", f"{tool}: {summary}"), Event(now, "error", DENIED)]
+        s.on_change(s)
+        return answer.message or DENIED
+
     async def _asked(self, s: DrivenSession, said: Said) -> None:
         try:
             async with self._one_at_a_time:
@@ -555,13 +632,17 @@ class CodexEngine(Engine):
         from agentlens.driver import running
 
         if method == "item/commandExecution/requestApproval":
+            if (call := str(p.get("itemId") or "")) and call in self._allowed:
+                self._allowed.discard(call)  # this very call: you've just said yes to it
+                return {"decision": "accept"}
             # What it would run, without the shell Codex starts for it, where Codex says it apart (as the wall).
             actions = [a for a in p.get("commandActions") or [] if isinstance(a, dict) and a.get("command")]
             command = _line(str(actions[0]["command"] if len(actions) == 1 else p.get("command") or ""), 400)
             summary = " · ".join(filter(None, (command, _line(str(p.get("reason") or ""), 200)))) or "a command"
             answer = await s.asks("permission", "Shell", dict(p), summary, then=running("Shell", command))
             offered = p.get("availableDecisions") if isinstance(p.get("availableDecisions"), list) else None
-            always = answer.always and (offered is None or "acceptForSession" in offered)
+            always = (answer.always and (offered is None or "acceptForSession" in offered)
+                      and not (s.always_yours is not None and s.always_yours("Shell", dict(p))))
             return await self._decided(s, said, answer, always)
         if method == "item/fileChange/requestApproval":
             files = [short_path(f, s.cwd) for f in self._changes.get(str(p.get("itemId")), [])]

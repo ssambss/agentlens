@@ -2594,7 +2594,8 @@ class AgentlensApp(App):
         self.decide = None  # what autopilot asks; tests swap in a fake one (None: Sonnet, see DrivenSession)
         self._usage_timer = None  # every usage_minutes, asks /usage if it's due
         self._spend = budget_mod.Spend()
-        self._reported = metrics_mod.Reported(claude_transcripts.replies)  # what tasks handed over used (handoffs)
+        # What tasks handed over used (handoffs), by program.
+        self._reported = {p: metrics_mod.Reported(provider.replies) for p, provider in providers.PROVIDERS.items()}
         self.launch_editor = editor_mod.launch  # tests swap in a recorder
         self._last_key: str | None = None
         self._wall_plan: wall_layout.Plan | None = None  # where the panes are
@@ -2655,7 +2656,9 @@ class AgentlensApp(App):
         self.handoffs: handoffs_mod.Handoffs | None = None
         # The programs agentlens can have do one, each with how (agentlens.workers); tests add stand-ins.
         self._idle_tasks: set[str] = set()  # the sessions of those that ended a turn with nothing asked or reported
-        self.task_drivers = {providers.CLAUDE: workers_mod.Driver(self._open_handoff, self._claude_code_ready)}
+        self.task_drivers = {p: workers_mod.Driver(
+            partial(self._open_handoff, runtime=p), self._claude_code_ready if p == providers.CLAUDE
+            else partial(self._other_ready, p), names_it=p != providers.CLAUDE) for p in providers.PROVIDERS}
         # Where the decisions screen (b) finds its cards besides the sessions' own: each gives cards of a kind of
         # its own (decisions.KINDS), to list among them by when they came. One whose cards change calls cards_changed.
         self.card_sources: list[Callable[[], Iterable[decisions_mod.Card]]] = []
@@ -3578,6 +3581,13 @@ class AgentlensApp(App):
         """The tools of the session whose token that is, while it's open here; None if it's no session's."""
         return next((d.toolset for d in self.driven.values() if d.tools_token
                      and hmac.compare_digest(d.tools_token.encode(), token.encode())), None)
+
+    async def _may_run(self, token: str, call: dict) -> str:
+        """Why a tool call of the session whose token that is may not run, empty if it may: its engine asks you, if it's
+        yours to allow (workers.delivery)."""
+        driven = next((d for d in self.driven.values() if d.tools_token
+                       and hmac.compare_digest(d.tools_token.encode(), token.encode())), None)
+        return "agentlens has closed this session." if driven is None else await driven.engine.may_run(driven, call)
 
     def _names_of(self, key: str) -> list[str]:
         """What another session's Claude can call the session at `key` to message it."""
@@ -4660,11 +4670,11 @@ class AgentlensApp(App):
         self.exchanges.left(driven.key, "stopped", gone=False)
 
     def _claude_code_stopped(self, driven: DrivenSession, cut_off: bool, yours: bool, reply: str, why: str) -> None:
-        """Claude Code stopped under one of a goal's sessions, which is paused now. A turn that cut off ends as a
+        """Its program stopped under one of a goal's sessions, which is paused now. A turn that cut off ends as a
         failed one: a task's goes to the lead, which can start it again, and the lead's calls you. A task stopped
         between turns isn't at work any more, which its lead hears of."""
         if not cut_off:
-            self.coordinator.left(driven.key, "is paused: its Claude Code stopped")
+            self.coordinator.left(driven.key, f"is paused: its {driven.engine.name} stopped")
             return
         if task_id := self._handed_over(driven.key):
             self.notify(f"{why} Its session is paused, and Decisions ({keys_mod.name('decisions')}) can have it carry "
@@ -4723,7 +4733,8 @@ class AgentlensApp(App):
             project=lambda folder: tasks_mod.preferred(folder, self.config.handoff_workers),
             checkout=lambda brief: tasks_mod.wrong_checkout(brief, self.config.handoff_projects),
             mode=lambda: self.config.default_mode, waits=self._task_waits,
-            turn_limit=lambda: self.config.handoff_turns, used=self._task_used)
+            turn_limit=lambda: self.config.handoff_turns, used=self._task_used,
+            names_it=lambda runtime: runtime in self.task_drivers and self.task_drivers[runtime].names_it)
         try:
             self.handoffs.settle()
         except handoffs_mod.HandoffError as e:
@@ -4738,16 +4749,17 @@ class AgentlensApp(App):
         return self.coordinator.handed.get(found[0].id, "") if found is not None and found[1] is not None else ""
 
     def _cannot_do_tasks(self, runtime: str) -> str:
-        return workers_mod.cannot(runtime, self.task_drivers)
+        return workers_mod.cannot(runtime, self.task_drivers, self.config.drives)
 
     def _task_used(self, runtime: str, sessions: list[str]) -> list[metrics_mod.Used] | None:
-        """What a task's sessions reported their replies used, by model, from their transcripts on this PC: unknown for
-        a program agentlens can't read that of, or once a session's transcript isn't here (not written yet, deleted, on
+        """What a task's sessions reported their replies used, by model, from what their program saved on this PC:
+        unknown for a program agentlens can't read that of, or once a session's isn't here (not written yet, deleted, on
         another machine)."""
-        if runtime != providers.CLAUDE:
+        if runtime not in self._reported:
             return None
-        found = [claude_transcripts.transcripts_of(self.root, session) for session in sessions]
-        return None if not all(found) else self._reported.of(path for paths in found for path in paths)
+        provider = providers.get(runtime)
+        found = [provider.transcripts(self.root, providers.native_id(runtime, session)) for session in sessions]
+        return None if not all(found) else self._reported[runtime].of(path for paths in found for path in paths)
 
     def _claude_code_ready(self) -> str:
         if not self.config.shows(providers.CLAUDE):
@@ -4756,6 +4768,17 @@ class AgentlensApp(App):
         return "" if self._claude() else (
             "Claude Code isn't on this computer's PATH. Where it is can be set in agentlens's settings.")
 
+    def _other_ready(self, runtime: str) -> str:
+        """Why another program than Claude Code can't start on a task just now. agentlens runs its sessions, if it's
+        asked (workers.cannot)."""
+        provider = providers.get(runtime)
+        if why := provider.not_found(self.config.program(runtime)):
+            return why
+        if self._link_tried.is_set() and self.link is None:
+            return (f"{provider.name} can't do a task now: it asks agentlens before each push through 127.0.0.1, and "
+                    "agentlens couldn't listen there. Restart agentlens to try again.")
+        return ""
+
     def _launch_handoff(self, goal: coordinator_mod.Goal, task: coordinator_mod.Task, session_id: str, more: str,
                         runtime: str, by: str) -> str:
         """Opens the session that does a task, in the program it's settled on: that program's driver does it."""
@@ -4763,22 +4786,36 @@ class AgentlensApp(App):
         return driver.open(goal, task, session_id, more, by) if driver is not None else ""
 
     def _open_handoff(self, goal: coordinator_mod.Goal, task: coordinator_mod.Task, session_id: str, more: str,
-                      by: str) -> str:
-        """Claude Code's session for a task handed over, under the id that's kept for it: started on its brief, or,
-        if it has a conversation, going on with that, told `more`. So asking twice can't make two."""
+                      by: str, runtime: str = providers.CLAUDE) -> str:
+        """The session for a task handed over, under the id that's kept for it: started on its brief, or, if it has a
+        conversation, going on with that, told `more`. So asking twice can't make two. A program that names its session
+        itself has its name kept before the brief goes to it: until then there's no conversation."""
         if session_id in {s.session_id for s in self._monitored}:
             return ""  # open somewhere else: two mustn't write to one conversation
-        known = next(iter(self.root.glob(f"*/{session_id}.jsonl")), None) is not None
+        names_it = self.task_drivers[runtime].names_it
+        known = (not session_id.startswith(handoffs_mod.NOT_YET) if names_it
+                 else next(iter(self.root.glob(f"*/{session_id}.jsonl")), None) is not None)
+
+        def began(driven: DrivenSession) -> None:
+            if self.handoffs is None:
+                raise handoffs_mod.HandoffError("Tasks from other programs were turned off meanwhile.")
+            try:
+                self.handoffs.began(self.coordinator.handed[goal.id], session_id, driven.listed_as or "")
+            except handoffs_mod.HandoffError:
+                self.coordinator.keys.pop(driven.key, None)  # not the task's: nothing said to it goes here
+                raise
+            driven.before_first = None  # once: from here on it's the task's
 
         def prepare(driven: DrivenSession) -> None:
             if not known:
                 driven.new_id = session_id
+                driven.before_first = began if names_it else None
             self._coordinate(driven, goal, task)
 
         note, tag = self._from(by) if known else self._from(handoffs_mod.CALLER)
         driven = self.open_driven(
             goal.cwd, prompt=more if known else task.brief, resume=session_id if known else None, mode=goal.mode,
-            title=task.title, focus=False, in_space=goal.space, first_note=note, first_by=tag, prepare=prepare)
+            title=task.title, focus=False, in_space=goal.space, first_note=note, first_by=tag, prepare=prepare, provider=runtime)
         return driven.key if driven is not None else ""
 
     @staticmethod
@@ -4842,13 +4879,13 @@ class AgentlensApp(App):
         return (True, ON_ITS_WORK) if driven.work.outstanding() else (False, "ended a turn with no result · type to go on")
 
     def _task_never_started(self, driven: DrivenSession) -> None:
-        """Claude Code couldn't start for a task's session, so there's no conversation to go on with: the task failed,
-        and can be tried again in a new one."""
+        """Its program couldn't start for a task's session, so there's no conversation to go on with: the task failed,
+        or hasn't begun, and can be tried again in a new one."""
         task_id = self._handed_over(driven.key)
         if not task_id or self.handoffs is None:
             return
         try:
-            self.handoffs.fail(task_id, driven.listed_as or "", driven.error or "Claude Code couldn't start")
+            self.handoffs.fail(task_id, driven.listed_as or "", driven.error or f"{driven.engine.name} couldn't start")
         except handoffs_mod.HandoffError:
             return  # it has another session by now
         self.cards_changed()
@@ -6178,7 +6215,7 @@ class AgentlensApp(App):
         those it runs (agentlens.link)."""
         server = link_mod.LinkServer(link_mod.Host(wall=self._link_wall, usage=self._link_usage,
                                                    command=self._link_command, tasks=self._link_tasks,
-                                                   session_tools=self._tools_for))
+                                                   session_tools=self._tools_for, may_run=self._may_run))
         try:
             await server.start()
         except OSError as e:  # no other machine can see this one's sessions, but this one works as ever

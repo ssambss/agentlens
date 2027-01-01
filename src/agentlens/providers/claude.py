@@ -29,6 +29,16 @@ class ClaudeProvider(Provider):
 
         return ClaudeEngine(**given)
 
+    def transcripts(self, root: Path, native_id: str) -> list[Path]:
+        from agentlens.adapters.claude_transcripts import transcripts_of
+
+        return transcripts_of(root, native_id)
+
+    def replies(self, path: Path) -> dict[str, tuple[str, dict | None]]:
+        from agentlens.adapters.claude_transcripts import replies
+
+        return replies(path)
+
     def ask(self, question: asking.Question, program: str | None = None) -> dict:
         from agentlens.terminal import claude_env
 

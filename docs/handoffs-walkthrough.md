@@ -135,7 +135,8 @@ lead, and a restart, a cancel or a limit while a task runs.
 ## What isn't supported
 
 - **News isn't sent to Codex.** It hears how a task stands when it asks.
-- **Codex can't do a task.** Only Claude Code can, for now. A task that asks for Codex is blocked.
+- **Codex can do a task too**, once agentlens runs its sessions ([how](handoffs.md#when-codex-does-it)). This walkthrough
+  has Claude Code do it.
 - **No program accepts a result or allows a push.** Only you, in agentlens.
 - **The report is the session's own account.** agentlens doesn't run the checks again or compare the files.
 - **What waits for you is known by how it's written.** A push in a script, a git alias or a Makefile isn't seen.

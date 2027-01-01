@@ -1161,6 +1161,7 @@ runs](#codex-sessions-agentlens-runs)).
 | Start or continue a session here | Yes | No | Yes |
 | Type into it, stop its turn | Yes | No | Yes |
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
+| Stop a task's push for you, whatever your rules allow | Yes | No | Yes |
 | Hand it to the background and back | Yes | No | No |
 | Open it in its own program, in this terminal | Yes | No | No |
 | Sessions from your other machines | Yes | No | No |
@@ -1245,6 +1246,9 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   refer to one, as Claude does [Claude Code's](#sessions-you-start-here). Never a Claude Code one's: that isn't
   for Codex to read. Its tools for it come from a server Codex starts for that session alone, `agentlens_session`,
   and your `~/.codex` stays as it is.
+- **Tasks.** With [tasks from other programs](handoffs.md) on, Codex can do them, as Claude Code does, if you
+  pick it. Each push, merge or pull request in one waits for you, whatever your Codex's approvals and rules
+  allow ([how](handoffs.md#when-codex-does-it)).
 - **What it doesn't have.** Plans to approve, Codex's own `/` commands, handing it to the
   background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
   it as for Claude Code's, through your `codex`.

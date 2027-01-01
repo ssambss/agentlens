@@ -26,6 +26,7 @@ USAGE = "usage"
 START = "start"
 MESSAGE = "message"
 APPROVE = "approve"
+STOP = "stop"
 BACKGROUND = "background"
 TERMINAL = "terminal"
 MACHINES = "machines"
@@ -41,6 +42,7 @@ CAPABILITIES = {
     START: "Start or continue a session here",
     MESSAGE: "Type into it, stop its turn",
     APPROVE: "Answer its questions, permission prompts and plans",
+    STOP: "Stop a task's push for you, whatever your rules allow",
     BACKGROUND: "Hand it to the background and back",
     TERMINAL: "Open it in its own program, in this terminal",
     MACHINES: "Sessions from your other machines",
@@ -91,6 +93,21 @@ class Provider:
     def engine(self, **given: Any) -> Engine:
         """What runs one of its sessions in a pane. `given`: what that engine takes."""
         raise ValueError(f"agentlens can't run {self.name}'s sessions")
+
+    def not_found(self, program: str | None) -> str:
+        """Why its program can't be started on this computer, empty if it can be as far as it knows. `program`: the one
+        your settings name, if not the one found."""
+        return ""
+
+    def transcripts(self, root: Path, native_id: str) -> list[Path]:
+        """The files it has saved of a session and its subagents, for what their replies used (`replies`). None: that
+        isn't known. `root`: Claude Code's transcripts."""
+        return []
+
+    def replies(self, path: Path) -> dict[str, tuple[str, dict | None]]:
+        """What each model reply in one of those used, by its id: the model, and its counts as agentlens.metrics.REPORTED
+        names them, None if it gave none."""
+        return {}
 
     def ask(self, question: Question, program: str | None = None) -> dict:
         """Your own program's answer to one question, in the shape asked for. `program`: the one your settings name,

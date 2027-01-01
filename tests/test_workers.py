@@ -99,7 +99,9 @@ def test_a_program_agentlens_only_reads_cant_do_a_task_and_one_given_what_it_tak
     drivers = {"claude": Driver(lambda *a: "pane"), "codex": Driver(lambda *a: "pane")}
     assert workers.cannot("claude", drivers) == ""
     assert workers.cannot("codex", drivers) == ("Codex can't do a task here. agentlens only reads Codex's sessions. Start "
-                                                "or continue one in Codex.")  # though it has a driver
+                                                "or continue one in Codex. Or have agentlens run them, under Other programs in the "
+                                                "settings.")  # though it has a driver
+    assert workers.cannot("codex", drivers, lambda program: program == "codex") == ""
     assert workers.cannot("gemini", drivers) == "agentlens doesn't know a program called gemini, only claude, codex."
     for missing in workers.NEEDS:
         monkeypatch.setitem(providers.PROVIDERS, "codex", replace(CAPABLE, can=CAPABLE.can - {missing}))

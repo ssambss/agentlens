@@ -12,6 +12,7 @@ import threading
 
 PORT, TOKEN = "AGENTLENS_SESSION_PORT", "AGENTLENS_SESSION_TOKEN"
 ROLE = "session"  # in the link's auth (agentlens.link)
+STOP = "stop"  # and that of what asks before each tool call (agentlens.engines.codex_stop)
 LAST_SECONDS = 2.0  # for answers still on their way once the program closes its end
 
 

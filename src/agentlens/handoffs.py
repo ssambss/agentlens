@@ -71,6 +71,8 @@ LINEAR = re.compile(r"[A-Z][A-Z0-9]*-\d+|https://linear\.app/\S+")
 OPTIONS = 7  # answers a question offers to pick from
 CARRY_ON = "agentlens stopped while you were on this task. Carry on from where you were."
 REVIEWED = "Is this result what's wanted?"  # what the record has you asked by, when you send a result back
+# What the record has for a session whose program names it itself, until it has: nothing has been asked of it by then.
+NOT_YET = "unnamed-"
 IN_ITS_SESSION = "(answered in its session)"  # your reply to a question, when you wrote to the session itself
 
 
@@ -212,7 +214,7 @@ class Handoff:
     state: str = QUEUED
     why: str = ""  # what it's blocked on, how it failed, or why it hasn't started
     runtime: str = ""  # the program that does it, settled as its first session starts, and kept: a retry has the same
-    session_id: str = ""  # the session that does it, saved before it starts
+    session_id: str = ""  # the session that does it, saved before it starts, or before it's told anything (NOT_YET)
     earlier_sessions: list[str] = field(default_factory=list)  # the ones that failed
     questions: list[Question] = field(default_factory=list)
     result: Result | None = None
@@ -229,6 +231,11 @@ class Handoff:
     @property
     def folder(self) -> Path:
         return Path(self.brief.repository).expanduser()
+
+    @property
+    def unnamed(self) -> bool:
+        """Its session is starting, or never did: it has been told nothing."""
+        return self.session_id.startswith(NOT_YET)
 
     @property
     def open_question(self) -> Question | None:
@@ -409,7 +416,8 @@ class Handoffs:
     limit). `quota(runtime)` is how much of that program's own plan window is used, None if that isn't known: by
     default the coordinator's reading of Claude Code's five-hour window for Claude Code, and nothing for any other, as
     one program's quota says nothing of another's. `used(runtime, sessions)` is what those sessions of that program
-    reported their replies used (agentlens.metrics), None if that isn't known."""
+    reported their replies used (agentlens.metrics), None if that isn't known. `names_it(runtime)`: that program gives a
+    session its id itself: it's kept as `began` is told it, before the session is told anything."""
 
     def __init__(self, coordinator: Coordinator, *, launch: Callable[[Goal, Task, str, str, str, str], str],
                  send: Callable[[str, str, str], bool], stop: Callable[[str], None], cannot: Callable[[str], str],
@@ -417,12 +425,13 @@ class Handoffs:
                  checkout: Callable[[Brief], str] = lambda brief: "", mode: Callable[[], str] = lambda: "default",
                  waits: Callable[[str], str] = lambda key: "", file: Path | None = None,
                  turn_limit: Callable[[], int] = lambda: 0, quota: Callable[[str], float | None] | None = None,
-                 used: Callable[[str, list[str]], list[Used] | None] = lambda runtime, sessions: None) -> None:
+                 used: Callable[[str, list[str]], list[Used] | None] = lambda runtime, sessions: None,
+                 names_it: Callable[[str], bool] = lambda runtime: False) -> None:
         self.coordinator = coordinator
         self.launch, self.send, self.stop = launch, send, stop
         self.cannot, self.default, self.project, self.checkout = cannot, default, project, checkout
         self.mode, self.waits, self.file = mode, waits, file
-        self.turn_limit, self.used = turn_limit, used
+        self.turn_limit, self.used, self.names_it = turn_limit, used, names_it
         self.quota = quota or (lambda runtime: coordinator.usage() if runtime == providers.CLAUDE else None)
         self.held: set[str] = set()  # tasks that were to start and had no room: they start once there is (tick)
         self._seen: tuple[Any, list[Handoff]] | None = None  # the file as `listed` last read it, and which that was
@@ -577,12 +586,22 @@ class Handoffs:
                 self.held.add(task_id)
                 return handoff
             # Kept before it starts: should agentlens stop right here, the next try continues this session.
-            handoff.runtime, handoff.chosen_by, handoff.session_id = choice.runtime, choice.by, str(uuid.uuid4())
+            handoff.runtime, handoff.chosen_by, handoff.session_id = choice.runtime, choice.by, (
+                NOT_YET if self.names_it(choice.runtime) else "") + str(uuid.uuid4())
             handoff.state, handoff.why = RUNNING, ""
         # The pane of one that failed stays open, as a session of yours: what's said to this task goes to the new one.
         for key in [key for key, (goal_id, _) in self.coordinator.keys.items() if goal_id == handoff.goal_id]:
             del self.coordinator.keys[key]
         return self._launch(handoff, new=True)
+
+    def began(self, task_id: str, before: str, session_id: str) -> Handoff:
+        """The program has named the session that was to start as `before`: from here on that's the one doing it. Called
+        before it's told anything, so of two started for one task, only the first here gets the brief."""
+        with self._changing(task_id) as handoff:
+            if handoff.session_id != before or handoff.state in OVER:
+                raise HandoffError(f"{task_id} has gone on without this session: it isn't to start.")
+            handoff.session_id = session_id
+            return handoff
 
     def pick(self, task_id: str, runtime: str) -> Handoff:
         """You pick the program that does it, over what its brief and your settings say. Empty takes that back. It
@@ -672,7 +691,7 @@ class Handoffs:
     def usage(self, handoff: Handoff) -> list[Used] | None:
         """What its sessions reported their replies used, by model: none yet if it hasn't had one, and None if it
         isn't known, as for a program agentlens can't read that of, or a session not on this computer."""
-        sessions = [s for s in (*handoff.earlier_sessions, handoff.session_id) if s]
+        sessions = [s for s in (*handoff.earlier_sessions, handoff.session_id) if s and not s.startswith(NOT_YET)]
         return self.used(handoff.runtime, sessions) if sessions else []
 
     @staticmethod
@@ -881,10 +900,14 @@ class Handoffs:
             return handoff
 
     def fail(self, task_id: str, session_id: str, why: str) -> Handoff:
-        """Its session can't go on."""
+        """Its session can't go on. One that was told nothing never was: the task hasn't started, and can with any
+        program."""
         with self._changing(task_id) as handoff:
             self._doing(handoff, session_id)
-            if handoff.state not in OVER:
+            if handoff.unnamed and handoff.state not in OVER:
+                handoff.state, handoff.why = BLOCKED, " ".join(str(why or "").split())[:TEXT_CHARS] or "It couldn't start."
+                handoff.session_id = handoff.runtime = handoff.chosen_by = ""
+            elif handoff.state not in OVER:
                 handoff.state, handoff.why = FAILED, " ".join(str(why or "").split())[:LINE_CHARS] or "it didn't say why"
             return handoff
 

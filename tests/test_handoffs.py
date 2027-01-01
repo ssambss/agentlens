@@ -760,7 +760,7 @@ def test_a_file_it_cant_read_says_so_and_the_wall_opens(projects, isolated_home)
     assert json.loads(file.read_text(encoding="utf-8"))["version"] == 9
 
 
-def test_only_claude_code_can_do_one_for_now_and_codex_is_never_swapped_for_it(projects, repo, tmp_path):
+def test_codex_cant_do_one_unless_agentlens_runs_its_sessions_and_is_never_swapped_for_another(projects, repo, tmp_path):
     app, started = app_with(projects, handoffs=True, handoff_projects=[str(tmp_path)])
 
     async def steps(pilot):

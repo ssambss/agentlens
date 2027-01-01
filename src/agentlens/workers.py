@@ -3,11 +3,12 @@
 Who: the program you picked for the task, or that its brief asks for; else the one you picked for its project; else
 your default. `Handoffs.choice` puts them in that order, and says which of them it was. One that can't do it is never
 swapped for another: the task waits for you. What a program can do is its provider's (agentlens.providers), and a
-`Driver` is how agentlens runs one that can. Only Claude Code has one. Nothing here names a program, nor which of them
-hands tasks over, so another takes either side by being given a driver.
+`Driver` is how agentlens runs one that can: each has one. Nothing here names a program, nor which of them hands tasks
+over, so another takes either side once agentlens can do with it what's in NEEDS.
 
 What it's held to: a push, a merge, a pull request and the like stop for you each time, even where your permission
-rules allow them (`delivery`, asked before every tool by driver.DrivenSession.always_yours). Its questions and its
+rules allow them (`delivery`, asked before every tool by driver.DrivenSession.always_yours). How that's done is the
+program's engine's, and one that can't make sure of it doesn't start. Its questions and its
 result go into the task's record through tools of its own (`tools`), so whoever handed it over can read them without
 its conversation. It says who a question is for: one for you can't be answered by that program.
 """
@@ -26,8 +27,9 @@ if TYPE_CHECKING:
     from agentlens.coordinator import Goal, Task
     from agentlens.handoffs import Handoffs
 
-# What a program has to be able to do here to do a task: run in a pane, be told things, and ask you.
-NEEDS = (providers.START, providers.MESSAGE, providers.APPROVE)
+# What a program has to be able to do here to do a task: run in a pane, be told things, ask you, and have what's always
+# yours to allow stop for you.
+NEEDS = (providers.START, providers.MESSAGE, providers.APPROVE, providers.STOP)
 
 # What a choice came from, the first that says one.
 PICKED = "picked"  # you, for this task
@@ -58,21 +60,22 @@ class Choice:
 class Driver:
     """How agentlens has a program do a task. `open(goal, task, session_id, more, by)` opens the session with that id,
     and gives its pane's key, empty if it couldn't (as handoffs.Handoffs says of `launch`). `ready()` says why it can't
-    just now, empty if it can: it isn't installed, say."""
+    just now, empty if it can: it isn't installed, say. `names_it`: the program gives a session its id itself, as it
+    starts (handoffs.NOT_YET)."""
 
     open: Callable[[Goal, Task, str, str, str], str]
     ready: Callable[[], str] = lambda: ""
+    names_it: bool = False
 
 
-def cannot(runtime: str, drivers: Mapping[str, Driver]) -> str:
-    """Why a program can't do a task here, empty if it can."""
-    provider = providers.PROVIDERS.get(runtime)
+def cannot(runtime: str, drivers: Mapping[str, Driver], runs: Callable[[str], bool] = lambda runtime: False) -> str:
+    """Why a program can't do a task here, empty if it can. `runs`: whether you have agentlens run its sessions."""
+    provider = providers.get(runtime, runs=runs(runtime)) if runtime in providers.PROVIDERS else None
     if provider is None:
         return f"agentlens doesn't know a program called {runtime}, only {', '.join(providers.PROVIDERS)}."
     for capability in NEEDS:
         if why := provider.missing(capability):
-            # Having agentlens run its sessions is no way out: a task needs a driver too.
-            return f"{provider.name} can't do a task here. {why.removesuffix(providers.RUN_IT)}"
+            return f"{provider.name} can't do a task here. {why}"
     driver = drivers.get(runtime)
     if driver is None:
         return f"{provider.name} can't do a task here: agentlens has no way to run one in it."

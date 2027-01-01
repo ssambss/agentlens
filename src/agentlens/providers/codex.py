@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from agentlens import asking
 from agentlens.providers.base import (
     APPROVE, BACKGROUND, CHANGES, CONTEXT, HISTORY, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, RUN_IT, START,
-    SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
+    STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +39,22 @@ class CodexProvider(Provider):
         from agentlens.engines.codex import CodexEngine
 
         return CodexEngine(**given)
+
+    def not_found(self, program: str | None) -> str:
+        from agentlens.adapters.codex import find_codex
+        from agentlens.engines.codex import NOT_FOUND
+
+        return "" if program or find_codex() else NOT_FOUND
+
+    def transcripts(self, root: Path, native_id: str) -> list[Path]:
+        from agentlens.adapters.codex_used import transcripts
+
+        return transcripts(native_id)
+
+    def replies(self, path: Path) -> dict[str, tuple[str, dict | None]]:
+        from agentlens.adapters.codex_used import replies
+
+        return replies(path)
 
     def ask(self, question: asking.Question, program: str | None = None) -> dict:
         """On its own default model."""
@@ -85,10 +101,11 @@ PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHAN
     START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
     MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
     APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
+    STOP: _IN_CODEX.format(what="Allow or deny what it does") + RUN_IT,
     BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
     TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
     MACHINES: "Only Claude Code's sessions come from your other machines.",
-}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE}), setting="codex_path",
+}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE, STOP}), setting="codex_path",
     found="codex on your PATH, or the desktop app's",
     about="Codex's come from Codex's own program, which agentlens runs in the background while they're on, and only "
           "then: the ones active in the past day are on the wall. Read only, you go to Codex to type to one or answer "

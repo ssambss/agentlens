@@ -1,8 +1,14 @@
 """Stands in for `codex app-server` running sessions, for agentlens's Codex panes: JSON lines in and out, as Codex
 0.179 speaks them, playing a scripted turn for each message. No model, no sign-in, nothing of ~/.codex.
 
-Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says what it has and does:
-  thread: the id thread/start gives (default thr-new)
+Run as `python codex_stand_in.py <script.json> <log.jsonl> [-c setting=value ...]`. A PreToolUse hook it's given that way is
+listed, trusted if its hash is, and run before each command, as Codex does with onFailure = "block".
+The script says what it has and does:
+  thread: the id thread/start gives (default thr-new; "own": another for each run)
+  gone: true: it has nothing saved of a session to continue
+  hook: what hooks/list says of the hook it was given, over what it would
+  hooks: others it lists
+  features: {name: on} over those it has
   last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
   effort: the thinking effort it has for the session (none: it doesn't say)
   held: a file: while it's there, another Codex has the session open, and it can't be resumed
@@ -24,14 +30,28 @@ Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says wha
 Everything it's sent goes to the log, a JSON line each.
 """
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tomllib
 
 script = json.loads(open(sys.argv[1], encoding="utf-8").read())
 log = open(sys.argv[2], "a", encoding="utf-8")
 thread_id = script.get("thread", "thr-new")
+if thread_id == "own":
+    thread_id = f"thr-{os.getpid()}"
+given = dict(flag.split("=", 1) for flag in sys.argv[4::2])  # what it was started with, by name
+features = {"hooks": True, "unified_exec_tty": given.get("features.unified_exec_tty") != "false", **script.get("features", {})}
+hook: dict = {}
+if "hooks.PreToolUse" in given:
+    (only,) = tomllib.loads(f"x={given['hooks.PreToolUse']}")["x"][0]["hooks"]
+    digest = "sha256:" + hashlib.sha256(json.dumps(only).encode()).hexdigest()
+    state = tomllib.loads(f"x={given.get('hooks.state', '{}')}")["x"].get("flags:0", {})
+    hook = {"key": "flags:0", "eventName": "preToolUse", "command": only["command"], "matcher": None, "async": False,
+            "source": "sessionFlags", "enabled": True, "currentHash": digest,
+            "trustStatus": "trusted" if state.get("trusted_hash") == digest else "untrusted", **script.get("hook", {})}
 turn_id = ""  # the turn under way
 steps: list[dict] = []
 waiting = None  # the id of the request it waits on an answer to, and the step it's for
@@ -68,6 +88,17 @@ def command(cmd: str, status: str = "completed") -> dict:
     return {"type": "commandExecution", "id": f"cmd-{asked}", "command": cmd, "cwd": "D:\\work\\demo",
             "status": status, "exitCode": 0 if status == "completed" else None, "aggregatedOutput": "",
             "commandActions": [{"type": "unknown", "command": cmd}]}
+
+
+def may_run(cmd: str) -> bool:
+    """Whether its hook lets it run a command."""
+    if hook.get("trustStatus") != "trusted" or not hook.get("enabled"):
+        return True
+    shell = ["powershell", "-NoProfile", "-Command"] if sys.platform == "win32" else ["sh", "-c"]
+    done = subprocess.run([*shell, hook["command"]], capture_output=True, input=json.dumps({
+        "session_id": thread_id, "turn_id": turn_id, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+        "tool_input": {"command": cmd}, "tool_use_id": f"cmd-{asked}"}).encode())
+    return done.returncode == 0
 
 
 def call(tool: str | None, given: dict) -> str:
@@ -112,7 +143,15 @@ def play() -> None:
         elif "stream" in step:
             item_started({"type": "agentMessage", "id": f"msg-{turns}", "text": "", "phase": None})
             tell("item/agentMessage/delta", turnId=turn_id, itemId=f"msg-{turns}", delta=step["stream"])
-        elif "run" in step:
+        elif "run" in step or "ask" in step and hook and not step.get("seen"):
+            cmd = step.get("run") or step["ask"]
+            asked += 1
+            if not may_run(cmd):
+                continue  # nothing is told of it
+            if "ask" in step:
+                asked -= 1
+                steps.insert(0, {**step, "seen": True})
+                continue
             item_started(command(step["run"], "inProgress"))
             item_completed(command(step["run"]))
         elif "ask" in step:
@@ -196,6 +235,13 @@ for line in sys.stdin:
     if method == "initialize":
         say({"id": ident, "result": {"userAgent": "stand-in", "codexHome": "", "platformFamily": "windows",
                                      "platformOs": "windows"}})
+    elif method == "hooks/list":
+        say({"id": ident, "result": {"data": [{"cwd": "", "hooks": [*([hook] if hook else []), *script.get("hooks", [])]}]}})
+    elif method == "experimentalFeature/list":
+        say({"id": ident, "result": {"data": [{"name": n, "enabled": on} for n, on in features.items()]}})
+    elif script.get("gone") and method in ("thread/resume", "thread/turns/list"):
+        what = "no rollout found for thread id" if method == "thread/resume" else "thread not loaded:"
+        say({"id": ident, "error": {"code": -32600, "message": f"{what} {params['threadId']}"}})
     elif method == "thread/start":
         say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in",
                                      "reasoningEffort": script.get("effort")}})

@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from agentlens.driver import DrivenSession
 
 
+class ConversationGone(Exception):
+    """The program has nothing saved of the conversation that was to go on."""
+
+
 class ProgramMissing(Exception):
     """The program isn't where agentlens looks for it, so nothing that needs it would start either."""
 
@@ -87,6 +91,11 @@ class Engine:
 
     async def send(self, client: Any, text: str, images: list[PastedImage]) -> None:
         """Your message: a turn starts, or it goes into the one under way."""
+        raise NotImplementedError
+
+    async def may_run(self, session: DrivenSession, call: dict) -> str:
+        """For a program that asks agentlens before each tool call through the link (agentlens.link, role "stop"), in a
+        session with always_yours: why it may not run, or empty if it may. One that's yours waits for your answer."""
         raise NotImplementedError
 
     async def interrupt(self, client: Any) -> None:
