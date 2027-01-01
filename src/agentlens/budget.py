@@ -1,18 +1,23 @@
 """A monthly spending budget, shown like the plan's usage limits.
 
 When a plan no longer includes usage, what's left to watch is what your sessions cost. agentlens
-prices the token counts in your own Claude Code transcripts (every session, subagents included)
-at list prices, and sums the calendar month, from `budget_since` if that is later. It's an
-estimate: the table below is agentlens's own and moves when prices do. Nothing is sent anywhere,
-and only this PC's transcripts are counted: with Claude on other machines, this is this PC's share.
+prices the token counts in what your own programs saved of them (every session, subagents included)
+at list prices, and sums the calendar month, from `budget_since` if that is later. It's one budget for
+all the programs whose sessions you show, each counted by its own provider (Provider.costs): Claude Code's
+transcripts by the table below, Codex's by adapters.codex_prices. It's an estimate: the tables are
+agentlens's own and move when prices do. Nothing is sent anywhere, and only this PC's sessions are counted:
+with other machines, this is this PC's share.
 """
 
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Iterable
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 
+from agentlens import providers
 from agentlens.usage import Window
 
 KEY = "budget"
@@ -123,25 +128,50 @@ class Spend:
     so asking again reads only what's new."""
 
     def __init__(self) -> None:
-        self._files: dict[Path, tuple[tuple[int, int], dict[str, tuple[datetime, float]]]] = {}
+        self._files: dict[str, dict[Path, tuple[tuple[int, int], dict[str, tuple[datetime, float]]]]] = {}
+        self._one_at_a_time = threading.Lock()
+        self.cant: dict[str, str] = {}  # the programs that couldn't be counted in full the last time, and why
 
-    def month(self, root: Path, now: datetime, since: str = "") -> float:
-        start = month_start(now, since)
+    def month(self, root: Path, now: datetime, since: str = "", programs: Iterable[str] = (providers.CLAUDE,)) -> float:
+        return sum(self.by_program(root, now, since, programs).values())
+
+    def by_program(self, root: Path, now: datetime, since: str = "",
+                   programs: Iterable[str] = (providers.CLAUDE,)) -> dict[str, float]:
+        """Each program's, of those that can be counted."""
+        start, found, cant = month_start(now, since), {}, {}
+        with self._one_at_a_time:
+            for program in programs:
+                provider = providers.get(program)
+                paths = provider.written_since(root, start)
+                if paths is None:
+                    cant[program] = provider.missing(providers.BUDGET) or f"agentlens can't read what {provider.name}'s sessions use."
+                    continue
+                try:
+                    found[program] = self._one(provider, paths, start)
+                except RuntimeError as e:
+                    cant[program] = str(e)
+            self.cant = cant
+        return found
+
+    def _one(self, provider: providers.Provider, paths: list[Path], start: datetime) -> float:
+        files = self._files.setdefault(provider.id, {})
         seen: dict[str, float] = {}  # a resumed or forked session repeats replies another transcript has
-        paths = transcripts(root, start)
         for path in paths:
             stamp = _stamp(path)
-            hit = self._files.get(path)
+            hit = files.get(path)
             if stamp is None:
                 continue
             if hit is None or hit[0] != stamp:
-                hit = (stamp, read_costs(path))
-                self._files[path] = hit
+                try:
+                    hit = (stamp, provider.costs(path))
+                except OSError:
+                    continue  # gone since, or not all there yet: it's read the next time
+                files[path] = hit
             for key, (when, cost) in hit[1].items():
                 if when >= start:
                     seen[key] = cost
-        for gone in set(self._files) - set(paths):
-            del self._files[gone]
+        for gone in set(files) - set(paths):
+            del files[gone]
         return sum(seen.values())
 
 

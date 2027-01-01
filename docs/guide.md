@@ -288,7 +288,7 @@ Plan usage counts all of them. Your plan's limits are the same wherever you ask,
 meter shows the newest reading from any of your machines, and the usage view (`U`) says
 which one it's from. While another machine has checked lately, this one doesn't ask: each
 check is a Claude Code session of yours. A monthly budget adds up what each machine's
-sessions cost (`Budget (this PC + mursu)`). The usage view also lists your machines: how
+sessions cost (`Budget (this PC + mursu)`), Codex's too where both have those on. The usage view also lists your machines: how
 many sessions each has open, whether you can type into them, and what each spent.
 
 When a machine can't be reached, the top line says so (`can't reach mursu`), and the usage
@@ -343,7 +343,7 @@ not Claude Code's interface, so a few things work differently; they're in the li
 | `i`, Esc | type in the session's box; leave it |
 | Enter, Shift+Enter | in the box: send the message; start a new line (Alt+Enter and Ctrl+J too) |
 | `/` | in the box: the session's own commands, skills and plugins, and their values (`/model`, `/effort`) |
-| `@` | in the box: your other sessions, for Claude to ask or tell something |
+| `@` | in the box: your other sessions of the same program, for Claude or Codex to ask or tell something |
 | `1` `2` `3` | allow, allow and don't ask again, deny. For a question, pick an option; for a plan, `1` approves and `3` says what to change |
 | `x` | stop the current turn |
 | `p` | [autopilot](#autopilot) for this pane: off, balanced, autonomous, in turn. Back on your setting's, it follows the setting again |
@@ -698,7 +698,8 @@ Codex", "in Codex, on gpt-6-luna". A goal can have both at once.
   over](handoffs.md#when-codex-does-it). If agentlens can't make sure of that, the session isn't started, and the
   lead hears why. What gets past it there gets past it here. A goal's Claude Code sessions follow your permission mode,
   as before.
-- **Its permissions are your Codex's.** The mode you start a goal in is Claude Code's alone.
+- **Its mode is Codex's.** The mode you start the goal in is for its Claude Code sessions. One in Codex starts in the mode
+  you've picked under *New in Codex* in the settings: as your Codex is set up, unless you pick another.
 
 Turning it off starts no more there. Those under way go on, with the stop. The setting is this PC's: Export leaves it
 out. A goal that has had a task started with the setting on isn't read by an agentlens from before it.
@@ -715,6 +716,8 @@ The lead has the same board, limits and autopilot levels, and the goal looks the
   by another* in the settings, under Autopilot and goals, and tell the lead which. The lead's messages to such a task go to
   Anthropic then, and the lead gets only what the task's session writes to it. Each push, merge or pull request in any task
   of this goal waits for you, in either program, on autonomous too.
+- **Its mode is one of Codex's**, for the tasks it starts there: you pick it in the dialog, as for a Codex session. The
+  lead's own is always to read only. A task in Claude Code starts in the mode you last picked for that.
 - **It can only read and ask.** It gets no shell and no way to change a file. It reads with tools of agentlens's own:
   one reads a file, one searches and one lists files, in the goal's folder, its repository and that repository's worktrees,
   and nowhere else. Your MCP servers, apps, Codex's web search and its subagents aren't there for it either, which a lead
@@ -873,7 +876,7 @@ told at first, so one you continue is told anew in its conversation, once, when 
 goal and its sessions aren't told, since they report to the lead, nor are sessions that do a task
 handed over to them. The screen reads the session's whole
 transcript when you open it, so the early notes of a long session are there too, and keeps nothing
-of its own. For a session on another machine, or Codex's, it has what the wall has of the
+of its own. Codex gives a Codex session's. For a session on another machine, it has what the wall has of the
 conversation. It covers one session: work spread over several has a journey in each.
 
 ### Adaptations
@@ -1232,10 +1235,12 @@ runs](#codex-sessions-agentlens-runs)).
 | How full its context window is | Yes | Yes | Yes |
 | The map of its subagents | Yes | Yes | Yes |
 | Your plan's usage | Yes | Yes | Yes |
+| What it costs, in your monthly budget | Yes | Yes | Yes |
 | Start or continue a session here | Yes | No | Yes |
 | Pick its mode and model as you start it | Yes | No | Yes |
 | Type into it, stop its turn | Yes | No | Yes |
 | Its `/` commands and skills, in the box | Yes | No | Yes |
+| Name another session with `@`, for it to ask or tell | Yes | No | Yes |
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
 | Stop a task's push for you, whatever your rules allow | Yes | No | Yes |
 | Lead a goal, reading and asking only | Yes | No | Yes |
@@ -1271,7 +1276,14 @@ the session here or answer it for you.
   date, by itself. Codex's comes from Codex's own program, which asks OpenAI with its own sign-in:
   agentlens never sees that, and never works the limits out from tokens. When Codex doesn't give it,
   the meter says *Codex usage unavailable*, and `U` says why. An old reading is dimmed, with
-  the time it's from. The monthly budget is Claude Code's alone.
+  the time it's from.
+- **Your monthly budget** is one for all the programs you show, beside each one's limits, and `U` says what each
+  program's sessions come to. Codex gives no month's cost (0.180 has only an estimate for one session at a time, which it
+  asks OpenAI for, on some plans), so agentlens works it out as it does Claude Code's: from the tokens Codex
+  saved for each reply, subagents' and its reviewer's too, at OpenAI's standard list prices for its API. A model without one,
+  such as the reviewer, counts as a mid-range one, and a faster, dearer speed you've picked in Codex isn't known, so it counts as
+  standard. It's an estimate, not your bill: on a ChatGPT plan you pay for the plan. Sessions you've archived count, and
+  those you've deleted don't.
 - **Its thinking effort** is the one Codex has set for the session, beside the model when zoomed in.
   Codex has none for some older sessions, and then it's left out.
 - **How full its context is** comes from Codex's own count after each of the model's replies, with the window it
@@ -1291,7 +1303,8 @@ agentlens gets them from Codex's own program, through the interface it has for o
 (`codex app-server`), which Codex calls experimental. agentlens runs one of those in the background
 while Codex is picked, and only then, and asks it for the list of sessions, what's in them and your
 plan's limits, and when you start a session, for the models you can pick. For
-the wall and History it never starts a turn or changes a session. It never changes anything in `~/.codex`
+the wall and History it never starts a turn or changes a session, except to pass on a message you have
+another session send ([below](#codex-sessions-agentlens-runs)). It never changes anything in `~/.codex`
 itself: it reads the files Codex keeps of your sessions there, for what its program doesn't say, such as how full the
 context is. It finds `codex` on your PATH, or the desktop app's in Windows; another can be set under
 *Codex*. If Codex can't be read, agentlens tells you once, says so in the top line, and tries again
@@ -1324,8 +1337,8 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   page to open. `2` allows such a tool for the rest of the session where Codex offers that, never for good.
 - **Plans.** In *Plan first*, or after `/plan`, it writes a plan and stops. Approve it and it starts on it, in the mode
   your Codex is set up in; deny it with a reason and it plans again. `/plan off` ends planning without one.
-- **Commands.** `/` lists them, and your Codex skills. Codex's own commands belong to its terminal, so agentlens has
-  those that mean something in a pane: `/plan`, `/review`, `/compact`, `/model`, `/effort` and `/rename`. A model or
+- **Commands.** `/` lists them, and your Codex skills. Before a session has started here, they're those Codex gave last.
+  Codex's own commands belong to its terminal, so agentlens has those that mean something in a pane: `/plan`, `/review`, `/compact`, `/model`, `/effort` and `/rename`. A model or
   effort you pick holds from your next message on.
 - **The Codex app with the same chat.** Codex lets one program write to a session at a time, and
   its app keeps each chat you've opened there until you quit it, its icon by the clock too. If
@@ -1336,11 +1349,16 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   there again: use one at a time.
 - **Your other Codex sessions.** It can list those paused here, read the end of one's conversation, when you
   refer to one, and start one to message it, as Claude does [Claude Code's](#sessions-you-start-here). Codex's
-  sessions can't message each other by themselves, so agentlens gives them that too: a session sees the others
-  running here and can message one, when you ask or when that one knows something its work depends on. The message
+  sessions have no tool to message each other with, so agentlens gives them that too: a session sees the others,
+  running here or outside agentlens in the past day, and can message one, when you ask or when that one knows something its work depends on. The message
   shows in the other's pane as from that session, not you, and autopilot leaves the turn it starts to you. Never a
-  Claude Code one: what's said there isn't for Codex to read. Its tools for it come from a server Codex starts for that session alone, `agentlens_session`,
-  and your `~/.codex` stays as it is.
+  Claude Code one: what's said there isn't for Codex to read. `@` in the box names one for it: those running, here
+  or outside, and those paused here, which your message starts first, as in [a Claude Code session's
+  box](#sessions-you-start-here). One open in the Codex app or a terminal gets the message through Codex's own queue: the
+  Codex that has it open starts on it between turns, and what it replies comes back to the session that asked, while
+  agentlens stays open. If nothing has it open, the message waits until something does: Codex doesn't tell agentlens
+  which it is. The queue is one of the parts Codex calls experimental. Its tools for it come from
+  a server Codex starts for that session alone, `agentlens_session`, and your `~/.codex` stays as it is.
 - **Tasks.** With [tasks from other programs](handoffs.md) on, Codex can do them, as Claude Code does, if you
   pick it. Each push, merge or pull request in one waits for you, whatever your Codex's approvals and rules
   allow ([how](handoffs.md#when-codex-does-it)).
@@ -1361,13 +1379,17 @@ again on the same conversation. The panes to bring back next time are kept in `o
 beside the settings and apart from Claude Code's, so an agentlens from before this neither brings
 them back as Claude Code's nor loses them.
 
-The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. `agentlens sessions`, the report
-and the other commands for scripting are about Claude Code's only.
+The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. [The commands for
+scripting](#command-line) have Codex's sessions too while it's picked. The report and the others for findings and advice are
+about Claude Code's only.
 
 ## Command line
 
 For scripting: `agentlens sessions`, `session <id>`, and `watch --once` for a plain table.
 `export [FILE]` and `import FILE` take your settings to another PC ([another PC](#spaces-and-settings)).
+They have the programs' sessions you've picked under *Sessions from*, with a column for the program once that's more than
+Claude Code. `watch --once` has Codex's active in the past day, as the wall does. A session goes by the id its own program
+has for it, or the start of it. One that can't be read is said on stderr, and the others still come.
 `sessions` takes `--since 7d` and `--project NAME`. `link` is what another machine's
 agentlens runs over ssh ([your other machines](#your-other-machines)): lines in and out, not
 for you to type. `task` hands the agentlens that's open a task for another session to do, and asks

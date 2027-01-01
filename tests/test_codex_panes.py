@@ -16,7 +16,7 @@ from test_providers import BOTH, make_app, noted, now, pane
 from test_tui import make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
-from agentlens import clipboard, config as config_mod, engines, keys as keys_mod, providers, settings_file
+from agentlens import clipboard, commands, config as config_mod, engines, keys as keys_mod, providers, settings_file
 from agentlens.autopilot import NOTE, Decision
 from agentlens.adapters import codex as codex_mod, codex_programs
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
@@ -578,9 +578,12 @@ def test_n_starts_a_codex_session_in_a_pane_you_type_into(projects, tmp_path):
         assert app.config.driven_sessions == []
         assert [c.name for c in app.command_catalog(driven.key).commands if not c.local] == [  # Codex's, not Claude Code's
             "plan", "review", "compact", "model", "effort", "rename"]
-        assert app.mentionable(driven.key) == []  # naming your other sessions to it is Claude Code's
+        assert app.mentionable(driven.key) == []  # there's no other of Codex's
         hint = plain(pane(app, driven.key).query_one(".composer-hint", Static).content)
-        assert hint.startswith("Type / for commands ·") and "@" not in hint
+        # One that hasn't started here has those too, as Codex gave them last, also the next time agentlens opens.
+        kept = commands.load_cached(commands.cache_path("codex"))
+        assert [c.name for c in kept.commands] == [c.name for c in driven.catalog.commands] and app.catalogs["codex"] == driven.catalog
+        assert hint.startswith("Type / for commands, @ for your other Codex sessions ·")
         assert app.check_action("detach", ()) is True and app.check_action("interrupt", ()) is False
         await closed(app)
 

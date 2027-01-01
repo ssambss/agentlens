@@ -414,7 +414,9 @@ def test_a_sessions_rate_limit_event_moves_only_its_own_providers(projects, no_u
         assert app._five_hour_used() == 0.49  # a goal's limit goes by Claude Code's
         app._rate_limit_seen([Window("five_hour", 0.52)])
         assert app.usages[CODEX].windows["five_hour"].used == 0.91 and app.usage.windows["five_hour"].used == 0.52
-        assert "budget" in app.usage.windows and "budget" not in app.usages[CODEX].windows
+        # One budget for both, beside each one's own limits.
+        await until(pilot, lambda: "budget" in app.usage.windows)
+        assert app.usages[CODEX].windows["budget"] == app.usage.windows["budget"]
 
     run_app(app, steps)
 

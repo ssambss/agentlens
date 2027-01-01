@@ -26,6 +26,8 @@ from agentlens.driver import PAUSED, PERMISSION, WAITING
 from agentlens.engines import codex_stop
 from agentlens.engines.codex import AppServerClient
 from agentlens.session_tools import OUTSIDE, Toolset
+from agentlens.tui import DrivenPane
+from agentlens.tui_driven import Composer, ComposerInput
 
 SERVER = f"mcp__{OUTSIDE}"
 GOAL = "Split the parser in two"
@@ -140,6 +142,50 @@ def test_codex_sessions_list_and_message_each_other_and_no_others(going):  # noq
     at.run(steps)
 
 
+def test_at_in_a_codex_sessions_box_names_your_other_codex_sessions_and_no_others(going):  # noqa: F811
+    at = going({"thread": "own"})
+
+    async def steps():
+        one, two, asleep = (at.app.open_driven(str(at.repo), prompt=text, provider=providers.CODEX)
+                            for text in ("Docs", "Parser", "Cache"))
+        claude = at.app.open_driven(str(at.repo), prompt="Private")
+        await at.until(lambda: all(d.state == WAITING and d.remembered for d in (one, two, asleep)) and claude.connected)
+        await asleep.close()
+        asleep.park(asleep.events)
+        named = at.app.mentionable(one.key)
+        assert [(m.title, m.state, m.key) for m in named] == [
+            ("Parser", two.state, ""), ("Cache", "paused · your message starts it", asleep.key)]
+        box = next(p for p in at.app.screen.query(DrivenPane) if p.session_id == one.key).query_one(Composer)
+        await at.until(lambda: "@ for your other Codex sessions" in str(box.query_one(".composer-hint", Static).content))
+        box.update_menu("ask @pa")
+        box.query_one(ComposerInput).value = "ask @pa"
+        box.query_one(ComposerInput).move_cursor((0, 7))
+        box.update_menu("ask @pa")
+        assert [m.title for m in box.suggestions] == ["Parser"]
+        assert "Codex can ask it" in str(box.query_one(".composer-hint", Static).content)
+        box.close_menu()
+        # Its model is told which session that is and the tool that messages it, and a paused one starts first.
+        at.app.composer_submit(one.key, "Ask @Parser and @Cache about it")
+        await at.until(lambda: asleep.connected and any("about it" in e.detail for e in one.events if e.kind == "claude"))
+        (got,) = [e.detail for e in one.events if e.kind == "claude" and "about it" in e.detail]
+        assert ("(@Parser and @Cache are other Codex sessions of mine on this machine, which you can message by those names "
+                f"with {paused.MESSAGE}.)") in got and "Claude" not in got
+        tool = {t.name: t.handler for t in one.toolset.tools}
+        assert 'Sent to "Cache"' in said(await tool[paused.MESSAGE]({"session": "@Cache", "message": "Hi"}))
+        # Two of one title are told apart by their ids.
+        asleep.title = "Parser"
+        assert {m.called for m in at.app.mentionable(one.key)} == {two.key, asleep.key}
+        assert "Private" in {m.title for m in at.app.mentionable(claude.key)} | {claude.title}
+        assert not {"Docs", "Parser"} & {m.title for m in at.app.mentionable(claude.key)}
+        # With nothing of agentlens listening its tool isn't there, so neither is @.
+        at.app.link, link = None, at.app.link
+        assert at.app.mentionable(one.key) == [] and not at.app.can_mention(one.key)
+        at.app.link = link
+        await at.close()
+
+    at.run(steps)
+
+
 def test_a_codex_session_starts_a_paused_one_to_message_it(going):  # noqa: F811
     first = going({"thread": "own"})
 
@@ -224,7 +270,10 @@ def test_g_offers_which_program_leads(going, shown, offered):  # noqa: F811
             assert pick.display
             pick.value = "codex"
             await at.until(lambda: "A lead Codex" in str(screen.query_one("#new-about", Static).render()))
-            assert not screen.query_one("#new-mode").display
+            mode = screen.query_one("#new-mode", Select)
+            await at.until(lambda: mode.display and mode.value == "codex-own")  # Codex's own modes, for its tasks
+            mode.value = "codex-ask"
+            assert "Each push in one waits for you" in str(screen.query_one("#new-note", Static).render())
         screen.query_one("#new-prompt").text = GOAL
         await at.pilot.pause(0.2)
         screen.query_one("#new-prompt").focus()
@@ -232,7 +281,12 @@ def test_g_offers_which_program_leads(going, shown, offered):  # noqa: F811
         await at.pilot.pause(0.5)
         assert at.app.driven, (at.app.screen, [str(s.render()) for s in screen.query("#new-error")], at.notes)
         (lead,) = at.app.driven.values()
-        assert lead.provider == "codex" and lead.reads_only
+        assert lead.provider == "codex" and lead.reads_only and lead.permission_mode == "default"
+        if len(offered) > 1:
+            (goal,) = at.app.coordinator.goals.values()
+            assert goal.mode == "codex-ask" and at.app._task_mode(goal, "codex") == "codex-ask"
+            assert at.app._task_mode(goal, "claude") == at.app.config.default_mode == "default"
+            assert at.app.config.mode_for("codex") == "codex-ask"  # what the dialog begins with the next time
         await at.until(lambda: lead.state == WAITING)
         assert at.fakes == []
         await at.close()

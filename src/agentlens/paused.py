@@ -56,9 +56,10 @@ OTHER_INSTRUCTIONS = (
     "you can message it. An answer comes as a message later: end your turn rather than wait for it. Message one only when "
     "the user asks you to, or when it knows or is changing something your work depends on, and give it no go-ahead for the "
     "user.")
-OPEN_ABOUT = ("The user's other {name} sessions running in agentlens: each one's title, folder, and whether it's at work. "
+OPEN_ABOUT = ("The user's other {name} sessions running in agentlens, or outside it in the past day: each one's title, folder, "
+              "and whether it's at work. "
               f"{MESSAGE} can message these.")
-MESSAGE_ABOUT = ("Send one of the user's other {name} sessions a message: one that's running in agentlens. It's told which "
+MESSAGE_ABOUT = ("Send one of the user's other {name} sessions a message: one that {open} lists. It's told which "
                  "session it's from. Its answer, if it gives one, comes to you as a message later.")
 OTHER_START_ABOUT = START_ABOUT.replace("SendMessage", MESSAGE)
 OTHER_LIST_ABOUT = ("The user's {name} sessions that agentlens has paused: each one's title, folder, and when it was last "
@@ -107,6 +108,7 @@ class Paused:
     worktree: str = ""
     last: datetime | None = None  # when it was last at work
     doing: str = ""  # for one that's running: "at work", say
+    when: str = ""  # when it gets a message, if not at once
 
 
 @dataclass(frozen=True)
@@ -114,7 +116,8 @@ class Talk:
     """How a session whose program has no way of its own messages your others of that program."""
 
     running: Callable[[], list[Paused]]  # those it can message now
-    send: Callable[[str, str], str]  # to the one at this key, this message: why it couldn't, empty if it could
+    # To the one at this key, this message: why it couldn't, empty if it could.
+    send: Callable[[str, str], str | Awaitable[str]]
     refused: Callable[[str], str] = lambda key: ""  # why that one isn't to be messaged so, a goal's own task say
 
 
@@ -152,7 +155,7 @@ def running(sessions: Sequence[Paused], by: Program) -> str:
     if not sessions:
         return f"No other {by.name} session of the user's is running in agentlens now. {LIST} lists those paused."
     shared = _shared(sessions)
-    return "\n".join([f"The user's other {by.name} sessions running in agentlens. Give {MESSAGE} one's title as it's written "
+    return "\n".join([f"The user's other {by.name} sessions that you can message. Give {MESSAGE} one's title as it's written "
                       "here.", *(f"- {_called(s, shared)}: {s.cwd}; {s.doing}" for s in sessions)])
 
 
@@ -271,9 +274,10 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
             return _text("Say what to send it.", error=True)
         if len(text) > peers.CHARS:
             return _text(f"That's too long: {peers.CHARS:,} characters is the most.", error=True)
-        if why := talk.refused(found.key) or talk.send(found.key, text):
+        why = talk.refused(found.key) or talk.send(found.key, text)
+        if why := why if isinstance(why, str) else await why:
             return _text(why, error=True)
-        return _text(f'Sent to "{found.title}". If it answers, that comes to you as a message: don\'t wait for it.')
+        return _text(f'Sent to "{found.title}".{f" {found.when}" if found.when else ""} If it answers, that comes to you as a message: don\'t wait for it.')
 
     messages = {"type": "integer", "minimum": 1, "maximum": MOST_MESSAGES,
                 "description": f"How many of its last messages to read (default {MESSAGES})"}
@@ -287,7 +291,7 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
             "type": "object", "required": ["session"], "properties": {"session": SESSION}}, start_it))
     if talk is not None:
         made += [Tool(OPEN, OPEN_ABOUT.format(name=by.name), {"type": "object", "properties": {}}, list_running),
-                 Tool(MESSAGE, MESSAGE_ABOUT.format(name=by.name), {
+                 Tool(MESSAGE, MESSAGE_ABOUT.format(name=by.name, open=OPEN), {
                      "type": "object", "required": ["session", "message"],
                      "properties": {"session": {"type": "string", "description":
                                                 f"The session's title as {OPEN} lists it, or its id where it gives one"},

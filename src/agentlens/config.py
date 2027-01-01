@@ -48,7 +48,7 @@ HEADER = """\
 #   isn't picked gives way to Claude Code, or to the one that is. Zoomed in, the meter is always the session's own
 #   program's. This PC's alone: it isn't in an export.
 # budget_dollars: a monthly spending limit, shown in the meter beside the plan's. What your sessions
-#   cost is estimated from this PC's transcripts at list prices; 0 shows no budget.
+#   cost is estimated from what each program you show saved of them on this PC, at list prices; 0 shows no budget.
 # budget_since: the budget counts from this date (YYYY-MM-DD) if it falls in the month; empty counts the whole month.
 # history_days: how far back History (H) goes, by when a session was last active; 0 is all of it.
 # history_keep_days: how long agentlens keeps what it found in a session after Claude Code has

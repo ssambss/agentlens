@@ -6,6 +6,8 @@ matters is on the Rules screen, and what to do about it is advice's job."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from rich.console import Console, Group, RenderableType
 from rich.markup import escape
 from rich.panel import Panel
@@ -214,10 +216,15 @@ def _group_lines(lines: Text, group: FindingGroup) -> None:
         lines.append(f"\n     {note}", style="dim")
 
 
-def sessions_table(rows: list[dict]) -> Table:
+def sessions_table(rows: list[dict], shown: Sequence[str] = (providers.CLAUDE,)) -> Table:
+    """`shown`: the programs whose sessions these are. With more than Claude Code, each row says its own, and has as much of
+    its id as tells it from the others."""
+    apart = list(shown) != [providers.CLAUDE]
+    ids = _short([providers.native_id(providers.of(r["id"]), r["id"]) for r in rows]) if apart else {}
     table = Table(title="Sessions", title_justify="left", header_style="bold")
     for col, justify in [
         ("id", "left"),
+        *([("program", "left")] if apart else []),
         ("started", "left"),
         ("project", "left"),
         ("title", "left"),
@@ -230,7 +237,8 @@ def sessions_table(rows: list[dict]) -> Table:
         table.add_column(col, justify=justify, no_wrap=col != "title")
     for r in sorted(rows, key=lambda r: r["start"], reverse=True):
         table.add_row(
-            r["id"][:8],
+            *([ids[providers.native_id(providers.of(r["id"]), r["id"])], providers.get(providers.of(r["id"])).name]
+              if apart else [r["id"][:8]]),
             f"{r['start'].astimezone():%m-%d %H:%M}",
             r["project"],
             r["title"][:48],
@@ -243,8 +251,18 @@ def sessions_table(rows: list[dict]) -> Table:
     return table
 
 
-def render_sessions(console: Console, rows: list[dict]) -> None:
-    console.print(sessions_table(rows))
+def _short(ids: list[str]) -> dict[str, str]:
+    """Each id cut to its first 8 characters, or as many as no other begins with: Codex's begin with the time."""
+    ordered = sorted(set(ids))
+    def shared(a: str, b: str) -> int:
+        return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+    return {one: one[:max(8, 1 + max((shared(one, other) for other in ordered[max(0, i - 1):i] + ordered[i + 1:i + 2]),
+                                     default=0))] for i, one in enumerate(ordered)}
+
+
+def render_sessions(console: Console, rows: list[dict], shown: Sequence[str] = (providers.CLAUDE,)) -> None:
+    console.print(sessions_table(rows, shown))
 
 
 def session_parts(session: Session, sub_rows: dict[str, dict], findings: list[Finding]) -> list[RenderableType]:

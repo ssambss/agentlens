@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -76,8 +76,6 @@ from agentlens.adapters.claude_transcripts import (
     load_tail,
     recent_transcripts,
     short_path,
-    worked_in,
-    worked_in_named,
 )
 from agentlens.analysis import Analysis
 from agentlens.other_panes import OtherPanes
@@ -729,7 +727,7 @@ class UsageMeter(Static):
             text = Text()  # the meter is off
         elif not app.config.shows(provider):  # one agentlens runs still, of a provider you've since turned off
             text = Text(f"{name} usage off", style="dim")
-        elif providers.get(provider).missing(providers.USAGE):
+        elif providers.get(provider).missing(providers.USAGE) and not app.usages[provider].windows:
             text = Text(f"{name} usage unavailable", style="dim")
         else:
             text = usage_mod.meter(app.usages[provider], datetime.now(timezone.utc), app.meter_colors, name=name,
@@ -2088,7 +2086,9 @@ class JourneyScreen(QuietFocusScreen):
 
     @work(thread=True, exclusive=True, group="journey")
     def _read(self, app: AgentlensApp, session_id: str, feed: list[Event]) -> None:
-        found = journey_mod.read(journey_mod.transcript(app.root, session_id), feed)
+        found = (journey_mod.read(journey_mod.transcript(app.root, session_id), feed)
+                 if (provider := providers.of(session_id)) == providers.CLAUDE
+                 else journey_mod.read(None, feed, app.replies_of(provider, session_id)))
         if not get_current_worker().is_cancelled:
             app.call_from_thread(self.show, found)
 
@@ -2184,7 +2184,8 @@ class UsageScreen(PacedScreen):
             for line in usage.notes:
                 heading = line.strip().endswith("?") or line.startswith("Last ")
                 text.append(line + "\n", style="bold" if heading else "")
-        if app.machines and claude:  # their readings and what they spent are Claude Code's
+        self._spending(text, app)
+        if app.machines:
             text.append("\n\nYour other machines\n", style="bold")
             for machine in app.machines.values():
                 text.append(f"\n{machine.name.ljust(width)}", style="bold")
@@ -2214,6 +2215,23 @@ class UsageScreen(PacedScreen):
             self.query_one("#body", Static).update(text)
         except NoMatches:
             pass
+
+    def _spending(self, text: Text, app: AgentlensApp) -> None:
+        """What each program's sessions on this PC are of the budget, where there's more than one or one isn't counted."""
+        spend, shown = app.spending(), app.config.providers
+        if spend is None or shown == [providers.CLAUDE]:
+            return
+        found, cant = spend
+        text.append("\n\nThe budget, this month on this PC\n", style="bold")
+        width = max(len(providers.get(p).name) for p in shown) + 2
+        for provider in shown:
+            text.append(f"\n{providers.get(provider).name.ljust(width)}", style="bold")
+            if provider in found:
+                text.append(f"${found[provider]:,.2f}")
+            elif provider in cant:
+                text.append(f"not counted: {cant[provider]}", style="dim")
+        text.append("\n\nAn estimate: what its replies used, at list prices for its models. Your plan may well cost you "
+                    "something else.", style="dim")
 
     def _about_other(self, app: AgentlensApp, program: str) -> str:
         """Where a provider's reading besides Claude Code's comes from, and when it's asked again."""
@@ -2622,7 +2640,10 @@ class AgentlensApp(App):
         self._usage_at: datetime | None = self.usage.checked
         self.usage_from = ""
         self._remote_checked: datetime | None = None
-        self._local_spent: float | None = None  # this machine's share of the budget, as last counted
+        # This machine's share of the budget, as last counted, and what each program's sessions are of that.
+        self._local_spent: float | None = None
+        self._spent_in: dict[str, float] = {}
+        self._counting = self._count_again = False
         # Your other machines (the settings' machines), whose sessions show here too, by name. How each
         # connects; tests swap in their own.
         self.machines: dict[str, remote_mod.RemoteMachine] = {}
@@ -2676,6 +2697,8 @@ class AgentlensApp(App):
         self.meter_colors = ("#0178D4", "#FEA62B", "#B93C5B")  # normal, nearly full, full; set from the theme
         # Slash commands for boxes whose session hasn't started, and the models the new-session dialog offers.
         self.catalog = commands_mod.load_cached()
+        self._waiting_for: dict[str, list[peers_mod.Waiting]] = {}  # replies from sessions agentlens doesn't run
+        self.catalogs: dict[str, commands_mod.Catalog] = {}  # the same of each other program's, once it's wanted
         self._asked_claude = ""  # the version of Claude Code last asked for its list: see _check_claude_code
         self._summary_text: Text | None = None
         self._where_text: Text | None = None
@@ -3047,13 +3070,17 @@ class AgentlensApp(App):
             self._forget_old_sessions()
         elif name in ("usage_minutes", "budget_dollars"):
             self._schedule_usage()
-            for provider in self.config.providers if name == "usage_minutes" else [providers.CLAUDE]:
-                if self.usage_on(provider):  # the budget is Claude Code's alone
+            if name == "budget_dollars" and (self.config.usage_minutes > 0 or not self.config.budget_dollars):
+                self._count_spending()  # the plans' limits are as they were
+                self._paint_usage()
+            for provider in self.config.providers:
+                if name == "usage_minutes" and self.usage_on(provider):
                     self.refresh_usage(provider)
         elif name == "usage_provider":
             self._paint_usage()
         elif name in config_mod.of_providers():
             self._providers_changed()
+            self._count_spending()
             self.action_refresh()
         elif name == "keys":
             self._use_keys()
@@ -3237,7 +3264,8 @@ class AgentlensApp(App):
                     if s.session_id not in driven_ids and s.session_id not in hidden]
         sessions += [self._driven_live(d, now) for d in self.driven.values()]
         # Your other machines' (agentlens.remote), under keys of this wall's own.
-        sessions += [s for m in self.machines.values() for s in m.sessions.values() if s.session_id not in hidden]
+        sessions += [s for m in self.machines.values() for s in m.sessions.values()
+                     if s.session_id not in hidden and self.config.shows(s.provider)]
         # The other providers', but those agentlens runs, whose own panes are above.
         sessions += [s for source in self.sources.values() for s in source.sessions if s.session_id not in hidden and s.session_id not in driven_ids]
         self._not_here = {key: box for key, box in self._not_here.items() if any(s.session_id == key for s in sessions)}
@@ -3353,6 +3381,7 @@ class AgentlensApp(App):
             return
         changed = found != source.sessions or not source.current
         source.sessions, source.current, source.error = found, True, ""
+        self._take_replies(found)
         if self.config.shows(providers.CLAUDE) and not self._restored and not self._cant_list:
             return  # the first listing of Claude Code's is under way, and shows these with them
         if changed:
@@ -3391,6 +3420,14 @@ class AgentlensApp(App):
             return list(self._reader(provider).sessions(since))
         except RuntimeError as e:
             self.call_from_thread(self._cant_read, provider, str(e))
+            return []
+
+    def replies_of(self, provider: str, key: str) -> list[tuple[datetime | None, str]]:
+        """All another program's session said, for its journey. Called off the app's thread. None if it can't be read: the
+        wall has the end of it."""
+        try:
+            return self._reader(provider).replies(providers.native_id(provider, key))
+        except RuntimeError:
             return []
 
     def _cant(self, session: LiveSession, capability: str) -> bool:
@@ -3592,17 +3629,23 @@ class AgentlensApp(App):
         do by themselves. `goal_id`: the goal it leads, whose own sessions it messages with message_task."""
         if provider == providers.CLAUDE:
             return None
+        name = providers.get(provider).name
 
         def running() -> list[paused_mod.Paused]:
             return [paused_mod.Paused(d.key, d.known_as or d.title, d.title, d.cwd, d.worktree, doing=
                                       "at work" if d.state in BUSY else "waiting")
                     for d in self.driven.values() if d.provider == provider and d.key != key() and d.connected and d.title
-                    and d.session_id not in self.config.hidden_sessions]
+                    and d.session_id not in self.config.hidden_sessions] + [
+                paused_mod.Paused(s.session_id, s.title, s.title, s.cwd, s.worktree, doing=f"not run by agentlens; {s.state}",
+                                  when=f"It gets it between turns, in the {name} that has it open, or once one has.")
+                for s in self._outside(provider)]
 
-        def send(to: str, text: str) -> str:
+        def send(to: str, text: str) -> str | Awaitable[str]:
             sender = self.driven.get(key())
             if sender is None:
                 return "This session was closed."
+            if to not in self.driven:
+                return self._pass_on(sender, to, text)
             note = peers_mod.note(sender.engine.name, sender.title or "a session")
             return "" if self._send_from(to, text, note, peers_mod.TAG) else "That session has closed."
 
@@ -3612,6 +3655,46 @@ class AgentlensApp(App):
             return f"That's task {role[1].id}, one of your own: use message_task." if own else ""
 
         return paused_mod.Talk(running, send, refused)
+
+    def _outside(self, provider: str) -> list[LiveSession]:
+        """A program's sessions on the wall that agentlens doesn't run, where that program can be given a message for one."""
+        source = self.sources.get(provider)
+        if source is None or source.reader is None or not source.reader.passes_on:
+            return []
+        here = {d.listed_as for d in self.driven.values() if d.listed_as}
+        return [s for s in source.sessions if s.title and s.session_id not in here
+                and s.session_id not in self.config.hidden_sessions]
+
+    async def _pass_on(self, sender: DrivenSession, to: str, text: str) -> str:
+        """A message from a session here to one of its program's that agentlens doesn't run. Why it couldn't, empty if it
+        could. What that one replies comes back to the sender (_take_replies)."""
+        if not any(s.session_id == to for s in self._outside(sender.provider)):
+            return "That session has closed."
+        note, now = peers_mod.note(sender.engine.name, sender.title or "a session", replies=True), datetime.now(timezone.utc)
+        try:
+            await asyncio.to_thread(self._reader(sender.provider).pass_on, providers.native_id(sender.provider, to),
+                                    f"{text}\n\n{note}")
+        except RuntimeError as e:
+            return f"{sender.engine.name} didn't take it: {e}"
+        self._waiting_for.setdefault(to, []).append(peers_mod.Waiting(sender.key, text, now))
+        return ""
+
+    def _take_replies(self, sessions: list[LiveSession]) -> None:
+        """What sessions agentlens doesn't run replied to those here that messaged them, now that their turn has ended."""
+        for s in sessions:
+            if s.session_id not in self._waiting_for or s.state in BUSY:
+                continue
+            left = []
+            for waiting in self._waiting_for.pop(s.session_id):
+                asker = self.driven.get(waiting.asker)
+                if asker is None or asker.provider != s.provider:
+                    continue  # closed meanwhile
+                if (reply := peers_mod.replied(waiting, s.feed)) is None:
+                    left.append(waiting)
+                elif reply:
+                    self._send_from(waiting.asker, reply, peers_mod.note(asker.engine.name, s.title), peers_mod.TAG)
+            if left:
+                self._waiting_for[s.session_id] = left
 
     def _use_lead_tools(self, driven: DrivenSession, goal: coordinator_mod.Goal) -> None:
         """What a goal's lead's program starts with: the board's tools, and what it's held to. Claude Code's options say
@@ -3898,6 +3981,9 @@ class AgentlensApp(App):
             self.coordinator.got_title(key, live.title)
             if driven.catalog is not None and driven.provider == providers.CLAUDE:
                 self._take_catalog(driven.catalog)
+            elif driven.catalog is not None and not driven.reads_only and self.catalogs.get(driven.provider) != driven.catalog:
+                self.catalogs[driven.provider] = driven.catalog
+                commands_mod.save_cached(driven.catalog, commands_mod.cache_path(driven.provider))
             if key in self.driven_space and driven.session_id:
                 # Remember a hand-picked space once Claude Code has given the session its id.
                 space = self.driven_space.pop(key)
@@ -4084,8 +4170,9 @@ class AgentlensApp(App):
                 mentioned = [] if text.strip().startswith("/") else mentions_in(text, self.mentionable(driven.key))
                 asleep = [self.driven[m.key] for m in mentioned if m.key in self.driven]
                 first = asyncio.ensure_future(self._wake(asleep, driven)) if asleep else None
-                self.run_worker(driven.send(text, mention_note(mentioned), first, images=images), group="driven",
-                                exclusive=False)
+                note = mention_note(mentioned, driven.engine.name,
+                                    "" if driven.provider == providers.CLAUDE else peers_mod.MESSAGE)
+                self.run_worker(driven.send(text, note, first, images=images), group="driven", exclusive=False)
         elif p.kind == "question":
             driven.answer(text)
         elif p.kind == "plan":
@@ -4189,12 +4276,13 @@ class AgentlensApp(App):
     def mentionable(self, key: str) -> list[Mention]:
         """The sessions a session's box can name with @: your others that Claude Code lists, which are
         the ones it can message, and the ones paused here, which a message naming them starts. As the
-        wall calls them and in its order. None for another machine's: these aren't its. None for another
-        program's: messaging your sessions is Claude Code's."""
+        wall calls them and in its order. None for another machine's: these aren't its. Another program's has
+        its own program's, those agentlens runs (_others_of_its)."""
         driven = self.driven.get(key)
-        if self.machine_of(key) is not None or providers.of(key) != providers.CLAUDE \
-                or getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE:
+        if self.machine_of(key) is not None:
             return []
+        if (provider := driven.provider if driven is not None else providers.of(key)) != providers.CLAUDE:
+            return self._others_of_its(key, provider) if self.can_mention(key) else []
         own = driven.listed_as if driven is not None else None
         ran_here = {d.listed_as: d for d in self.driven.values() if d.listed_as}
         hidden = {*self.config.hidden_sessions, *self._closing_sessions}
@@ -4214,6 +4302,33 @@ class AgentlensApp(App):
             found.append((d.started, name, Mention(name, d.title or name, where, "paused · your message starts it",
                                                    d.key)))
         return [m for *_, m in sorted(found, key=lambda f: f[:2])]
+
+    def can_mention(self, key: str) -> bool:
+        """Whether @ in the box of another program's session here names its others: agentlens gives those it runs the
+        tool that messages them, and can't where nothing of it listens (agentlens.link)."""
+        driven = self.driven.get(key)
+        provider = driven.provider if driven is not None else providers.of(key)
+        return (self.machine_of(key) is None and not self.provider_of(provider).missing(providers.PEERS)
+                and not (self._link_tried.is_set() and self.link is None))
+
+    def _others_of_its(self, key: str, provider: str) -> list[Mention]:
+        """For @ in another program's session: those its own tool can message, here or outside agentlens, and those paused
+        here."""
+        running = {p.key for p in self._talk(lambda: key, provider).running()}
+        paused = {d.key for d in self._paused_besides(key)}
+        found = [d for d in self.driven.values() if d.key in running | paused and d.title]
+        outside = self._outside(provider)
+        titles = Counter(s.title.casefold() for s in (*found, *outside))
+        now = datetime.now(timezone.utc)
+
+        def mention(s: DrivenSession | LiveSession, key: str, state: str, starts: bool = False) -> tuple[datetime, Mention]:
+            where = " · ".join(part for part in (Path(s.cwd).name, s.worktree) if part)
+            return s.started or now, Mention(s.title, s.title, where, state, key if starts else "",
+                                             key if titles[s.title.casefold()] > 1 else "")
+
+        listed = [mention(d, d.key, "paused · your message starts it" if d.key in paused else d.state, d.key in paused)
+                  for d in found] + [mention(s, s.session_id, s.state) for s in outside if s.session_id != key]
+        return [m for _, m in sorted(listed, key=lambda each: each[0])]
 
     def _take_catalog(self, catalog: commands_mod.Catalog) -> None:
         """A list of models and slash commands from a Claude Code: the app's, for the new-session dialog and boxes
@@ -4241,11 +4356,14 @@ class AgentlensApp(App):
             self._take_catalog(catalog)
 
     def command_catalog(self, key: str) -> commands_mod.Catalog:
-        """The slash commands for a session's box: its own Claude Code's list once it has started."""
+        """The slash commands for a session's box: its own program's list once it has started, until then the one that
+        program gave last."""
         driven = self.typeable(key)
         if driven is not None and getattr(driven, "provider", providers.CLAUDE) != providers.CLAUDE \
                 and driven.catalog is None:
-            return commands_mod.Catalog().with_local()  # it says no slash commands of its own: not Claude Code's
+            if driven.provider not in self.catalogs:
+                self.catalogs[driven.provider] = commands_mod.load_cached(commands_mod.cache_path(driven.provider))
+            return self.catalogs[driven.provider].with_local()
         catalog = driven.catalog if driven is not None and driven.catalog is not None else self.catalog
         return catalog.with_local()
 
@@ -4674,7 +4792,7 @@ class AgentlensApp(App):
             if not result:
                 return
             program = result.get("provider") or providers.CLAUDE
-            self._keep_mode(providers.CLAUDE if result["goal"] else program, result["mode"])
+            self._keep_mode(program, result["mode"])
             if result["goal"]:
                 self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made,
                                                     program=result.get("provider") or providers.CLAUDE))
@@ -4853,6 +4971,11 @@ class AgentlensApp(App):
         elif running:
             driven.call_you(f"from last time, with {counted(len(running), 'task')} running · type to carry on")
 
+    def _task_mode(self, goal: coordinator_mod.Goal, program: str) -> str:
+        """The mode one of a goal's sessions starts in: the goal's, which is its lead's program's. In another program, the
+        one you start that one's in."""
+        return goal.mode if program == goal.program else self.config.mode_for(program)
+
     def _open_task(self, goal: coordinator_mod.Goal, task: coordinator_mod.Task, first: str,
                    model: str | None = None) -> str | None:
         """A session for one of a goal's tasks, beside its lead, with `first` as the lead's first message to it,
@@ -4863,7 +4986,8 @@ class AgentlensApp(App):
                 # Known before it gets its brief, so that what's said of one that stops right then is right.
                 driven.before_first = lambda d: self.coordinator.got_id(d.key, d.listed_as or "")
 
-        driven = self.open_driven(goal.cwd, prompt=first, mode=goal.mode, model=model, title=task.title, focus=False,
+        driven = self.open_driven(goal.cwd, prompt=first, mode=self._task_mode(goal, task.program), model=model,
+                                  title=task.title, focus=False,
                                   in_space=goal.space, first_note=coordinator_mod.NOTE,
                                   first_by=coordinator_mod.COORDINATOR, prepare=prepare, provider=task.program)
         return driven.key if driven is not None else None
@@ -5005,7 +5129,8 @@ class AgentlensApp(App):
 
         note, tag = self._from(by) if known else self._from(handoffs_mod.CALLER)
         driven = self.open_driven(
-            goal.cwd, prompt=more if known else task.brief, resume=session_id if known else None, mode=goal.mode,
+            goal.cwd, prompt=more if known else task.brief, resume=session_id if known else None,
+            mode=self._task_mode(goal, runtime),
             title=task.title, focus=False, in_space=goal.space, first_note=note, first_by=tag, prepare=prepare, provider=runtime)
         return driven.key if driven is not None else ""
 
@@ -5213,13 +5338,22 @@ class AgentlensApp(App):
         """Where the space you're in worked, with none of its sessions open: in the repository it's
         named after, if it is, whatever sessions from other folders you moved into it. Else, as one
         you made in the app has no folder, only those sessions, where they last worked."""
-        for folder in worked_in_named(self.root, self.current_space):
+        for folder in self._worked_in(name=self.current_space):
             if config_mod.repo_name(folder) == self.current_space:
                 repo = config_mod.repo_root(folder)
                 if Path(repo).is_dir():
                     return repo
-        picked = worked_in(self.root, made.sessions) if made else iter(())
+        picked = self._worked_in(made.sessions) if made else iter(())
         return next((f for f in picked if Path(f).is_dir()), "")
+
+    def _worked_in(self, sessions: Iterable[str] = (), name: str = "") -> Iterator[str]:
+        """The folders past sessions worked in, each program's you show in turn: these sessions, by the ids a space keeps,
+        or those in a folder called `name`."""
+        given = list(sessions)
+        for provider in self.config.providers:
+            own = tuple(providers.native_id(provider, s) for s in given if s and providers.of(s) == provider)
+            if own or name:
+                yield from providers.get(provider).worked_in(self.root, own, name)
 
     def action_handoff_focused(self) -> None:
         """Open the selected session in its own program's full interface, in this terminal; quitting it comes back here."""
@@ -5812,7 +5946,7 @@ class AgentlensApp(App):
         session did, from the start of its transcript."""
         if any(config_mod.repo_name(s.cwd) == name for s in self.sessions.values() if s.cwd):
             return True
-        return any(config_mod.repo_name(folder) == name for folder in worked_in_named(self.root, name))
+        return any(config_mod.repo_name(folder) == name for folder in self._worked_in(name=name))
 
     def _update_sidebar(self) -> None:
         try:
@@ -6586,7 +6720,7 @@ class AgentlensApp(App):
 
     @property
     def usage(self) -> usage_mod.Usage:
-        """Claude Code's, which the budget, your other machines and a goal's limits go by."""
+        """Claude Code's, which your other machines' readings are of too."""
         return self.usages[providers.CLAUDE]
 
     @usage.setter
@@ -6610,11 +6744,13 @@ class AgentlensApp(App):
         if self._usage_timer is not None:
             self._usage_timer.stop()
         self._usage_timer = None
-        if any(self.usage_on(provider) for provider in self.config.providers):
+        if self.config.usage_minutes > 0 and (self.config.budget_dollars > 0 or any(
+                self.usage_on(provider) for provider in self.config.providers)):
             self._usage_timer = self.set_interval(self.config.usage_minutes * 60, self._usage_due)
 
     def _usage_due(self) -> None:
         """The timed checks, each provider's by itself. Only asking Claude Code starts a session: the others are asked each time."""
+        self._count_spending()
         for provider in self.config.providers:
             if provider == providers.CLAUDE:
                 self._usage_tick()
@@ -6643,6 +6779,7 @@ class AgentlensApp(App):
         if (provider in self.usage_asking or not self.config.shows(provider)
                 or providers.get(provider).missing(providers.USAGE)):
             return
+        self._count_spending()
         self.usage_asking.add(provider)
         self.usages[provider].asked = datetime.now(timezone.utc)
         if provider == providers.CLAUDE:
@@ -6657,7 +6794,6 @@ class AgentlensApp(App):
 
     def _check_claude(self) -> None:
         self.start_job("usage", "checking your plan usage", paced=True)
-        self._ask_budgets()
         self._check_usage()
 
     def _check_plan(self, provider: str) -> None:
@@ -6681,7 +6817,8 @@ class AgentlensApp(App):
         self._usage_asked(provider)
         usage.error = error  # what it said before stays, and is dimmed once it's been failing for a while
         if windows is not None:
-            usage.windows = {w.key: w for w in windows}
+            usage.windows = {**{k: w for k, w in usage.windows.items() if k == budget_mod.KEY},
+                             **{w.key: w for w in windows}}
             usage.checked, usage.notes, usage.last_run = datetime.now(timezone.utc), notes, False
             usage_mod.save_cached(usage, usage_mod.cache_path(provider))
         self._paint_usage()
@@ -6690,34 +6827,28 @@ class AgentlensApp(App):
     def _check_usage(self) -> None:
         now = datetime.now(timezone.utc)
         started = time.perf_counter()
-        spent = (self._spend.month(self.root, now, self.config.budget_since)
-                 if self.config.budget_dollars > 0 else None)
         try:
             text = usage_mod.run_probe(self._claude())
         except RuntimeError as e:
-            self.call_from_thread(self._usage_ready, None, [], str(e), now, spent)
+            self.call_from_thread(self._usage_ready, None, [], str(e), now)
             return
         finally:
             if not self._usage_timed:
                 self._usage_timed = True
                 timings.mark(f"usage check answered, after {time.perf_counter() - started:.2f}s")
         windows, notes = usage_mod.parse_usage_text(text, now)
-        self.call_from_thread(self._usage_ready, windows, notes, "", now, spent)
+        self.call_from_thread(self._usage_ready, windows, notes, "", now)
 
     def _usage_ready(self, windows: list[usage_mod.Window] | None, notes: list[str], error: str,
-                     now: datetime, spent: float | None = None) -> None:
-        """`spent`: what this machine's sessions cost this month, counted for the budget; None with no budget."""
+                     now: datetime) -> None:
         self._usage_asked(providers.CLAUDE)
         if not self.config.shows(providers.CLAUDE):
             return  # turned off since it was asked
         self.usage.error = error
-        self._local_spent = spent
-        budget = self._show_budget(now)
         if windows is not None:
             self.usage.checked, self.usage.notes, self.usage.last_run = now, notes, False
             self.usage_from, self._usage_at = "", now
             self._set_plan_windows(windows)
-        if budget is not None or windows is not None:
             usage_mod.save_cached(self.usage)
         self._paint_usage()
 
@@ -6762,19 +6893,62 @@ class AgentlensApp(App):
         usage_mod.save_cached(self.usage)
         self._paint_usage()
 
+    def _count_spending(self) -> None:
+        """Count what your sessions cost this month, for the budget, if you have one: here, and on your other machines. Only
+        the programs' whose sessions you picked."""
+        if self.config.budget_dollars <= 0:
+            self._show_budget(datetime.now(timezone.utc))  # gone from the meter
+            return
+        if self._counting:
+            self._count_again = True  # what you've changed meanwhile isn't in that one
+            return
+        self._counting, self._count_again = True, False
+        self._ask_budgets()
+        self.run_worker(partial(self._read_spending, tuple(self.config.providers), self.config.budget_since), thread=True,
+                        group="budget")
+
+    def _read_spending(self, programs: tuple[str, ...], since: str) -> None:
+        now = datetime.now(timezone.utc)
+        found: dict[str, float] | None = None
+        try:
+            found = self._spend.by_program(self.root, now, since, programs)
+        finally:
+            if self.is_running:
+                self.call_from_thread(self._spending_read, found, programs, now)
+
+    def _spending_read(self, found: dict[str, float] | None, programs: tuple[str, ...], now: datetime) -> None:
+        self._counting = False
+        if self._count_again or programs != tuple(self.config.providers):
+            self._count_spending()
+            return
+        if found is not None:
+            self._spent_in, self._local_spent = found, sum(found.values())
+            if self._show_budget(now) is not None:
+                for provider in self.config.providers:
+                    usage_mod.save_cached(self.usages[provider], usage_mod.cache_path(provider))
+            self._paint_usage()
+
+    def spending(self) -> tuple[dict[str, float], dict[str, str]] | None:
+        """What each program's sessions here cost this month, and why one isn't counted; None with no budget, or before
+        it's been counted."""
+        if self.config.budget_dollars <= 0 or self._local_spent is None:
+            return None
+        return self._spent_in, self._spend.cant
+
     def _ask_budgets(self) -> None:
         """Ask your other machines what their sessions cost this month: the budget is for all of them."""
         if self.config.budget_dollars > 0:
             for machine in self.machines.values():
-                machine.send({"type": "budget?", "since": self.config.budget_since})
+                machine.send({"type": "budget?", "since": self.config.budget_since, "programs": self.config.providers})
 
     def _show_budget(self, now: datetime) -> usage_mod.Window | None:
         """The budget's window, from this machine's spending and what your other machines last said of theirs,
-        in the meter; None with no budget set."""
+        in the meter; None with no budget set. It's one for all the programs you show: beside each one's limits."""
         limit = self.config.budget_dollars
         if limit <= 0 or self._local_spent is None:
             if limit <= 0:
-                self.usage.windows.pop(budget_mod.KEY, None)
+                for usage in self.usages.values():
+                    usage.windows.pop(budget_mod.KEY, None)
             return None
         start = budget_mod.month_start(now, self.config.budget_since)
         shares = [(m.name, float(m.budget.get("spent") or 0.0)) for m in self.machines.values()
@@ -6782,7 +6956,8 @@ class AgentlensApp(App):
                   and (s := link_mod._at(m.budget.get("start"))) is not None and abs(s - start) < timedelta(hours=36)]
         label = "Budget (" + " + ".join(["this PC", *(name for name, _ in shares)]) + ")"
         window = budget_mod.window(self._local_spent + sum(spent for _, spent in shares), limit, now, label=label)
-        self.usage.merge([window])
+        for provider in self.config.providers:
+            self.usages[provider].merge([window])
         return window
 
     def _paint_usage(self) -> None:
@@ -7075,8 +7250,8 @@ class AgentlensApp(App):
         return int(printed) if printed.isdigit() else 0
 
     def transcript_id(self, session: LiveSession) -> str:
-        """What the session's transcript here is called; "" for one that has none here."""
-        if session.machine or session.provider != providers.CLAUDE:
+        """What the session goes by where its program has it saved here; "" for one that has none here."""
+        if session.machine or session.provider != providers.CLAUDE and not self.config.shows(session.provider):
             return ""
         driven = self.driven.get(session.session_id)
         return (driven.session_id or "") if driven is not None else session.session_id

@@ -38,8 +38,9 @@ workers.py  who does such a task, the tools its session asks and reports with, a
 handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accept, send back or let go on
 tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
 tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
+budget.py   what your sessions cost this month, by each provider's own count and list prices (adapters/codex_prices.py)
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
-peers.py    a message from one of your sessions to another, for programs whose sessions can't by themselves (Codex's)
+peers.py    a message from one of your sessions to another, for programs whose sessions have no tool for it (Codex's)
 reading.py  the tools a goal's lead reads the repository with, where its program has none that only read (Codex)
 session_tools.py  the tools agentlens gives a session it runs (the board's, paused.py's, workers.py's), described
             once: in this process for Claude Code, and for any other program through an MCP server it starts,

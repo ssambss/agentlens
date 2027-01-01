@@ -314,12 +314,12 @@ def transcript_replies(path: Path) -> Iterator[tuple[datetime | None, str]]:
                     yield at, block["text"]
 
 
-def read(path: Path | None, feed: Sequence[Event] = ()) -> list[Work]:
-    """A session's journey: from its transcript, if there's one here, and from its conversation as the wall has it, for
-    a program or a machine whose transcripts aren't here, for a reply that isn't written yet and for what was said
+def read(path: Path | None, feed: Sequence[Event] = (), said: Iterable[tuple[datetime | None, str]] = ()) -> list[Work]:
+    """A session's journey: from its transcript, if there's one here, or what its own program says it `said`, and from its
+    conversation as the wall has it, for a machine whose transcripts aren't here, for a reply that isn't written yet and for what was said
     before a /clear, which starts a new transcript. Where you left off comes first, until
     the session gets another message. `feed` is all it has, tool calls too: it may start after that message."""
-    replies: list[tuple[datetime | None, str]] = []
+    replies: list[tuple[datetime | None, str]] = list(said)
     if path is not None:
         try:
             replies = list(transcript_replies(path))

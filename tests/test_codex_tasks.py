@@ -56,6 +56,8 @@ class Tries(Try):
 class _Nothing:
     """Codex's saved sessions, for the wall: none."""
 
+    passes_on = False
+
     def recent(self, since):
         return []
 

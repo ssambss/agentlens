@@ -17,7 +17,7 @@ from test_session_tools import run
 from test_tui import entry, make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
-from agentlens import autopilot, learned, noticing, providers, workers
+from agentlens import autopilot, cli, learned, noticing, providers, workers
 from agentlens import config as config_mod
 from agentlens.adapters import Conversation, Reader
 from agentlens.adapters.codex import Codex, CodexError
@@ -29,7 +29,7 @@ from agentlens.handoffs import BLOCKED, NOT_YET
 from agentlens.learned import Case, Rule
 from agentlens.model import TURN_ENDED, AgentRun, Event, Reading, Session
 from agentlens.providers.base import (
-    APPROVE, BACKGROUND, COMMANDS, CONTEXT, HISTORY, LIVE_STATE, MESSAGE, PICK, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
+    APPROVE, BACKGROUND, BUDGET, COMMANDS, CONTEXT, HISTORY, LIVE_STATE, MESSAGE, PEERS, PICK, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
 )
 from agentlens.tui import AgentlensApp, SessionPane
 from agentlens.tui_driven import NewSessionScreen
@@ -151,6 +151,15 @@ class OtherProvider(Provider):
     def engine(self, **given):
         return OtherEngine(**given)
 
+    def written_since(self, root, since):
+        return [Path(__file__)]
+
+    def costs(self, path):
+        return {"r-1": (datetime.now(timezone.utc), 12.0), "old": (datetime(2026, 1, 1, tzinfo=timezone.utc), 5.0)}
+
+    def worked_in(self, root, native_ids=(), name=""):
+        return iter([OtherReader.cwd] if "s-1" in native_ids else [])
+
     def in_terminal(self, program, native_id):
         return ["other", "open", native_id]
 
@@ -181,8 +190,8 @@ servers: list = []  # the MCP server each of its sessions was given for agentlen
 def other(monkeypatch):
     away.clear(), names.clear(), told.clear(), ran.clear(), asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
     monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
-        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE, CONTEXT, SUBAGENTS, TERMINAL}),
-        runs=frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, BACKGROUND}),
+        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE, BUDGET, CONTEXT, SUBAGENTS, TERMINAL}),
+        runs=frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, PEERS, APPROVE, STOP, BACKGROUND}),
         modes={"o-own": "As Other is set up", "o-look": "Look only"},
         about="Other's come from Other."))
 
@@ -472,6 +481,47 @@ def test_what_a_session_of_its_said_is_read_by_its_own_program_alone(monkeypatch
     assert "Tune it" in asked[-1][0].text and asked[-1][0].thorough and OtherReader.made[-1].closed
 
 
+def test_what_its_sessions_cost_is_in_the_one_budget_and_the_commands_for_scripting_have_them(projects, isolated_home, capsys):
+    make_projects(projects)
+    app = app_with(projects, [OTHER], usage_minutes=5, budget_dollars=100.0)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "budget" in app.usages[OTHER].windows)
+        assert app.usages[OTHER].windows["budget"].detail == "$12/$100"
+        assert list(app._worked_in(["other-s-1"])) == [OtherReader.cwd]
+        assert app.replies_of(OTHER, "other-s-1")[0][1] == "Tuned."  # its journey
+
+    run_app(app, steps)
+    config_mod.save(config_mod.Config(path=isolated_home / "config.yaml", providers=[OTHER]))
+    for command in (["sessions"], ["session", "s-1"], ["watch", "--once"]):
+        assert cli.main([*command, "--root", str(projects)]) == 0
+        assert "Other" in capsys.readouterr().out and OtherReader.made[-1].closed
+
+
+def test_at_names_its_other_sessions_and_its_model_is_told_how_to_message_them(projects, tmp_path):
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER])
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: app.link is not None)
+        names.append("s-1")  # the one on the wall already
+        one, two = (app.open_driven(str(tmp_path), prompt=text, provider=OTHER) for text in ("Docs", "Parser"))
+        await until(pilot, lambda: one.state == WAITING and two.state == WAITING)
+        assert [m.title for m in app.mentionable(one.key)] == ["Parser"]
+        # Those outside agentlens too, if its program takes messages for them.
+        outside = [s.title for s in app.sources[OTHER].sessions]
+        app.sources[OTHER].reader.passes_on = True
+        assert outside and {m.title for m in app.mentionable(one.key)} == {"Parser", *outside}
+        app.sources[OTHER].reader.passes_on = False
+        app.composer_submit(one.key, "ask @Parser")
+        await until(pilot, lambda: any("with message_session.)" in e.text for e in one.events))
+        assert "another of my Other sessions" in one.events[-1].text
+        provider = providers.PROVIDERS[OTHER]  # one whose sessions can't be given that has no @
+        providers.PROVIDERS[OTHER] = replace(provider, runs=provider.runs - {PEERS})
+        assert app.mentionable(one.key) == []
+
+    run_app(app, steps)
+
+
 def test_a_provider_with_none_of_it_says_so():
     bare = Provider("bare", "Bare", "Bare")
     for wanted in (lambda: bare.reader(None, Path()), lambda: bare.ask(None), lambda: bare.in_terminal(None, "s"),
@@ -482,3 +532,4 @@ def test_a_provider_with_none_of_it_says_so():
     with pytest.raises(ValueError, match="Bare"):
         bare.engine()
     assert bare.place("D:\\work") == "" and bare.missing(WALL)
+    assert bare.written_since(Path(), datetime.now()) is None and list(bare.worked_in(Path(), ("s",), "work")) == []

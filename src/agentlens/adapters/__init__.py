@@ -29,6 +29,8 @@ class Reader:
     """Each raises RuntimeError, saying why, if the provider can't be read. All of them block: they're called off the
     app's thread, more than one at a time."""
 
+    passes_on = False  # whether it can give a session agentlens doesn't run a message (pass_on)
+
     def recent(self, since: datetime) -> list[Reading]:
         """The sessions active since then, as the wall shows them: the end of each conversation."""
         raise NotImplementedError
@@ -39,6 +41,15 @@ class Reader:
 
     def conversation(self, native_id: str) -> Reading:
         """One session as the wall shows it, by the provider's own id: what a pane that continues it begins with."""
+        raise NotImplementedError
+
+    def replies(self, native_id: str) -> list[tuple[datetime | None, str]]:
+        """All it said in one session, with when: more than `conversation` has of a long one."""
+        return [(e.at, e.detail or e.text) for e in self.conversation(native_id).feed if e.kind == "claude"]
+
+    def pass_on(self, native_id: str, text: str) -> None:
+        """Give a session that agentlens doesn't run a message from another of yours, for whichever of its programs has it
+        open, or will, to start a turn on."""
         raise NotImplementedError
 
     def whole(self, since: datetime, skip: Callable[[str], bool] = lambda cwd: False) -> Iterator[Conversation]:

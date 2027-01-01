@@ -6,6 +6,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from datetime import datetime
     from pathlib import Path
 
     from agentlens.adapters import Reader
@@ -33,6 +35,8 @@ TERMINAL = "terminal"
 PICK = "pick"
 COMMANDS = "commands"
 MACHINES = "machines"
+BUDGET = "budget"
+PEERS = "peers"
 CAPABILITIES = {
     WALL: "Sessions on the wall",
     HISTORY: "Past sessions in History",
@@ -42,10 +46,12 @@ CAPABILITIES = {
     CONTEXT: "How full its context window is",
     SUBAGENTS: "The map of its subagents",
     USAGE: "Your plan's usage",
+    BUDGET: "What it costs, in your monthly budget",
     START: "Start or continue a session here",
     PICK: "Pick its mode and model as you start it",
     MESSAGE: "Type into it, stop its turn",
     COMMANDS: "Its `/` commands and skills, in the box",
+    PEERS: "Name another session with `@`, for it to ask or tell",
     APPROVE: "Answer its questions, permission prompts and plans",
     STOP: "Stop a task's push for you, whatever your rules allow",
     LEAD: "Lead a goal, reading and asking only",
@@ -117,6 +123,23 @@ class Provider:
         """What each model reply in one of those used, by its id: the model, and its counts as agentlens.metrics.REPORTED
         names them, None if it gave none."""
         return {}
+
+    # What its sessions on this computer cost, for the monthly budget (agentlens.budget).
+
+    def written_since(self, root: Path, since: datetime) -> list[Path] | None:
+        """The files of all its sessions and subagents written to since then. None: agentlens can't count what its
+        sessions cost. `root`: Claude Code's transcripts."""
+        return None
+
+    def costs(self, path: Path) -> dict[str, tuple[datetime, float]]:
+        """When each model reply in one of those was, and what it would cost in dollars at its company's list prices, by
+        its id: one copied into another session counts once. Raises RuntimeError with why it can't be read here."""
+        return {}
+
+    def worked_in(self, root: Path, native_ids: tuple[str, ...] = (), name: str = "") -> Iterator[str]:
+        """The folders its past sessions worked in, the last active first: of those whose ids start with one of these, or
+        those in a folder called `name` or under one."""
+        return iter(())
 
     def in_terminal(self, program: str | None, native_id: str) -> list[str]:
         """The command that opens a session in its own program's full interface, in this terminal. Raises RuntimeError

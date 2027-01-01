@@ -5,27 +5,29 @@ stand-in (codex_stand_in.py), and then the same on the real Codex with a scripte
 import asyncio
 import json
 import sys
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from codex_records import FakeServer, conversation, entry, ran, thread, turn
+from codex_records import FakeServer, conversation, entry, ran, said as says, thread, turn, you
 from conftest import plain
 from real_codex import CODEX, RealCodex, call, needs_codex, run
-from test_codex_panes import StandIn, driving_app, replied, said, session, settle
+from test_codex_panes import StandIn, closed, driving_app, replied, said, session, settle, wall_app
+from test_coordinator import said as said_by
 from test_providers import now, pane
 from test_tui import make_projects, run_app, until
 from textual.widgets import Select, Static
 
-from agentlens import config as config_mod, providers
-from agentlens.adapters.codex import Codex
+from agentlens import config as config_mod, coordinator, paused, peers, providers
+from agentlens.adapters.codex import Codex, CodexError
 from agentlens.adapters.codex_used import TAIL_BYTES, context
 from agentlens.driver import APPROVAL, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
 from agentlens.engines import codex_asks
 from agentlens.engines.codex import GO_AHEAD, CodexEngine
 from agentlens.engines.codex_commands import NOT_WRITING
 from agentlens.live import from_reading
-from agentlens.model import APPROVED, SENT_BACK
+from agentlens.model import APPROVED, SENT_BACK, Event
 from agentlens.other_panes import OtherPanes
 from agentlens.providers.codex import ASK, MODES, OWN_MODE, PLAN, READ_ONLY, REVIEWED
 from agentlens.tui_driven import NewSessionScreen, as_live
@@ -492,6 +494,89 @@ for line in sys.stdin:
 def with_server(root: Path) -> str:
     (root / "notes.py").write_text(SERVER, encoding="utf-8")
     return f'[mcp_servers.notes]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps([str(root / "notes.py")])}\n'
+
+
+# A message for one that agentlens doesn't run ------------------------------------------------------------------
+
+
+def test_a_reply_is_the_last_thing_said_in_the_turn_the_message_started():
+    at = datetime.now(timezone.utc)
+    waiting = peers.Waiting("codex-a", "Which cache?", at)
+    asked = Event(at, "you", "Which cache?", "Which cache?", tag=peers.TAG)
+    before, first, last = (Event(at, "claude", t, t) for t in ("Earlier.", "Looking.", "The disk one."))
+    assert peers.replied(waiting, [before]) is None
+    assert peers.replied(waiting, [before, asked, first, last, Event(at, "you", "And now?"), before]) == "The disk one."
+    assert peers.replied(waiting, [before, asked]) == ""  # it was stopped, say
+    assert peers.replied(waiting, [replace(asked, at=at - timedelta(hours=1)), last]) is None  # the same, asked before
+    note = peers.note("Codex", "Docs", replies=True)
+    assert peers.MESSAGE not in note and coordinator.said_by_it(f"Which cache?\n\n{note}") == (peers.TAG, "Which cache?")
+
+
+def test_a_session_agentlens_doesnt_run_is_messaged_and_its_reply_comes_back(projects, tmp_path):
+    app, _ = wall_app(projects, tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "codex-thr-wall" in app.sessions)
+        mine = app.open_driven(str(tmp_path), prompt="Docs", provider="codex")
+        await until(pilot, lambda: mine.state == WAITING)
+        (named,) = app.mentionable(mine.key)
+        assert (named.title, named.key) == ("fix the build", "")
+        tool = {t.name: t.handler for t in mine.toolset.tools}
+        assert "not run by agentlens" in said_by(await tool[paused.OPEN]({}))
+        server = app.sources["codex"].reader._connect
+        real, given = server.call, []
+
+        def call(method, params):
+            if method != "thread/queue/add":
+                return real(method, params)
+            given.append(params)
+            return {"queuedSubmission": {}}
+
+        server.call = call
+        sent = said_by(await tool[paused.MESSAGE]({"session": "fix the build", "message": "Which cache?"}))
+        assert sent.startswith('Sent to "fix the build". It gets it between turns, in the Codex that has it open')
+        (params,) = given
+        text = params["input"][0]["text"]
+        assert params["threadId"] == "thr-wall" and text == f"Which cache?\n\n{peers.note('Codex', mine.title, replies=True)}"
+        # Its Codex takes it and replies: that goes to the one that asked, once the turn has ended.
+        at = datetime.now(timezone.utc)
+        record, turns, entries = server.threads["thr-wall"]
+        turns.append(turn("t-2", at, None, "inProgress"))
+        entries += [entry(you(text), "t-2", at), entry(says("The disk one."), "t-2", at)]
+        record["updatedAt"] += 5000
+        app.action_refresh()
+        await until(pilot, lambda: app.sessions["codex-thr-wall"].state == WORKING)
+        assert not any(e.tag == peers.TAG for e in mine.events)
+        turns[-1] = turn("t-2", at, at)
+        record["updatedAt"] += 5
+        app.action_refresh()
+        await until(pilot, lambda: any(e.tag == peers.TAG and e.text == "The disk one." for e in mine.events))
+        assert app._waiting_for == {}
+        server.call = lambda method, params: (_ for _ in ()).throw(CodexError("too old")) if "queue" in method else real(method, params)
+        assert "Codex didn't take it: too old" in said_by(await tool[paused.MESSAGE]({"session": "fix the build", "message": "x"}))
+        assert app._waiting_for == {}
+        await closed(app)
+
+    run_app(app, steps)
+
+
+@needs_codex
+def test_the_real_codex_gives_a_session_open_elsewhere_the_message_and_it_starts_on_it(tmp_path, monkeypatch):
+    with RealCodex(tmp_path) as codex:
+        codex.play()
+        thread_id = codex.thread()
+        codex.turn(thread_id, "hello")
+        monkeypatch.setenv("CODEX_HOME", str(codex.home))
+        reader = Codex(CODEX)
+        try:
+            text = f"Which cache?\n\n{peers.note('Codex', 'Docs', replies=True)}"
+            at = datetime.now(timezone.utc)
+            reader.pass_on(thread_id, text)
+            codex.until(lambda m: m.get("method") == "turn/completed")  # the Codex that has it open, by itself
+            (read,) = reader.recent(at - timedelta(hours=1))
+            assert peers.replied(peers.Waiting("codex-a", "Which cache?", at), read.feed) == "done"
+        finally:
+            reader.close()
 
 
 @needs_codex

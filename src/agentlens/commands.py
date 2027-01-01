@@ -191,8 +191,8 @@ def installed_version(claude: str | None, timeout: float = 10) -> str:
     return found.group(1) if found else ""
 
 
-def cache_path() -> Path:
-    return home() / "claude-commands.json"
+def cache_path(provider: str = "claude") -> Path:
+    return home() / f"{provider}-commands.json"
 
 
 def load_cached(path: Path | None = None) -> Catalog:

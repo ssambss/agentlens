@@ -13,6 +13,7 @@ dependencies = [
     "textual>=1.0",
     "claude-agent-sdk>=0.2",
     "pillow>=10",
+    "backports.zstd>=1; python_version < '3.14'",  # Codex compresses its older sessions
 ]
 
 [project.scripts]

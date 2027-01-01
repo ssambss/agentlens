@@ -10,21 +10,25 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable, TypeVar
 
 from rich.console import Console
 
 from agentlens import advise, curate, live, preferences, providers, settings_file, timings
 from agentlens import version as version_mod
 from agentlens import config as config_mod, profile as profile_mod, trend as trend_mod
+from agentlens.adapters import Reader
 from agentlens.adapters.claude_transcripts import DEFAULT_ROOT, SessionCache, load_sessions
-from agentlens.metrics import all_entities, baselines
+from agentlens.metrics import all_entities, baselines, session_metrics
 from agentlens.model import Session
 from agentlens.preferences import Preferences
 from agentlens.report import render_report, render_session, render_sessions
 from agentlens.rules import (ContextEntry, Rule, RuleError, cause, evaluate, load_context, load_rules, pack_dirs,
                              stale_rules, unknown_metrics)
 from agentlens.store import SessionStore
+
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -96,7 +100,7 @@ def _parser() -> argparse.ArgumentParser:
             p.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="Claude Code projects directory")
         return p
 
-    p = add("watch", cmd_watch, "Monitoring wall of every open Claude Code session on this computer, wherever it runs",
+    p = add("watch", cmd_watch, "Monitoring wall of every open session on this computer, wherever it runs",
             data=False)
     p.add_argument("--interval", type=float, default=2.0, help="seconds between refreshes")
     p.add_argument("--once", action="store_true", help="print a one-off table instead of the full-screen view")
@@ -189,7 +193,7 @@ def cmd_link(args, console: Console) -> int:
         return 0
 
 
-def _load(args) -> Context:
+def _load(args, claude: bool = True) -> Context:
     prefs = preferences.load()
     if prefs.ignored:
         err = Console(stderr=True)  # stderr, so `report --json` output stays parseable
@@ -197,7 +201,7 @@ def _load(args) -> Context:
         for value in prefs.ignored:
             err.print(f"[yellow]  {value}[/]", highlight=False)
     # With what agentlens kept: faster, and the sessions Claude Code has deleted are in it too.
-    sessions = list(load_sessions(root=args.root, since=args.since, cache=SessionCache(SessionStore())))
+    sessions = list(load_sessions(root=args.root, since=args.since, cache=SessionCache(SessionStore()))) if claude else []
     if args.project:
         needle = args.project.lower()
         sessions = [s for s in sessions if needle in s.project.lower()]
@@ -223,10 +227,47 @@ def _require_sessions(ctx: Context, console: Console) -> bool:
     return False
 
 
+def _shown() -> list[str]:
+    """The programs whose sessions you've picked to see."""
+    return config_mod.load().providers
+
+
+def _of_others(shown: list[str], root: Path, read: Callable[[Reader], Iterable[T]]) -> list[T]:
+    """What `read` gives of each program besides Claude Code. One that can't be read is said on stderr, and the others
+    still come."""
+    config, found = config_mod.load(), []
+    for provider in shown:
+        if provider == providers.CLAUDE:
+            continue
+        reader = None
+        try:
+            reader = providers.get(provider).reader(config.program(provider), root)
+            found += read(reader)
+        except RuntimeError as e:
+            Console(stderr=True).print(f"[yellow]{providers.get(provider).name}'s sessions couldn't be read:[/] {e}",
+                                       highlight=False)
+        finally:
+            if reader is not None:
+                reader.close()
+    return found
+
+
+def _past(args, shown: list[str]) -> tuple[Context, list[Session]]:
+    """Claude Code's sessions, and apart from those the other programs': findings and what they're compared with are about
+    Claude Code's (docs/findings-and-advice.md)."""
+    ctx = _load(args, claude=providers.CLAUDE in shown)
+    others = _of_others(shown, args.root, lambda reader: reader.sessions(args.since))
+    needle = (args.project or "").lower()
+    return ctx, [s for s in others if needle in s.project.lower()]
+
+
 def cmd_watch(args, console: Console) -> int:
     try:
         if args.once:
-            live.print_snapshot(console, project=args.project, root=args.root)
+            shown = _shown()
+            since = datetime.now(timezone.utc) - live.READ_ONLY_WINDOW
+            live.print_snapshot(console, project=args.project, root=args.root, shown=shown,
+                                others=_of_others(shown, args.root, lambda reader: reader.recent(since)))
         else:
             listing = _early_listing()
             from agentlens import tui
@@ -270,25 +311,31 @@ def cmd_report(args, console: Console) -> int:
 
 
 def cmd_sessions(args, console: Console) -> int:
-    ctx = _load(args)
-    if not _require_sessions(ctx, console):
+    shown = _shown()
+    ctx, others = _past(args, shown)
+    if not ctx.sessions and not others:
+        console.print(f"No {providers.named(shown)} sessions found for that filter.")
         return 1
-    render_sessions(console, ctx.entities["session"])
+    render_sessions(console, ctx.entities["session"] + [session_metrics(s) for s in others], shown)
     return 0
 
 
 def cmd_session(args, console: Console) -> int:
-    ctx = _load(args)
-    matches = [s for s in ctx.sessions if s.id.startswith(args.id)]
+    ctx, others = _past(args, _shown())
+    matches = [s for s in [*ctx.sessions, *others]
+               if s.id.startswith(args.id) or providers.native_id(s.provider, s.id).startswith(args.id)]
     if not matches:
         console.print(f"No session id starts with {args.id!r}. `agentlens sessions` lists them.")
         return 1
     if len(matches) > 1:
         console.print(f"{len(matches)} session ids start with {args.id!r}; give a longer prefix:")
         for s in sorted(matches, key=lambda s: s.start, reverse=True):
-            console.print(f"  {s.id}  {s.start.astimezone():%Y-%m-%d %H:%M}  {s.project}  {s.title}", highlight=False)
+            console.print(f"  {providers.native_id(s.provider, s.id)}  {s.start.astimezone():%Y-%m-%d %H:%M}  {s.project}  {s.title}", highlight=False)
         return 1
     session = matches[0]
+    if session.provider != providers.CLAUDE:
+        render_session(console, session, {r["id"]: r for r in all_entities([session])["subagent"]}, [])
+        return 0
     sub_rows = {r["id"]: r for r in ctx.entities["subagent"] if r["session_id"] == session.id}
     findings, _ = evaluate(ctx.rules, ctx.entities, ctx.history, ctx.prefs)
     mine = [

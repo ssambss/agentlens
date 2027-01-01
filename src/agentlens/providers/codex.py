@@ -11,11 +11,14 @@ from typing import TYPE_CHECKING, Any
 
 from agentlens import asking
 from agentlens.providers.base import (
-    APPROVE, BACKGROUND, CHANGES, COMMANDS, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, PICK,
-    RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
+    APPROVE, BACKGROUND, BUDGET, CHANGES, COMMANDS, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, PEERS,
+    PICK, RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from datetime import datetime
+
     from agentlens.adapters import Reader
     from agentlens.engines import Engine
 
@@ -67,6 +70,21 @@ class CodexProvider(Provider):
         from agentlens.adapters.codex_used import replies
 
         return replies(path)
+
+    def written_since(self, root: Path, since: datetime) -> list[Path]:
+        from agentlens.adapters.codex_used import written_since
+
+        return written_since(since)
+
+    def costs(self, path: Path) -> dict[str, tuple[datetime, float]]:
+        from agentlens.adapters.codex_used import costs
+
+        return costs(path)
+
+    def worked_in(self, root: Path, native_ids: tuple[str, ...] = (), name: str = "") -> Iterator[str]:
+        from agentlens.adapters.codex_used import worked_in
+
+        return worked_in(native_ids, name)
 
     def _found(self, program: str | None) -> str:
         from agentlens.adapters.codex import find_codex
@@ -149,7 +167,7 @@ def _error(printed: str) -> str:
 
 
 PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({
-    WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, CONTEXT, SUBAGENTS, USAGE,
+    WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, CONTEXT, SUBAGENTS, USAGE, BUDGET,
     TERMINAL, MACHINES}), {
     LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
                 "not that it waits on an approval.",
@@ -157,11 +175,13 @@ PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({
     PICK: _IN_CODEX.format(what="Pick them") + RUN_IT,
     MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
     COMMANDS: _IN_CODEX.format(what="Use them") + RUN_IT,
+    PEERS: "Codex's sessions have no tool to message each other with, and agentlens gives one only to those it runs." + RUN_IT,
     APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
     STOP: _IN_CODEX.format(what="Allow or deny what it does") + RUN_IT,
     LEAD: "agentlens has to run a goal's lead itself." + RUN_IT,
     BACKGROUND: _IN_CODEX.format(what="Have it work on") + RUN_IT,
-}, frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, LEAD, BACKGROUND}), setting="codex_path",
+}, frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, PEERS, APPROVE, STOP, LEAD,
+              BACKGROUND}), setting="codex_path",
     found="codex on your PATH, or the desktop app's",
     about="Codex's come from Codex's own program, which agentlens runs in the background while they're on, and only "
           "then: the ones active in the past day are on the wall. Read only, you go to Codex to type to one or answer "

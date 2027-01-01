@@ -130,6 +130,7 @@ def isolated_home(tmp_path: Path, monkeypatch) -> Path:
     """Settings, preferences and advice go to a temp dir, never the real ~/.agentlens."""
     home = tmp_path / "agentlens-home"
     monkeypatch.setenv("AGENTLENS_HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))  # nor does any test read the real ~/.codex
     return home
 
 

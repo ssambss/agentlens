@@ -11,6 +11,8 @@ from agentlens import asking
 from agentlens.providers.base import CAPABILITIES, CLAUDE, Provider
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from datetime import datetime
     from pathlib import Path
 
     from agentlens.adapters import Reader
@@ -38,6 +40,23 @@ class ClaudeProvider(Provider):
         from agentlens.adapters.claude_transcripts import replies
 
         return replies(path)
+
+    def written_since(self, root: Path, since: datetime) -> list[Path]:
+        from agentlens.budget import transcripts
+
+        return transcripts(root, since)
+
+    def costs(self, path: Path) -> dict[str, tuple[datetime, float]]:
+        from agentlens.budget import read_costs
+
+        return read_costs(path)
+
+    def worked_in(self, root: Path, native_ids: tuple[str, ...] = (), name: str = "") -> Iterator[str]:
+        from agentlens.adapters.claude_transcripts import worked_in, worked_in_named
+
+        yield from worked_in(root, native_ids)
+        if name:
+            yield from worked_in_named(root, name)
 
     def ask(self, question: asking.Question, program: str | None = None) -> dict:
         from agentlens.terminal import claude_env

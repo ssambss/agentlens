@@ -122,7 +122,8 @@ Under Other programs, set **Sessions from** to one with Codex in it and **Codex'
 Codex under **Done by**, or for one project. Without that, Claude Code does every task, as before.
 
 Its session is a pane as Claude Code's is: it starts on the brief, asks, reports and gives up with the same three tools,
-and goes on in the same session after a restart. Its model, sandbox and approvals are your Codex's own.
+and goes on in the same session after a restart. Its model is your Codex's own, and it starts in the mode you've picked
+under *New in Codex*: as your Codex is set up, unless you pick another.
 
 **A push waits for you there too**, with your Codex's approvals at "never", a rule that allows it, or its automatic reviewer
 on. Codex has no such stop itself, so agentlens gives it a hook that runs before every tool and asks agentlens. Yes lets that

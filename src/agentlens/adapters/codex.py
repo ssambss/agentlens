@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -120,6 +121,8 @@ class AppServer:
     """One running `codex app-server`: requests out and answers in, as JSON lines. Started by the first
     request, and again by the next one if it stopped."""
 
+    experimental = False  # set before the first call: whether it may be asked what Codex calls experimental
+
     def __init__(self, command: list[str], answer_seconds: float = ANSWER_SECONDS) -> None:
         self.command = command
         self.answer_seconds = answer_seconds
@@ -164,7 +167,8 @@ class AppServer:
         listener = threading.Thread(target=self._listen, args=(process,), daemon=True)
         listener.start()
         threading.Thread(target=self._read, args=(process, listener), daemon=True).start()
-        self._ask("initialize", {"clientInfo": {"name": "agentlens", "title": "agentlens", "version": "1"}})
+        self._ask("initialize", {"clientInfo": {"name": "agentlens", "title": "agentlens", "version": "1"},
+                                 **({"capabilities": {"experimentalApi": True}} if self.experimental else {})})
         self._write(process, {"method": "initialized"})
 
     def _stop(self) -> None:
@@ -247,6 +251,8 @@ class AppServer:
 class Codex(Reader):
     """Codex's saved sessions, as agentlens's. Only the ones that changed are read again."""
 
+    passes_on = True
+
     def __init__(self, program: str | None = None, connect: Callable[[list[str]], Any] = AppServer) -> None:
         """`program`: the codex to run, if not the one found. `connect`: what talks to it."""
         self.program = program
@@ -294,11 +300,16 @@ class Codex(Reader):
         return found
 
     def sessions(self, since: datetime | None = None) -> Iterator[Session]:
+        started = None
         for thread in self._threads(since, None):
+            if started is None:
+                started = self._started(since)
             try:
                 turns = self._pages("thread/turns/list", {"threadId": thread["id"], "itemsView": "full",
                                                           "sortDirection": "asc"})
-                yield self._made(thread, turns).session
+                made = self._made(thread, turns)
+                self._give_agents(made, _tree(str(thread["id"]), started))
+                yield made.session
             except Refused:
                 continue  # this one can't be read; the others can
 
@@ -313,6 +324,27 @@ class Codex(Reader):
                 yield Conversation(read.session.id, read.session.cwd, read.feed)
             except (Refused, TypeError, ValueError, KeyError, AttributeError):
                 continue  # this one can't be read, or is laid out in a way agentlens doesn't know
+
+    def pass_on(self, native_id: str, text: str) -> None:
+        """Into the session's queue, which Codex keeps for each: the Codex that has it open starts a turn on it once it's
+        between turns, and with none, the next one to open it does (seen with 0.180.0-alpha.5.1)."""
+        server = self._connect([self._found(), "app-server"])  # its own: the other one asks nothing experimental
+        server.experimental = True
+        try:
+            server.call("thread/queue/add", {"threadId": native_id, "clientUserMessageId": str(uuid.uuid4()),
+                                             "input": [{"type": "text", "text": text, "text_elements": []}]})
+        finally:
+            server.close()
+
+    def replies(self, native_id: str) -> list[tuple[datetime | None, str]]:
+        thread = self._call("thread/read", {"threadId": native_id}).get("thread")
+        if not isinstance(thread, dict) or not thread.get("id"):
+            raise Refused("Codex didn't give that session.")
+        turns = self._pages("thread/turns/list", {"threadId": native_id, "itemsView": "full", "sortDirection": "asc"})
+        try:
+            return [(e.at, e.detail or e.text) for e in reading(thread, turns, most=None).feed if e.kind == "claude"]
+        except (TypeError, ValueError, KeyError, AttributeError) as e:
+            raise Refused(f"agentlens couldn't read one of Codex's sessions: {type(e).__name__}") from e
 
     def conversation(self, thread_id: str) -> Reading:
         thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
@@ -335,12 +367,14 @@ class Codex(Reader):
             if self._closed:
                 raise CodexError("agentlens stopped reading Codex.")
             if self._server is None:
-                program = self.program or find_codex()
-                if program is None:
-                    raise CodexError("Codex isn't installed where agentlens looks (your PATH, and on Windows the "
-                                     "desktop app). Its program can be set under Codex in the settings.")
-                self._server = self._connect([program, "app-server"])
+                self._server = self._connect([self._found(), "app-server"])
         return self._server.call(method, params)
+
+    def _found(self) -> str:
+        if (program := self.program or find_codex()) is None:
+            raise CodexError("Codex isn't installed where agentlens looks (your PATH, and on Windows the "
+                             "desktop app). Its program can be set under Codex in the settings.")
+        return program
 
     def _pages(self, method: str, params: dict, most: int | None = None) -> list[dict]:
         rows: list[dict] = []
@@ -402,15 +436,18 @@ class Codex(Reader):
                                                   "sortDirection": "desc"}, WALL_TURNS)
         entries = self._pages("thread/items/list", {"threadId": thread["id"], "sortDirection": "desc"}, EVENT_LIMIT)
         made = self._made(thread, turns[::-1], entries[::-1])
-        runs = {str(a["id"]): run for a in agents or [] if (run := self._agent(a)) is not None}
-        for agent in agents or []:
+        self._give_agents(made, agents or [])
+        if (fill := codex_used.context(thread.get("path"))) is not None:
+            made.session.main.context_tokens, made.session.main.context_window = fill
+        return made
+
+    def _give_agents(self, made: Reading, agents: list[dict]) -> None:
+        runs = {str(a["id"]): run for a in agents if (run := self._agent(a)) is not None}
+        for agent in agents:
             if (run := runs.get(str(agent["id"]))) is not None:
                 # Each by its own id as the call that started it: Codex's item for that isn't among the last ones read.
                 runs.get(_parent(agent), made.session.main).agent_calls[run.launched_by or ""] = bool(run.finished)
         made.session.subagents = list(runs.values())
-        if (fill := codex_used.context(thread.get("path"))) is not None:
-            made.session.main.context_tokens, made.session.main.context_window = fill
-        return made
 
     @staticmethod
     def _made(thread: dict, turns: list[dict], entries: list[dict] | None = None) -> Reading:

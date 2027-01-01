@@ -352,33 +352,38 @@ class CommandMenu(OptionList, can_focus=False):
     The box keeps the focus."""
 
 
-def default_hint(claude_code: bool = True, quiet: bool = False) -> Text:
+def default_hint(claude_code: bool = True, quiet: bool = False, others: str = "") -> Text:
     """Under the box: what to type, with your key for the keys list. Another program's has its own
-    commands, and no @: naming your other sessions to it is Claude Code's. `quiet`: quiet
+    commands. `others`: that program's name, where @ has its other sessions. `quiet`: quiet
     alerts are on, so it can go in front."""
     typed = "Type / for Claude Code's commands, @ for your other sessions" if claude_code else \
-        "Type / for commands"
+        f"Type / for commands{f', @ for your other {others} sessions' if others else ''}"
     return Text(f"{typed} · Shift+Enter starts a new line · Esc leaves the box; then "
                 f"{keys_mod.name('show-keys')} lists every key · Alt+V pastes an image"
                 f"{' · Alt+Z puts it in front' if quiet else ''}", style="dim")
 
 
 MENU_HINT = "↑↓ choose · Tab fills it in · Enter runs it · Esc closes the list"
-MENTION_HINT = "↑↓ choose · Tab or Enter puts it in · Esc closes the list · Claude can ask it or tell it for you"
+
+
+def mention_hint(speaker: str = "Claude") -> str:
+    return f"↑↓ choose · Tab or Enter puts it in · Esc closes the list · {speaker} can ask it or tell it for you"
 
 
 # Your other sessions -------------------------------------------------------------------------
 # Claude Code lets Claude message your other sessions on this machine, by the name each has there.
 # A session's name is its folder's with two characters after it unless it's been given one, so @
-# lists them by what agentlens calls them, and puts in the name Claude Code knows them by.
+# lists them by what agentlens calls them, and puts in the name Claude Code knows them by. Another
+# program's sessions message each other with the tool agentlens gives them (agentlens.peers), which takes the title.
 
 @dataclass(frozen=True)
 class Mention:
-    name: str  # Claude Code's name for it, which a message to it goes by
+    name: str  # Claude Code's name for it, which a message to it goes by; another program's: its title
     title: str  # what the wall calls it
     where: str  # its project, and worktree
     state: str
     key: str = ""  # one paused here, by its pane: Claude Code doesn't list it, so a message naming it starts it
+    called: str = ""  # its id, where another has its title too: what tells them apart to the tool that messages it
 
     @property
     def text(self) -> str:
@@ -418,16 +423,18 @@ def mentions_in(text: str, sessions: Iterable[Mention]) -> list[Mention]:
     return [m for m in sessions if re.search(re.escape(m.text) + r"(?![\w-])", text)]
 
 
-def mention_note(mentions: list[Mention]) -> str:
-    """What Claude is told with your message about the sessions it names. Typed in Claude Code's own
+def mention_note(mentions: list[Mention], program: str = "Claude Code", tool: str = "") -> str:
+    """`program`: the one they all run in. `tool`: what its model messages them with, if not its own way.
+    What Claude is told with your message about the sessions it names. Typed in Claude Code's own
     box, a mention comes with a note saying which session it is; sent through the SDK, it's only
     text, and Claude can take @"Shared links" for a placeholder."""
     if not mentions:
         return ""
-    names = " and ".join(m.text for m in mentions)
+    names = " and ".join(m.text + (f" (id {m.called})" if m.called else "") for m in mentions)
+    by = f" with {tool}" if tool else ""
     if len(mentions) == 1:
-        return f"({names} is another of my Claude Code sessions on this machine, which you can message by that name.)"
-    return f"({names} are other Claude Code sessions of mine on this machine, which you can message by those names.)"
+        return f"({names} is another of my {program} sessions on this machine, which you can message by that name{by}.)"
+    return f"({names} are other {program} sessions of mine on this machine, which you can message by those names{by}.)"
 
 
 def mention_line(m: Mention, width: int, max_width: int) -> Text:
@@ -519,8 +526,10 @@ class Composer(Vertical):
         typeable = getattr(self.app, "typeable", None)
         driven = typeable(self.key) if typeable is not None else None
         quiet = getattr(self.app, "quiet", None)
-        return default_hint(getattr(driven, "provider", providers.CLAUDE) == providers.CLAUDE,
-                            quiet=quiet is not None and quiet())
+        provider = getattr(driven, "provider", providers.CLAUDE)
+        names = getattr(self.app, "can_mention", None)
+        return default_hint(provider == providers.CLAUDE, quiet=quiet is not None and quiet(),
+                            others=providers.get(provider).name if names is not None and names(self.key) else "")
 
     def on_mount(self) -> None:
         self.query_one(CommandMenu).display = False
@@ -616,7 +625,8 @@ class Composer(Vertical):
             width = min(40, max(len(m.title) for m in mentions) + 2, max(12, room // 2))
             menu.set_options([mention_line(m, width, room) for m in mentions])
             menu.highlighted = 0
-            self._show_hint(Text(MENTION_HINT, style="dim"))
+            speaker = providers.get(providers.of(self.key) if self._driven is None else self._driven.provider).speaker
+            self._show_hint(Text(mention_hint(speaker), style="dim"))
         else:
             if menu.option_count:
                 menu.clear_options()
@@ -778,8 +788,8 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
 
     @property
     def _picks_mode(self) -> bool:
-        """A goal's is for the sessions it starts, in Claude Code's terms: in another program they're as you set it up."""
-        return self._claude_code or not self.goal and self._picks and bool(providers.get(self.provider).modes)
+        """A goal's is for the sessions it starts in its lead's program."""
+        return self._claude_code or self._picks and bool(providers.get(self.provider).modes)
 
     def _modes(self) -> list[tuple[str, str]]:
         # Another program without any still needs one for the picker, which doesn't show then.
@@ -837,8 +847,10 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
 
     def _note(self, folder: str) -> Text:
         if self.goal and not self._claude_code:
-            return Text("Its sessions' approvals and sandbox are as you've set them up in "
-                        f"{providers.get(self.provider).name}. Each push in one waits for you.", style="dim")
+            mode = "The mode is for the sessions it starts." if self._picks_mode else (
+                "Its sessions' approvals and sandbox are as you've set them up in "
+                f"{providers.get(self.provider).name}.")
+            return Text(f"{mode} Each push in one waits for you.", style="dim")
         if self.machine or not self._claude_code:
             return Text("")  # what this machine's Claude Code trusts says nothing of that one's, or of Codex
         return Text("The mode is for the sessions it starts.", style="dim") if self.goal else folder_note(folder)
@@ -971,8 +983,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             "cwd": str(Path(folder)),
             "prompt": self.query_one("#new-prompt", MessageBox).value,
             "images": list(self.images),
-            # A goal's sessions' is always Claude Code's, whoever leads it: another program goes by your set-up of it.
-            "mode": self.modes[providers.CLAUDE] if self.goal else str(self.query_one("#new-mode", Select).value),
+            "mode": str(self.query_one("#new-mode", Select).value),
             "model": None if self.goal or model == DEFAULT_MODEL else model,  # None: its program's own
             "goal": self.goal,
             "provider": self.provider,

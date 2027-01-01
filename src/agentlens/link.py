@@ -577,11 +577,12 @@ class Lines:
                 return False
 
 
-def budget_reply(spend: budget_mod.Spend, root: Path, since: str) -> dict:
-    """What this machine's sessions cost this month, from `since` if that's later: its share of the budget."""
+def budget_reply(spend: budget_mod.Spend, root: Path, since: str, programs: Iterable[str] = (providers.CLAUDE,)) -> dict:
+    """What this machine's sessions cost this month, from `since` if that's later: its share of the budget. `programs`:
+    whose sessions are counted."""
     now = datetime.now(timezone.utc)
     return {"type": "budget", "since": since, "start": _when(budget_mod.month_start(now, since)),
-            "spent": round(spend.month(root, now, since), 4), "machine": machine_name()}
+            "spent": round(spend.month(root, now, since, programs), 4), "machine": machine_name()}
 
 
 def connect_app(path: Path | None = None, timeout: float = 5.0,
@@ -620,13 +621,18 @@ class _Budgets:
         self.spend = budget_mod.Spend()
         self._lock = threading.Lock()
 
-    def ask(self, since: str) -> None:
-        threading.Thread(target=self._answer, args=(since,), daemon=True).start()
+    def ask(self, since: str, shown: set[str]) -> None:
+        """`shown`: whose sessions the other machine shows; those of them are counted that this one's settings have on,
+        and Claude Code's if it's among them."""
+        threading.Thread(target=self._answer, args=(since, shown), daemon=True).start()
 
-    def _answer(self, since: str) -> None:
+    def _answer(self, since: str, shown: set[str]) -> None:
+        from agentlens import config as config_mod
+
         with self._lock:
             try:
-                self.out.send(budget_reply(self.spend, self.root, since))
+                here = [providers.CLAUDE, *config_mod.load().others()]
+                self.out.send(budget_reply(self.spend, self.root, since, [p for p in here if p in shown]))
             except Exception as e:  # noqa: BLE001 - said, not raised: the link goes on
                 self.out.send({"type": "notice", "text": f"Couldn't count this machine's spending: {e}"})
 
@@ -700,7 +706,8 @@ def _ours(raw: bytes, budgets: _Budgets) -> bool:
         return False
     if not isinstance(message, dict) or message.get("type") != "budget?":
         return False
-    budgets.ask(str(message.get("since") or ""))
+    said = message.get("programs")  # an agentlens from before other programs' were counted doesn't say
+    budgets.ask(str(message.get("since") or ""), set(map(str, said)) if isinstance(said, list) else {providers.CLAUDE})
     return True
 
 

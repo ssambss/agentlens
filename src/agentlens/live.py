@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -444,11 +445,14 @@ def sort_sessions(sessions: list[LiveSession], now: datetime) -> list[LiveSessio
     return sorted(sessions, key=lambda s: (URGENCY[s.state], s.since or now))
 
 
-def render(sessions: list[LiveSession], now: datetime) -> Group:
+def render(sessions: list[LiveSession], now: datetime, shown: Sequence[str] = (providers.CLAUDE,)) -> Group:
+    """`shown`: the programs whose sessions these are. With more than Claude Code, each row says its own."""
     table = Table(header_style="bold", expand=True, show_edge=False, pad_edge=False)
     table.add_column("state", no_wrap=True)
     table.add_column("for", justify="right", no_wrap=True)
     table.add_column("session", no_wrap=True)
+    if apart := list(shown) != [providers.CLAUDE]:
+        table.add_column("program", no_wrap=True)
     table.add_column("project", no_wrap=True)
     table.add_column("title", ratio=1, overflow="ellipsis", no_wrap=True)
     table.add_column("now", no_wrap=True)
@@ -459,6 +463,7 @@ def render(sessions: list[LiveSession], now: datetime) -> Group:
             Text(f" {s.state} ", style=STATE_STYLE[s.state]),
             ago(now - s.since) if s.since else "",
             s.name + (" [bg]" if s.kind == "background" else ""),
+            *([providers.get(s.provider).name] if apart else []),
             s.project,
             s.title,
             s.detail,
@@ -466,7 +471,7 @@ def render(sessions: list[LiveSession], now: datetime) -> Group:
         )
         for sub in s.subagents:
             last = f"last {sub.last_tool} " if sub.last_tool else "active "
-            table.add_row("", "", Text(f"  └ {sub.description}", style="dim"), "", "",
+            table.add_row("", "", Text(f"  └ {sub.description}", style="dim"), *([""] if apart else []), "", "",
                           Text(f"{last}{ago(now - sub.last_active)} ago", style="dim"), "")
     counts = {state: sum(1 for s in sessions if s.state == state) for state in URGENCY}
     needs_you = counts[QUESTION] + counts[APPROVAL] + counts[WAITING]
@@ -475,7 +480,7 @@ def render(sessions: list[LiveSession], now: datetime) -> Group:
         f"   {now.astimezone():%H:%M:%S}"
     )
     if not sessions:
-        return Group(Text("No open Claude Code sessions.", style="dim"), Text(footer, style="dim"))
+        return Group(Text(f"No open {providers.named(shown)} sessions.", style="dim"), Text(footer, style="dim"))
     return Group(table, Text(footer, style="dim"))
 
 
@@ -510,9 +515,14 @@ def _letters(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())
 
 
-def print_snapshot(console: Console, project: str | None = None, root: Path = DEFAULT_ROOT) -> None:
+def print_snapshot(console: Console, project: str | None = None, root: Path = DEFAULT_ROOT,
+                   shown: Sequence[str] = (providers.CLAUDE,), others: Iterable[Reading] = ()) -> None:
+    """`shown`: the programs whose sessions you picked. `others`: those of them besides Claude Code's."""
     now = datetime.now(timezone.utc)
-    console.print(render(snapshot(TranscriptTails(root), now, project), now))
+    sessions = snapshot(TranscriptTails(root), now, project) if providers.CLAUDE in shown else []
+    sessions += [from_reading(r, now=now, watching=now) for r in others
+                 if not project or project.lower() in r.session.project.lower()]
+    console.print(render(sort_sessions(sessions, now), now, shown))
 
 
 def _handed_back(run: AgentRun) -> bool:

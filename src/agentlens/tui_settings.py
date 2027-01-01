@@ -403,7 +403,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                                f"about-{p.id}-mode", f"New in {p.name}", f"What a {p.name} session you start "
                                                f"here may do without asking you. {new_key}'s dialog has it too, for that one. "
                                                f"A session {p.name} already has keeps what it had there, and a goal's or a task's "
-                                               "is as you've set it up.", new=True))
+                                               "is as you've set that up. One handed over from another program starts in this too.", new=True))
                                 mode.display = cfg.drives(p.id)
                                 yield mode
                     tasks = note("set-handoff-note", "Tasks from other programs", new=True)
@@ -459,9 +459,9 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                     yield whose
                     yield row("Budget", Select(budgets, value=cfg.budget_dollars, allow_blank=False, compact=True,
                                                id="set-budget"),
-                              about=note("about-budget", "Budget", "A monthly spending limit, shown in the usage meter. What "
-                                         "this PC's sessions cost is estimated from their transcripts at list prices; other "
-                                         "machines aren't counted."))
+                              about=note("about-budget", "Budget", "A monthly spending limit, shown in the usage meter: one for "
+                                         "all the programs whose sessions you show. What they cost is estimated from what "
+                                         "they saved here, at list prices, with what your other machines say of theirs."))
                     yield row("Another PC", TextInput(self._transfer_path, compact=True, id="set-transfer"),
                               Button("Browse…", compact=True, id="set-browse"), gap=True,
                               about=note("set-transfer-note", "Another PC", self._transfer_note))
