@@ -1224,11 +1224,13 @@ runs](#codex-sessions-agentlens-runs)).
 | The files a session changed | Yes | Yes | Yes |
 | What a session waits on you for, as it happens | Yes | No | Yes |
 | The model it runs on, and its thinking effort | Yes | Yes | Yes |
-| How full its context window is | Yes | No | No |
-| The map of its subagents | Yes | No | No |
+| How full its context window is | Yes | Yes | Yes |
+| The map of its subagents | Yes | Yes | Yes |
 | Your plan's usage | Yes | Yes | Yes |
 | Start or continue a session here | Yes | No | Yes |
+| Pick its mode and model as you start it | Yes | No | Yes |
 | Type into it, stop its turn | Yes | No | Yes |
+| Its `/` commands and skills, in the box | Yes | No | Yes |
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
 | Stop a task's push for you, whatever your rules allow | Yes | No | Yes |
 | Lead a goal, reading and asking only | Yes | No | Yes |
@@ -1267,8 +1269,10 @@ the session here or answer it for you.
   the time it's from. The monthly budget is Claude Code's alone.
 - **Its thinking effort** is the one Codex has set for the session, beside the model when zoomed in.
   Codex has none for some older sessions, and then it's left out.
-- **What isn't known** is left out rather than guessed: how full the context window is, and its
-  subagents.
+- **How full its context is** comes from Codex's own count after each of the model's replies, with the window it
+  gives for the model. A session it has no count for yet shows none, rather than a guess.
+- **Its subagents** are on its map, with what each was asked and what it did last, those a subagent started under
+  that one. They aren't sessions of their own on the wall or in History.
 - **Whose it is.** With both picked, every pane's border says *Claude Code* or *Codex*, and the
   zoomed view has the session's id as that program knows it. The program and the model are kept
   apart: a model's name doesn't say which program has the session. Two sessions with the same id
@@ -1281,21 +1285,26 @@ the session here or answer it for you.
 agentlens gets them from Codex's own program, through the interface it has for other programs
 (`codex app-server`), which Codex calls experimental. agentlens runs one of those in the background
 while Codex is picked, and only then, and asks it for the list of sessions, what's in them and your
-plan's limits. For
-the wall and History it never starts a turn or changes a session, and it never touches `~/.codex`
-itself. It finds `codex` on your PATH, or the desktop app's in Windows; another can be set under
+plan's limits, and when you start a session, for the models you can pick. For
+the wall and History it never starts a turn or changes a session. It never changes anything in `~/.codex`
+itself: it reads the files Codex keeps of your sessions there, for what its program doesn't say, such as how full the
+context is. It finds `codex` on your PATH, or the desktop app's in Windows; another can be set under
 *Codex*. If Codex can't be read, agentlens tells you once, says so in the top line, and tries again
 every minute; Claude Code's sessions aren't held up. An update to Codex can change what it gives:
-what agentlens doesn't know, it leaves out. It was made with Codex 0.178 and 0.179.
+what agentlens doesn't know, it leaves out. It was made with Codex 0.178 to 0.180.
 
 #### Codex sessions agentlens runs
 
 With *Run here too*, a Codex session agentlens runs is a pane like a Claude Code one's: you type
 into it, `x` stops its turn, and what it asks you is answered in the pane.
 
-- **Starting one.** `n` has *Runs in Claude Code* and *Runs in Codex*. A Codex session takes a
-  folder and a first message: its model, approvals and sandbox are your Codex's own, as you set
-  them up for it, so the dialog has no mode or model for one. [A goal's lead](#a-goal-codex-leads)
+- **Starting one.** `n` has *Runs in Claude Code* and *Runs in Codex*. For a Codex session you pick
+  a mode and one of the models your Codex offers, as for a Claude Code one. The modes are Codex's: *As your Codex is
+  set up*, which it begins with, leaves its approvals and sandbox as you have them; *Read only* and *Work in its folder*
+  ask you for anything more, or have Codex's own reviewer answer that; *Plan first* changes nothing until you approve a
+  plan. The mode you picked last is there the next time, apart from Claude Code's, and *New in Codex* in the settings
+  sets it too. On Windows, Codex can hold a session to its folder only once its sandbox is set up; until
+  then it runs read only, and the pane says so. [A goal's lead](#a-goal-codex-leads)
   (`G`) can run in Codex, and so can [its tasks](#a-goals-tasks-in-codex).
 - **Continuing one.** Type into its pane, on the wall or zoomed in: your message continues it here,
   in the same pane, with the conversation so far. Until you send one, agentlens only reads it and
@@ -1304,9 +1313,15 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 - **What it asks you.** Before it runs a command or changes files, as your Codex's approvals say.
   `1` allows, `2` allows that for the rest of the session, `3` denies, and a reason you type denies
   with it: Codex takes no reason with a denial, so agentlens sends yours as your next message. What
-  you type while it works goes into the turn under way. Its questions come in its reply, and you
-  answer by typing: Codex keeps its question tool to programs that take its experimental interface.
-  If it waits for your answer instead of ending its turn, the pane says how long it waits.
+  you type while it works goes into the turn under way. Its questions are
+  answered in the pane too, by number or in your own words. What one of its subagents asks comes in the same pane.
+  So does what your own MCP servers ask through Codex: whether a tool of theirs may run, a few details to fill in, or a
+  page to open. `2` allows such a tool for the rest of the session where Codex offers that, never for good.
+- **Plans.** In *Plan first*, or after `/plan`, it writes a plan and stops. Approve it and it starts on it, in the mode
+  your Codex is set up in; deny it with a reason and it plans again. `/plan off` ends planning without one.
+- **Commands.** `/` lists them, and your Codex skills. Codex's own commands belong to its terminal, so agentlens has
+  those that mean something in a pane: `/plan`, `/review`, `/compact`, `/model`, `/effort` and `/rename`. A model or
+  effort you pick holds from your next message on.
 - **The Codex app with the same chat.** Codex lets one program write to a session at a time, and
   its app keeps each chat you've opened there until you quit it, its icon by the clock too. If
   you type into one here meanwhile, the pane says so and your message waits: it goes by itself
@@ -1324,8 +1339,7 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 - **Tasks.** With [tasks from other programs](handoffs.md) on, Codex can do them, as Claude Code does, if you
   pick it. Each push, merge or pull request in one waits for you, whatever your Codex's approvals and rules
   allow ([how](handoffs.md#when-codex-does-it)).
-- **What it doesn't have.** Plans to approve, Codex's own `/` commands, handing it to the
-  background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
+- **What it doesn't have.** Handing it to the background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
   it as for Claude Code's, through your `codex`.
 
 Each pane runs its own `codex app-server`, in the session's folder, and it stops when the pane

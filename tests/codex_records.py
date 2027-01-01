@@ -68,6 +68,7 @@ class FakeServer:
         self.error: Exception | None = None
         self.refuses: set[str] = set()  # threads it can't give
         self.limits: dict | Exception | None = None  # what account/rateLimits/read gives; None: it doesn't know it
+        self.models: list[dict] = []  # what model/list gives
         self.closed = 0
 
     def __call__(self, command: list[str]) -> FakeServer:  # as Codex's `connect`
@@ -92,8 +93,12 @@ class FakeServer:
             if isinstance(self.limits, Exception):
                 raise self.limits
             return self.limits
-        if method == "thread/list":
-            rows = sorted((t[0] for t in self.threads.values()), key=lambda t: t.get("updatedAt") or 0, reverse=True)
+        if method == "model/list":
+            return {"data": self.models}
+        if method == "thread/list":  # your sessions, or the subagents they started
+            agents = "subAgentThreadSpawn" in (params.get("sourceKinds") or [])
+            rows = sorted((t[0] for t in self.threads.values() if bool(t[0].get("parentThreadId")) == agents),
+                          key=lambda t: t.get("updatedAt") or 0, reverse=True)
         elif method == "thread/read":
             if params["threadId"] not in self.threads or params["threadId"] in self.refuses:
                 raise Refused("Codex couldn't do it: no such thread")

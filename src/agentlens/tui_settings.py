@@ -395,6 +395,17 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                 id=f"set-{p.id}-drive", classes="set-drive"), id=f"set-{p.id}-drive-row", about=whose)
                             drive.display = cfg.shows(p.id)
                             yield drive
+                            if p.modes:
+                                mode = row(f"New in {p.name}", Select([(label, m) for m, label in p.modes.items()],
+                                                                     value=cfg.mode_for(p.id), allow_blank=False, compact=True,
+                                                                     id=f"set-{p.id}-mode", classes="set-program-mode"),
+                                           id=f"set-{p.id}-mode-row", about=note(
+                                               f"about-{p.id}-mode", f"New in {p.name}", f"What a {p.name} session you start "
+                                               f"here may do without asking you. {new_key}'s dialog has it too, for that one. "
+                                               f"A session {p.name} already has keeps what it had there, and a goal's or a task's "
+                                               "is as you've set it up.", new=True))
+                                mode.display = cfg.drives(p.id)
+                                yield mode
                     tasks = note("set-handoff-note", "Tasks from other programs", new=True)
                     yield row("Tasks", Checkbox("From other programs", cfg.handoffs, compact=True, id="set-handoffs"),
                               gap=True, about=tasks)
@@ -822,6 +833,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             for p in self._others():
                 for its_row in self.query(f"#set-{p.id}-own, #set-{p.id}-drive-row"):
                     its_row.display = self._app.config.shows(p.id)
+            self._show_modes()
             self.query_one("#set-usage-provider-row").display = len(self._app.config.providers) > 1
             select = self.query_one("#set-usage-provider", Select)
             with select.prevent(Select.Changed):  # showing them changes nothing: your pick is kept for when it's back
@@ -850,7 +862,19 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                  if (event.value == "run" if p == provider else p in self._app.config.drive)]
         if drive != self._app.config.drive:
             self._set("drive", drive)
+            self._show_modes()
             self._show_who_can()
+
+    def _show_modes(self) -> None:
+        for p in self._others():
+            for its_row in self.query(f"#set-{p.id}-mode-row"):
+                its_row.display = self._app.config.drives(p.id)
+
+    @on(Select.Changed, ".set-program-mode")
+    def _program_mode(self, event: Select.Changed) -> None:
+        provider = str(event.select.id).removeprefix("set-").removesuffix("-mode")
+        if event.value != self._app.config.mode_for(provider):
+            self._set("default_modes", {**self._app.config.default_modes, provider: str(event.value)})
 
     @on(Input.Submitted, ".set-program")
     @on(Input.Blurred, ".set-program")

@@ -527,7 +527,7 @@ def test_new_session_starts_on_the_model_picked_and_the_dialog_on_the_default(pr
             await until(pilot, lambda: isinstance(app.screen, NewSessionScreen))
             model = app.screen.query_one("#new-model", Select)
             assert model.value == "default" and model.display
-            assert [label for label, _ in app.screen.models] == [
+            assert [str(label) for label, _ in model._options] == [
                 "Default (recommended) · Opus 5.5 · Org default", "Opus 5.5 · For complex work", "Haiku 5.5 · Fastest"]
             model.value = "haiku"
             await pilot.press(*"map the parser", "enter")

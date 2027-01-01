@@ -1,10 +1,11 @@
 """Adapter for Codex sessions, read through Codex's own `codex app-server`.
 
 That's the interface Codex documents for other programs (https://learn.chatgpt.com/docs/app-server). Its session
-files under ~/.codex aren't documented, so agentlens leaves them alone, but for what a task's replies used (codex_used). agentlens keeps one app-server
+files under ~/.codex aren't documented, so agentlens leaves them alone, but for how full a
+session's context window is and what a task's replies used (codex_used). agentlens keeps one app-server
 running while Codex is picked in the settings, and asks it only for what's saved: which sessions there are
-(thread/list), their turns (thread/turns/list) and what was said and done in them (thread/items/list), and for
-your plan's limits (account/rateLimits/read). None of these starts a turn, resumes a session or changes one.
+(thread/list), the subagents they started (the same), their turns (thread/turns/list) and what was said and done in them
+(thread/items/list), and for your plan's limits (account/rateLimits/read). None of these starts a turn, resumes a session or changes one.
 
 The app-server is a program of its own, beside the Codex you work in. It knows what that one has saved, not
 what it's doing: every session is "not loaded" to it. So a turn with no end saved yet reads as working, unless
@@ -26,15 +27,17 @@ import sys
 import threading
 from collections import deque
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from agentlens import autopilot, coordinator, providers, session_tools
-from agentlens.adapters import Conversation, Reader, codex_programs
+from agentlens.adapters import Conversation, Reader, codex_programs, codex_used
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, ask_you_event, image_marks, short_path
 from agentlens.model import (
     AWAY,
+    DORMANT,
     MODEL,
     TURN_APPROVAL,
     TURN_ENDED,
@@ -56,6 +59,7 @@ from agentlens.usage import Window
 ANSWER_SECONDS = 20  # how long a request may take before Codex counts as not answering
 THREADS = 100  # sessions on the wall at most, the last active first
 PAGE = 100
+SUBAGENTS = 300  # subagents at most, of all those sessions, the last active first
 WALL_TURNS = 50  # of a session's turns, the newest: for its state, and the times of items without their own
 AWAY_AFTER = timedelta(hours=2)  # as for Claude Code's: waiting longer than this, you weren't there
 STDERR_LINES = 10
@@ -250,6 +254,7 @@ class Codex(Reader):
         self._starting = threading.Lock()  # the wall and History both ask, and share one server
         self._closed = False
         self._read: dict[str, tuple[tuple, Reading]] = {}
+        self._subagents: dict[str, tuple[Any, AgentRun]] = {}  # by thread, with when Codex last saved of it
 
     def close(self) -> None:
         with self._starting:
@@ -259,23 +264,28 @@ class Codex(Reader):
 
     def recent(self, since: datetime) -> list[Reading]:
         found, kept = [], {}
+        started = self._started(since)
         for thread in self._threads(since, THREADS):
             thread_id = str(thread["id"])
-            stamp = (thread.get("updatedAt"), thread.get("recencyAt"), thread.get("name"),
+            agents = _tree(thread_id, started)
+            stamp = (tuple((a["id"], a.get("updatedAt")) for a in agents), thread.get("updatedAt"), thread.get("recencyAt"), thread.get("name"),
                      thread.get("model"), thread.get("reasoningEffort"),
                      json.dumps(thread.get("status"), sort_keys=True))
             before = self._read.get(thread_id)
-            if before is not None and before[0] == stamp and before[1].turn != TURN_WORKING:
+            at_work = before is not None and any(a.finished is False for a in before[1].session.subagents)
+            if before is not None and before[0] == stamp and before[1].turn != TURN_WORKING and not at_work:
                 kept[thread_id] = before
             else:
                 try:
-                    kept[thread_id] = (stamp, self._reading(thread))
+                    kept[thread_id] = (stamp, self._reading(thread, agents))
                 except Refused:
                     if before is None:
                         continue  # this one can't be read; the others can
                     kept[thread_id] = before
             found.append(kept[thread_id][1])
         self._read = kept
+        here = {str(a["id"]) for a in started}
+        self._subagents = {k: v for k, v in self._subagents.items() if k in here}
         return found
 
     def sessions(self, since: datetime | None = None) -> Iterator[Session]:
@@ -303,7 +313,7 @@ class Codex(Reader):
         thread = self._call("thread/read", {"threadId": thread_id}).get("thread")
         if not isinstance(thread, dict) or not thread.get("id"):
             raise Refused("Codex didn't give that session.")
-        return self._reading(thread)
+        return self._reading(thread, _tree(thread_id, self._started(_seconds(thread.get("createdAt")))))
 
     def limits(self) -> tuple[list[Window], list[str]]:
         """Your Codex plan's limits, as Codex has them of OpenAI, and what else it says of your plan. It asks with
@@ -339,13 +349,36 @@ class Codex(Reader):
             if not cursor or not page or (most is not None and len(rows) >= most):
                 return rows
 
-    def _threads(self, since: datetime | None, most: int | None) -> Iterator[dict]:
-        """The sessions you talk to (not the ones Codex starts for itself, or that a script ran), the last
-        active first."""
+    def _started(self, since: datetime | None) -> list[dict]:
+        """The subagents your sessions started, those last active since then."""
+        try:
+            return list(self._threads(since, SUBAGENTS, {"sourceKinds": ["subAgentThreadSpawn"]}))
+        except Refused:
+            return []  # a Codex that doesn't list them: the sessions still show
+
+    def _agent(self, thread: dict) -> AgentRun | None:
+        """One subagent, for the map. Read again only once Codex has saved more of it, or while it's at work."""
+        key, stamp = str(thread["id"]), thread.get("updatedAt")
+        before = self._subagents.get(key)
+        if before is not None and before[0] == stamp and before[1].finished:
+            return before[1]
+        try:
+            turns = self._pages("thread/turns/list", {"threadId": key, "itemsView": "notLoaded",
+                                                      "sortDirection": "desc"}, WALL_TURNS)
+            entries = self._pages("thread/items/list", {"threadId": key, "sortDirection": "desc"}, EVENT_LIMIT)
+            run = _as_agent(thread, self._made(thread, turns[::-1], entries[::-1]))
+        except Refused:
+            return before[1] if before is not None else None
+        self._subagents[key] = (stamp, run)
+        return run
+
+    def _threads(self, since: datetime | None, most: int | None, which: dict | None = None) -> Iterator[dict]:
+        """The sessions you talk to (not the ones Codex starts for itself, or that a script ran), or with `which` those
+        it says, the last active first."""
         cursor, count = None, 0
         while True:
             result = self._call("thread/list", {"limit": PAGE, "sortKey": "updated_at", "sortDirection": "desc",
-                                                **({"cursor": cursor} if cursor else {})})
+                                                **(which or {}), **({"cursor": cursor} if cursor else {})})
             page = [t for t in _rows(result) if t.get("id")]
             for thread in page:
                 updated = _seconds(thread.get("updatedAt"))
@@ -359,11 +392,20 @@ class Codex(Reader):
             if not cursor or not page:
                 return
 
-    def _reading(self, thread: dict) -> Reading:
+    def _reading(self, thread: dict, agents: list[dict] | None = None) -> Reading:
         turns = self._pages("thread/turns/list", {"threadId": thread["id"], "itemsView": "notLoaded",
                                                   "sortDirection": "desc"}, WALL_TURNS)
         entries = self._pages("thread/items/list", {"threadId": thread["id"], "sortDirection": "desc"}, EVENT_LIMIT)
-        return self._made(thread, turns[::-1], entries[::-1])
+        made = self._made(thread, turns[::-1], entries[::-1])
+        runs = {str(a["id"]): run for a in agents or [] if (run := self._agent(a)) is not None}
+        for agent in agents or []:
+            if (run := runs.get(str(agent["id"]))) is not None:
+                # Each by its own id as the call that started it: Codex's item for that isn't among the last ones read.
+                runs.get(_parent(agent), made.session.main).agent_calls[run.launched_by or ""] = bool(run.finished)
+        made.session.subagents = list(runs.values())
+        if (fill := codex_used.context(thread.get("path"))) is not None:
+            made.session.main.context_tokens, made.session.main.context_window = fill
+        return made
 
     @staticmethod
     def _made(thread: dict, turns: list[dict], entries: list[dict] | None = None) -> Reading:
@@ -372,6 +414,34 @@ class Codex(Reader):
         except (TypeError, ValueError, KeyError, AttributeError) as e:
             # Laid out in a way agentlens doesn't know, as another version of Codex might: the others still show.
             raise Refused(f"agentlens couldn't read one of Codex's sessions: {type(e).__name__}") from e
+
+
+def _parent(thread: dict) -> str:
+    """The thread that started this subagent; "" if it isn't one."""
+    return str(thread.get("parentThreadId") or "")
+
+
+def _tree(thread_id: str, started: list[dict]) -> list[dict]:
+    """The subagents a session started, and those they did, of all there are."""
+    found, by = [], {thread_id}
+    while more := [a for a in started if _parent(a) in by and a not in found]:
+        found += more
+        by = {str(a["id"]) for a in more}
+    return found
+
+
+def _as_agent(thread: dict, read: Reading) -> AgentRun:
+    """A subagent's thread as the map has it: what it was told to do, by the role and the name Codex gave it."""
+    run = read.session.main
+    run.id = run.launched_by = str(thread["id"])
+    nickname, role = str(thread.get("agentNickname") or ""), str(thread.get("agentRole") or "")
+    run.agent_type = role or nickname
+    told = _line(str(thread.get("preview") or ""), 80)
+    run.description = told or nickname or "subagent"
+    run.background = True  # Codex's go on while the session that started them does
+    run.spans = [replace(s, kind=DORMANT) if s.kind in (WAITING_ON_YOU, AWAY) else s for s in run.spans]
+    run.finished = read.turn not in (TURN_WORKING, TURN_APPROVAL, TURN_QUESTION, TURN_NONE)
+    return run
 
 
 def _rows(result: dict) -> list[dict]:

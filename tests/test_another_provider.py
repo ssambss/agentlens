@@ -21,14 +21,18 @@ from agentlens import autopilot, learned, noticing, providers, workers
 from agentlens import config as config_mod
 from agentlens.adapters import Conversation, Reader
 from agentlens.adapters.codex import Codex, CodexError
+from agentlens.commands import Catalog, Choice, Command
 from agentlens.coordinator import DONE, TELL
 from agentlens.driver import PERMISSION, WAITING
 from agentlens.engines import Engine
 from agentlens.handoffs import BLOCKED, NOT_YET
 from agentlens.learned import Case, Rule
 from agentlens.model import TURN_ENDED, AgentRun, Event, Reading, Session
-from agentlens.providers.base import APPROVE, HISTORY, LIVE_STATE, MESSAGE, START, STOP, USAGE, WALL, Provider
+from agentlens.providers.base import (
+    APPROVE, COMMANDS, CONTEXT, HISTORY, LIVE_STATE, MESSAGE, PICK, START, STOP, SUBAGENTS, USAGE, WALL, Provider,
+)
 from agentlens.tui import AgentlensApp, SessionPane
+from agentlens.tui_driven import NewSessionScreen
 from agentlens.usage import Window
 
 OTHER = "other"
@@ -44,9 +48,10 @@ class OtherReader(Reader):
 
     def _reading(self) -> Reading:
         now = datetime.now(timezone.utc)
-        main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now)
+        main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now, context_tokens=30, context_window=120)
+        helper = AgentRun("h-1", "helper", "Time it", False, now - timedelta(minutes=9), now, finished=True)
         session = Session(providers.key(OTHER, "s-1"), "demo", "Tune the parser", "cli", "1", main,
-                          cwd=self.cwd, provider=OTHER)
+                          cwd=self.cwd, provider=OTHER, subagents=[helper])
         return Reading(session, [Event(now, "claude", "Tuned.", "Tuned.")], TURN_ENDED, now)
 
     def recent(self, since):
@@ -64,6 +69,9 @@ class OtherReader(Reader):
     def whole(self, since, skip=lambda cwd: False):
         now = datetime.now(timezone.utc)
         yield Conversation("s-1", "D:\\work\\demo", [Event(now, "you", "Tune it", "Tune it")])
+
+    def models(self):
+        return ["o-1", "o-2"]
 
     def limits(self):
         return [Window("seven_day", 0.4)], ["Plan: other"]
@@ -104,6 +112,9 @@ class OtherEngine(Engine):
         session.new_id = None if session.session_id else providers.key(OTHER, names[-1])
         client.session = session
         servers.append(await session.tools_server())
+
+    async def commands(self, client):
+        return Catalog([Command("tune", "Tune it")], [Choice("o-1")])
 
     async def messages(self, client):
         while (message := await client.get()) is not None:
@@ -157,8 +168,9 @@ servers: list = []  # the MCP server each of its sessions was given for agentlen
 def other(monkeypatch):
     names.clear(), told.clear(), ran.clear(), asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
     monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
-        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE}),
-        runs=frozenset({LIVE_STATE, START, MESSAGE, APPROVE, STOP}),
+        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE, CONTEXT, SUBAGENTS}),
+        runs=frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP}),
+        modes={"o-own": "As Other is set up", "o-look": "Look only"},
         about="Other's come from Other."))
 
 
@@ -286,6 +298,34 @@ def test_each_session_of_its_has_agentlenss_tools_by_a_token_of_its_own(projects
         (read,), _ = await run(server, {"id": 1, "method": "tools/call", "params": {
             "name": "read_paused_session", "arguments": {"session": "Tune the parser"}}})
         assert "Otto:\nHeard: hello" in read["result"]["content"][0]["text"]
+
+    run_app(app, steps)
+
+
+def test_you_pick_its_mode_and_model_and_it_has_its_commands_context_and_subagents(projects, tmp_path):
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER])
+    app._new_session_folder = lambda: str(tmp_path)
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "other-s-1" in app.sessions)
+        live = app.sessions["other-s-1"]
+        assert live.context_fill == 0.25 and [a.description for a in live.past_subagents] == ["Time it"]
+        app.action_settings()
+        await until(pilot, lambda: bool(app.screen.query("#set-other-mode")))
+        assert app.screen.query_one("#set-other-mode-row").display
+        await pilot.press("escape")
+        app.action_new_session()
+        await until(pilot, lambda: isinstance(app.screen, NewSessionScreen) and app.screen.query("#new-prompt"))
+        mode, model = app.screen.query_one("#new-mode", Select), app.screen.query_one("#new-model", Select)
+        app.screen.query_one("#new-runs", Select).value = OTHER
+        await until(pilot, lambda: mode.value == "o-own" and [v for _, v in model._options] == ["default", "o-1", "o-2"])
+        mode.value, model.value = "o-look", "o-2"
+        app.screen.query_one("#new-prompt").text = "hello"
+        await pilot.press("enter")
+        await until(pilot, lambda: any(d.state == WAITING for d in app.driven.values()))
+        (driven,) = app.driven.values()
+        assert (driven.permission_mode, driven.model) == ("o-look", "o-2") and app.config.mode_for(OTHER) == "o-look"
+        assert [c.name for c in app.command_catalog(driven.key).commands if not c.local] == ["tune"]
 
     run_app(app, steps)
 

@@ -1,8 +1,10 @@
-"""What the replies in a Codex session used, by Codex's own count, for a task handed over (agentlens.metrics).
+"""What the replies in a Codex session used, by Codex's own count, for a task handed over (agentlens.metrics), and how full
+a session's context window is, for the wall.
 
-Codex's app-server gives no count of a saved session, so this is the one place that looks in the files Codex keeps of them
-(`sessions` in its home folder), and only for a task's own. Their layout isn't documented: this is as 0.180.0-alpha.5.1
-writes it, a token_usage_record for each reply. What's laid out another way isn't known, rather than none.
+Codex's app-server gives no count of a saved session, only of one it runs, so this is the one place that looks in the files
+Codex keeps of them (`sessions` in its home folder). It only reads them. Their layout isn't documented: this is as
+0.180.0-alpha.5.1 writes it, a token_usage_record for each reply, and a token_count with the window's size after it. What's
+laid out another way isn't known, rather than none.
 """
 
 from __future__ import annotations
@@ -11,6 +13,8 @@ import json
 import os
 from glob import escape
 from pathlib import Path
+
+TAIL_BYTES = (256 * 1024, 8 * 1024 * 1024)  # how much of a file's end is looked in for the last count: this, then this
 
 
 def _home() -> Path:
@@ -44,6 +48,35 @@ def transcripts(thread_id: str) -> list[Path]:
     day = own.parent.relative_to(folder).parts  # its subagents started on that day or later
     return [own, *(path for path in folder.glob("*/*/*/rollout-*.jsonl")
                    if path != own and path.parent.relative_to(folder).parts >= day and _belongs_to(path) == thread_id)]
+
+
+def context(file: object) -> tuple[int, int] | None:
+    """How many tokens a session's context holds and how many it can, by the last count in its file. None: not known."""
+    if not isinstance(file, str) or not file:
+        return None
+    try:
+        with open(file, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            for tail in TAIL_BYTES:
+                f.seek(max(0, size - tail))
+                for line in reversed(f.read(tail).split(b"\n")):
+                    if b'"token_count"' in line and (found := _context_in(line)) is not None:
+                        return found
+                if tail >= size:
+                    break
+    except OSError:
+        pass
+    return None
+
+
+def _context_in(line: bytes) -> tuple[int, int] | None:
+    try:
+        payload = json.loads(line)["payload"]
+        info = payload["info"] if payload.get("type") == "token_count" else None
+        tokens, window = info["last_token_usage"]["total_tokens"], info["model_context_window"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None  # cut off, or a count with nothing in it
+    return (tokens, window) if isinstance(tokens, int) and isinstance(window, int) and window > 0 else None
 
 
 def _count(usage: dict, name: str) -> int | None:

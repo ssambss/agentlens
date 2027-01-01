@@ -38,7 +38,7 @@ GOAL = "a1b2c3d4"
 # and the attention log.
 PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"wall": "full", "handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
-       "exchanges": False, "exchange_projects": [], "goal_programs": [], "drive": [], "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
+       "exchanges": False, "exchange_projects": [], "goal_programs": [], "drive": [], "default_modes": {}, "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
        "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
 GONE = {"new_offers_goal"}  # n offers goals whenever they're on, as it did unless you turned that off
 

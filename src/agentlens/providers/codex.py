@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from agentlens import asking
 from agentlens.providers.base import (
-    APPROVE, BACKGROUND, CHANGES, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, RUN_IT, START,
-    STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
+    APPROVE, BACKGROUND, CHANGES, COMMANDS, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE, MODEL_AND_EFFORT, PICK,
+    RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
 )
 
 if TYPE_CHECKING:
@@ -19,6 +19,17 @@ if TYPE_CHECKING:
     from agentlens.engines import Engine
 
 CODEX = "codex"
+
+# What a session may do without asking you (agentlens.engines.codex has what each is to Codex). Their names are no mode of
+# Claude Code's: panes kept from before you could pick have one of those, which meant nothing to Codex and still doesn't.
+OWN_MODE, READ_ONLY, ASK, REVIEWED, PLAN = "codex-own", "codex-read-only", "codex-ask", "codex-reviewed", "codex-plan"
+MODES = {
+    OWN_MODE: "As your Codex is set up (default)",
+    READ_ONLY: "Read only, ask for anything more",
+    ASK: "Work in its folder, ask for anything more",
+    REVIEWED: "Work in its folder, Codex's reviewer answers for you",
+    PLAN: "Plan first, no changes until you approve",
+}
 
 _IN_CODEX = "agentlens only reads Codex's sessions. {what} in Codex."
 
@@ -93,21 +104,23 @@ def _error(printed: str) -> str:
     return said[-300:]
 
 
-PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, USAGE}), {
+PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({
+    WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, CONTEXT, SUBAGENTS, USAGE}), {
     LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
                 "not that it waits on an approval.",
-    CONTEXT: "Codex doesn't give another program how many tokens a saved session holds.",
-    SUBAGENTS: "agentlens doesn't read the threads a Codex session starts.",
     START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
+    PICK: _IN_CODEX.format(what="Pick them") + RUN_IT,
     MESSAGE: _IN_CODEX.format(what="Type to it or stop it") + RUN_IT,
+    COMMANDS: _IN_CODEX.format(what="Use them") + RUN_IT,
     APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
     STOP: _IN_CODEX.format(what="Allow or deny what it does") + RUN_IT,
     LEAD: "agentlens has to run a goal's lead itself." + RUN_IT,
     BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
     TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
     MACHINES: "Only Claude Code's sessions come from your other machines.",
-}, frozenset({LIVE_STATE, START, MESSAGE, APPROVE, STOP, LEAD}), setting="codex_path",
+}, frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, LEAD}), setting="codex_path",
     found="codex on your PATH, or the desktop app's",
     about="Codex's come from Codex's own program, which agentlens runs in the background while they're on, and only "
           "then: the ones active in the past day are on the wall. Read only, you go to Codex to type to one or answer "
-          "it, and agentlens can't tell you that one waits on an approval, as Codex doesn't say.")
+          "it, and agentlens can't tell you that one waits on an approval, as Codex doesn't say.",
+    modes=MODES)

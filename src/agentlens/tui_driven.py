@@ -46,12 +46,7 @@ from agentlens.model import Event
 from agentlens.selectable import Selectable
 from agentlens.textbox import MessageBox, TextInput
 
-MODE_LABELS = {
-    "default": "Ask before edits and commands (default)",
-    "acceptEdits": "Accept file edits, ask for commands",
-    "plan": "Plan first, no changes until you approve",
-    "auto": "Auto: a classifier approves safe actions",
-}
+MODE_LABELS = providers.get(providers.CLAUDE).modes
 
 # The model a new session starts on unless you pick another: whichever Claude Code starts on itself.
 DEFAULT_MODEL = "default"
@@ -59,13 +54,13 @@ DEFAULT_MODEL = "default"
 FALLBACK_MODELS = [Choice("opus", "Opus"), Choice("sonnet", "Sonnet"), Choice("haiku", "Haiku")]
 
 
-def model_options(models: list[Choice]) -> list[tuple[str, str]]:
+def model_options(models: list[Choice], provider: str = providers.CLAUDE) -> list[tuple[str, str]]:
     """The new-session dialog's models: Claude Code's list, as a session last gave it
-    (`Sonnet 5.5 · Most efficient for simpler tasks`), and its default."""
+    (`Sonnet 5.5 · Most efficient for simpler tasks`), and its default. Another program's, as it last said."""
     options = [(" · ".join(filter(None, (m.label or m.value, m.description))), m.value)
-               for m in models or FALLBACK_MODELS]
+               for m in models or (FALLBACK_MODELS if provider == providers.CLAUDE else [])]
     if all(value != DEFAULT_MODEL for _, value in options):
-        options.insert(0, ("Default model, as Claude Code picks it", DEFAULT_MODEL))
+        options.insert(0, (f"Default model, as {providers.get(provider).name} picks it", DEFAULT_MODEL))
     return options
 
 
@@ -91,6 +86,8 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
         model=d.running_model,
         effort=d.running_effort,
         effort_at=d.effort_at,
+        context_tokens=d.context_tokens,
+        context_window=d.context_window,
         provider=d.provider,
         repo=providers.get(d.provider).place(d.cwd),
     )
@@ -355,11 +352,11 @@ class CommandMenu(OptionList, can_focus=False):
 
 
 def default_hint(claude_code: bool = True, quiet: bool = False) -> Text:
-    """Under the box: what to type, with your key for the keys list. Another program's has agentlens's own
+    """Under the box: what to type, with your key for the keys list. Another program's has its own
     commands, and no @: naming your other sessions to it is Claude Code's. `quiet`: quiet
     alerts are on, so it can go in front."""
     typed = "Type / for Claude Code's commands, @ for your other sessions" if claude_code else \
-        "Type / for agentlens's commands"
+        "Type / for commands"
     return Text(f"{typed} · Shift+Enter starts a new line · Esc leaves the box; then "
                 f"{keys_mod.name('show-keys')} lists every key · Alt+V pastes an image"
                 f"{' · Alt+Z puts it in front' if quiet else ''}", style="dim")
@@ -716,19 +713,22 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
     which at the top (Ctrl+G switches), starting on `goal`. `models`: the ones Claude Code offers.
     `machine`: another of yours, whose agentlens starts the session in a folder there: a session only,
     and its folder isn't looked for here. `runs`: the programs it can run a session in (agentlens.providers), the
-    first to begin with; with more than one, you pick. `leads`: the same, for a goal's lead."""
+    first to begin with; with more than one, you pick. `leads`: the same, for a goal's lead. `modes`: the mode each of
+    them but Claude Code begins with (Config.mode_for); `others`: the models each has said it offers."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel"),
                 Binding("ctrl+g", "switch_kind", "Session or goal", show=False, priority=True)]
 
     def __init__(self, folder: str, mode: str, space: Callable[[str, str, bool], str] | None = None,
                  goal: bool = False, both: bool = False, models: list[Choice] | None = None,
-                 machine: str = "", runs: list[str] | None = None, leads: list[str] | None = None) -> None:
+                 machine: str = "", runs: list[str] | None = None, leads: list[str] | None = None,
+                 modes: dict[str, str] | None = None, others: dict[str, list[Choice]] | None = None) -> None:
         super().__init__()
         self.runs = [providers.CLAUDE] if machine or not runs else list(runs)
         self.leads = list(leads or [providers.CLAUDE])
         self.folder, self.mode = folder, mode if mode in PERMISSION_MODES else "default"
-        self.models = model_options(models or [])
+        self.offered = {providers.CLAUDE: models or [], **(others or {})}
+        self.modes = {**(modes or {}), providers.CLAUDE: self.mode}
         self.machine = machine
         # The space a session (or a goal's lead, the bool) started in this folder, with this first message, goes in.
         self.space = None if machine else space
@@ -737,6 +737,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         self.goal = goal and not machine
         self.provider = self._programs[0]
         self.both = both and not machine  # it starts either, and says which at the top
+        self._shown_modes = [mode for _, mode in self._modes()]
 
     def compose(self) -> ComposeResult:
         with Vertical(id="new-dialog"):
@@ -756,26 +757,50 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
                     yield Button("Browse…", id="new-browse")
             # The folder isn't always the space's: in a space you made, it goes in that space wherever it works.
             yield Static(self._space_line(self.folder, ""), id="new-space")
-            mode = Select([(label, mode) for mode, label in MODE_LABELS.items()], value=self.mode,
-                          allow_blank=False, id="new-mode")
-            mode.display = self._claude_code  # Codex's approvals and sandbox are as your Codex has them
+            mode = Select(self._modes(), value=self._mode(), allow_blank=False, id="new-mode")
+            mode.display = self._picks_mode
             yield mode
-            # Always Claude Code's default to begin with: a model you picked once is for that session.
-            model = Select(self.models, value=DEFAULT_MODEL, allow_blank=False, id="new-model")
-            model.display = not self.goal and self._claude_code  # a goal's lead starts on the default; its sessions on
+            # Always its program's default to begin with: a model you picked once is for that session.
+            model = Select(model_options(self.offered.get(self.provider, []), self.provider), value=DEFAULT_MODEL,
+                           allow_blank=False, id="new-model")
+            model.display = not self.goal and self._picks  # a goal's lead starts on the default; its sessions on
             yield model  # what it gives them
             yield Static(self._note(self.folder), id="new-note")
             yield FirstMessageInput(placeholder=self._placeholder(), id="new-prompt")
             yield Static(id="new-images")
             yield Static(id="new-error")
 
-    def offer_models(self, models: list[Choice]) -> None:
-        """A newer list from Claude Code, come while the dialog is open: a model you've picked stays picked."""
-        self.models = model_options(models)
+    @property
+    def _picks(self) -> bool:
+        """Whether you pick how its program starts a session: its mode and its model."""
+        return self._claude_code or not providers.get(self.provider, runs=True).missing(providers.PICK)
+
+    @property
+    def _picks_mode(self) -> bool:
+        """A goal's is for the sessions it starts, in Claude Code's terms: in another program they're as you set it up."""
+        return self._claude_code or not self.goal and self._picks and bool(providers.get(self.provider).modes)
+
+    def _modes(self) -> list[tuple[str, str]]:
+        # Another program without any still needs one for the picker, which doesn't show then.
+        return [(label, mode) for mode, label in (providers.get(self.provider).modes or MODE_LABELS).items()]
+
+    def _mode(self) -> str:
+        """What the picker begins with for the program picked: what you last picked for it here."""
+        offered = [mode for _, mode in self._modes()]
+        return self.modes[self.provider] if self.modes.get(self.provider) in offered else offered[0]
+
+    def offer_models(self, models: list[Choice], provider: str = providers.CLAUDE) -> None:
+        """A newer list from a program, come while the dialog is open: a model you've picked stays picked."""
+        self.offered[provider] = models
+        if provider == self.provider:
+            self.call_after_refresh(self._show_models)  # it may come before the pickers are all there
+
+    def _show_models(self) -> None:
+        options = model_options(self.offered.get(self.provider, []), self.provider)
         for select in self.query("#new-model").results(Select):
             picked = select.value
-            select.set_options(self.models)
-            select.value = picked if any(value == picked for _, value in self.models) else DEFAULT_MODEL
+            select.set_options(options)
+            select.value = picked if any(value == picked for _, value in options) else DEFAULT_MODEL
 
     def _title(self) -> Text:
         if self.machine:
@@ -802,8 +827,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             about = (f"agentlens on {self.machine} runs your own Claude Code there, in this folder of that machine's, "
                      "typeable right here.")
         elif not self._claude_code:
-            about = (f"Runs your own {providers.get(self.provider).name} in this folder, typeable right here. Its "
-                     "approvals and sandbox are as you've set it up. Experimental.")
+            about = f"Runs your own {providers.get(self.provider).name} in this folder, typeable right here. Experimental."
         else:
             about = "Runs your own Claude Code in this folder, typeable right here."
         if self.both:
@@ -855,8 +879,20 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         self.query_one("#new-title", Label).update(self._title())
         self.query_one("#new-about", Static).update(self._about())
         self.query_one("#new-note", Static).update(self._note(self._folder()))
-        self.query_one("#new-mode", Select).display = self._claude_code
-        self.query_one("#new-model", Select).display = not self.goal and self._claude_code
+        mode = self.query_one("#new-mode", Select)
+        if [value for _, value in self._modes()] != self._shown_modes:
+            self._shown_modes = [value for _, value in self._modes()]
+            with mode.prevent(Select.Changed):
+                mode.set_options(self._modes())
+                mode.value = self._mode()
+        mode.display = self._picks_mode
+        self._show_models()
+        self.query_one("#new-model", Select).display = not self.goal and self._picks
+
+    @on(Select.Changed, "#new-mode")
+    def _mode_changed(self, event: Select.Changed) -> None:
+        if event.value in self._shown_modes:
+            self.modes[self.provider] = str(event.value)  # kept while you look at another program
 
     def _folder(self) -> str:
         return self.query_one("#new-folder", TextInput).value.strip().strip('"')
@@ -934,9 +970,9 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             "cwd": str(Path(folder)),
             "prompt": self.query_one("#new-prompt", MessageBox).value,
             "images": list(self.images),
-            "mode": self.query_one("#new-mode", Select).value,
-            # None: its program's own. Another program's is as you've set that program up.
-            "model": None if self.goal or model == DEFAULT_MODEL or not self._claude_code else model,
+            # A goal's sessions' is always Claude Code's, whoever leads it: another program goes by your set-up of it.
+            "mode": self.modes[providers.CLAUDE] if self.goal else str(self.query_one("#new-mode", Select).value),
+            "model": None if self.goal or model == DEFAULT_MODEL else model,  # None: its program's own
             "goal": self.goal,
             "provider": self.provider,
         })

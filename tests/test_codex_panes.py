@@ -556,7 +556,7 @@ def test_n_starts_a_codex_session_in_a_pane_you_type_into(projects, tmp_path):
         runs = app.screen.query_one("#new-runs", Select)
         assert runs.value == providers.CLAUDE  # Claude Code's, as n always started
         runs.value = providers.CODEX
-        await until(pilot, lambda: not app.screen.query_one("#new-mode").display)
+        await until(pilot, lambda: app.screen.query_one("#new-mode", Select).value == "codex-own")
         assert "Runs your own Codex in this folder" in plain(app.screen.query_one("#new-about").content)
         app.screen.query_one("#new-prompt").text = "what's here?"
         await pilot.press("enter")
@@ -576,10 +576,11 @@ def test_n_starts_a_codex_session_in_a_pane_you_type_into(projects, tmp_path):
         (kept,) = OtherPanes().entries
         assert (kept["session_id"], kept["provider"], kept["cwd"]) == ("codex-thr-new", providers.CODEX, str(folder))
         assert app.config.driven_sessions == []
-        assert all(c.local for c in app.command_catalog(driven.key).commands)  # nothing of Claude Code's
+        assert [c.name for c in app.command_catalog(driven.key).commands if not c.local] == [  # Codex's, not Claude Code's
+            "plan", "review", "compact", "model", "effort", "rename"]
         assert app.mentionable(driven.key) == []  # naming your other sessions to it is Claude Code's
         hint = plain(pane(app, driven.key).query_one(".composer-hint", Static).content)
-        assert hint.startswith("Type / for agentlens's commands ·") and "@" not in hint
+        assert hint.startswith("Type / for commands ·") and "@" not in hint
         assert app.check_action("detach", ()) is False and app.check_action("interrupt", ()) is False
         await closed(app)
 

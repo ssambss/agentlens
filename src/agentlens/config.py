@@ -101,6 +101,9 @@ HEADER = """\
 # drive: whose sessions agentlens runs besides Claude Code's, so you can type into them, answer them, start them
 #   with n and continue them here: [codex], with Codex among `providers`. Experimental. This PC's alone: it isn't in
 #   an export. The ones it runs are kept in other-panes.json beside this file, not in driven_sessions.
+# default_modes: what a new session of one of those may do without asking you, by the program: codex: codex-read-only,
+#   codex-ask, codex-reviewed, codex-plan, or codex-own, as your Codex is set up, which it is unless you pick another.
+#   default_mode is Claude Code's. This PC's alone, as drive is.
 # machines: your other machines, whose sessions show on this wall too. Each has a name, how ssh reaches
 #   it (user@host, or a Host from your ssh config), and optionally the command that runs agentlens's
 #   link there, if `agentlens link` isn't on its PATH:
@@ -312,6 +315,8 @@ class Config:
     last_space: str | None = None
     last_folder: str | None = None  # where the last new session was started
     default_mode: str = "default"  # permission mode for new sessions
+    # The same for another program's new sessions, by its id: one of its modes (Provider.modes), else its first.
+    default_modes: dict[str, str] = field(default_factory=dict)
     cli_path: str | None = None  # Claude Code to run; empty uses `claude` on PATH
     # Where files and folders open: one of editor.EDITORS (code, zed, jetbrains, nvim...), or your own
     # command with {file} and {line} in it. Empty: $VISUAL or $EDITOR, else the first one installed.
@@ -394,6 +399,13 @@ class Config:
         """Whether agentlens runs the provider's sessions: Claude Code's, while they show, and the others you've had
         it run, while they show."""
         return self.shows(provider) and (provider == providers.CLAUDE or provider in self.drive)
+
+    def mode_for(self, provider: str) -> str:
+        """The mode a new session of the provider's starts in, unless you pick another for it."""
+        if provider == providers.CLAUDE:
+            return self.default_mode
+        modes, picked = providers.get(provider).modes, self.default_modes.get(provider, "")
+        return picked if picked in modes else next(iter(modes), "")
 
     def space_for(self, session_id: str, cwd: str, title: str, repo: str = "") -> str:
         """`repo`: the space's name where its folder doesn't give one here: the repository's name another machine
@@ -502,6 +514,8 @@ def parse(data: dict, path: Path | None = None) -> Config:
         last_space=data.get("last_space"),
         last_folder=data.get("last_folder"),
         default_mode=str(data.get("default_mode", defaults.default_mode)),
+        default_modes={str(p): str(mode) for p, mode in data["default_modes"].items() if mode}
+        if isinstance(data.get("default_modes"), dict) else {},
         cli_path=data.get("cli_path") or None,
         editor=str(data["editor"]) if data.get("editor") else None,
         editor_terminal=bool(data.get("editor_terminal", defaults.editor_terminal)),

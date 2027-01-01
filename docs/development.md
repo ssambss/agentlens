@@ -24,6 +24,8 @@ driver.py   sessions agentlens runs itself, whichever program runs them
 engines/    what runs one: the same few steps for each program
             claude.py   Claude Code, through its Agent SDK
             codex.py    Codex, through its own app-server (experimental)
+            codex_asks.py   what your MCP servers ask for through Codex, as permissions and questions
+            codex_commands.py   the / commands a Codex pane takes, and the modes a session can start in
             codex_stop.py   the hook Codex asks agentlens by before each tool, and the check that it's in force
             codex_reads.py  what holds a goal's lead in Codex to reading
 autopilot.py  a model answering a turn that has ended for you, or leaving it to you (experimental)

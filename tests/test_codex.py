@@ -169,7 +169,7 @@ def test_only_what_changed_is_read_again():
     assert server.commands == [["codex", "app-server"]]
     server.asked.clear()
     codex.recent(NOW - timedelta(days=1))
-    assert [method for method, _ in server.asked] == ["thread/list"]
+    assert [method for method, _ in server.asked] == ["thread/list"] * 2  # the sessions, and their subagents
     server.asked.clear()
     conversation(server, "t-1", NOW, reply="More.")
     latest = codex.recent(NOW - timedelta(days=1))[0]

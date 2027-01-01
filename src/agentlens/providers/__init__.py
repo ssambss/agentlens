@@ -23,8 +23,8 @@ from itertools import combinations
 
 from agentlens.providers import claude, codex
 from agentlens.providers.base import (  # noqa: F401 (what others take from here)
-    APPROVE, BACKGROUND, CAPABILITIES, CHANGES, CLAUDE, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE,
-    MODEL_AND_EFFORT, Provider, RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL,
+    APPROVE, BACKGROUND, CAPABILITIES, CHANGES, CLAUDE, COMMANDS, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE,
+    MODEL_AND_EFFORT, PICK, Provider, RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL,
 )
 from agentlens.providers.codex import CODEX
 

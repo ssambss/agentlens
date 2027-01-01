@@ -69,5 +69,12 @@ def answer(printed: str) -> dict:
     return result["structured_output"]
 
 
+MODES = {
+    "default": "Ask before edits and commands (default)",
+    "acceptEdits": "Accept file edits, ask for commands",
+    "plan": "Plan first, no changes until you approve",
+    "auto": "Auto: a classifier approves safe actions",
+}
+
 PROVIDER = ClaudeProvider(CLAUDE, "Claude Code", "Claude", frozenset(CAPABILITIES), setting="cli_path",
-                          found="claude on your PATH")
+                          found="claude on your PATH", modes=MODES)

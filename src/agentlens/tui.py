@@ -3472,7 +3472,7 @@ class AgentlensApp(App):
             self.notify(f"Folder not found: {cwd or '(unknown)'}", severity="error")
             return None
         driven = DrivenSession(
-            cwd, resume=resume, permission_mode=mode or self.config.default_mode, model=model or None,
+            cwd, resume=resume, permission_mode=mode or self._mode_to_start(provider, resume), model=model or None,
             on_change=self._driven_changed, on_rate_limit=lambda windows: self._rate_limit_seen(windows, provider),
             cli_path=self.config.cli_path,
             client_factory=self.client_factory, decide=self.decide, on_pilot=self._autopilot_decided,
@@ -3541,6 +3541,11 @@ class AgentlensApp(App):
                 self._set_space(MACHINE_VIEW)  # started from another machine's: it runs on this one
             self.call_after_refresh(self._focus_key, driven.key)
         return driven
+
+    def _mode_to_start(self, provider: str, resume: str | None) -> str:
+        """The mode a session starts in when none is given: your setting's. One of another program's that's continued stays
+        as that program has it: your setting is for those you start here."""
+        return "" if resume and provider != providers.CLAUDE else self.config.mode_for(provider)
 
     def _use_tools(self, driven: DrivenSession) -> None:
         """What a session's program starts with on top of its own, whichever it is (agentlens.session_tools). Not a
@@ -3753,7 +3758,7 @@ class AgentlensApp(App):
             driven.remembered = True
             self._save_config()
         elif driven.remembered and driven.provider != providers.CLAUDE:
-            self.other_panes.retitle(driven.session_id or "", driven.title)
+            self._remember_entry(driven)  # its title, and its mode once you've approved its plan: kept if they changed
         elif driven.remembered and self.config.retitle_driven(driven.session_id or "", driven.title):
             self._save_config()  # saved under your first message, before Claude Code titled it
 
@@ -3813,6 +3818,11 @@ class AgentlensApp(App):
             # What its program has saved of it, as the wall reads that program's: the files it changed.
             read = next((s for s in self.sources[driven.provider].sessions if s.session_id == driven.listed_as), None)
             live.changes = read.changes if read is not None else []
+            if read is not None:
+                live.subagents, live.past_subagents = read.subagents, read.past_subagents
+                live.main_spans = read.main_spans
+                if live.context_tokens is None:  # it says once it runs: until then, as saved
+                    live.context_tokens, live.context_window = read.context_tokens, read.context_window
             return live
         tail = self._driven_tails.get(driven.session_id or "")
         live.subagents, live.past_subagents = subagent_lists(tail, now)
@@ -3879,7 +3889,7 @@ class AgentlensApp(App):
             self._remember(driven)
             self.coordinator.got_id(key, driven.session_id or "")
             self.coordinator.got_title(key, live.title)
-            if driven.catalog is not None:
+            if driven.catalog is not None and driven.provider == providers.CLAUDE:
                 self._take_catalog(driven.catalog)
             if key in self.driven_space and driven.session_id:
                 # Remember a hand-picked space once Claude Code has given the session its id.
@@ -4593,7 +4603,11 @@ class AgentlensApp(App):
         def chosen(result: dict | None) -> None:
             if not result:
                 return
-            self.config.default_mode = result["mode"]
+            program = result.get("provider") or providers.CLAUDE
+            if result["goal"] or program == providers.CLAUDE:
+                self.config.default_mode = result["mode"]
+            elif providers.get(program).modes:
+                self.config.default_modes = {**self.config.default_modes, program: result["mode"]}
             if result["goal"]:
                 self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made,
                                                     program=result.get("provider") or providers.CLAUDE))
@@ -4606,7 +4620,11 @@ class AgentlensApp(App):
         both = self.config.coordinator and bool(leads)
         runs = [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *self._runs_others()]
         self.push_screen(NewSessionScreen(self._new_session_folder(), self.config.default_mode, space, goal=goal,
-                                          both=both, models=self.catalog.models, runs=runs, leads=leads), chosen)
+                                          both=both, models=self.catalog.models, runs=runs, leads=leads,
+                                          modes={p: self.config.mode_for(p) for p in runs if p != providers.CLAUDE},
+                                          others={p: [commands_mod.Choice(m) for m in self._models_of(p)] for p in runs
+                                                  if p != providers.CLAUDE}), chosen)
+        self._ask_for_models([p for p in runs if p != providers.CLAUDE])
         self._check_claude_code()  # offered while the dialog is open, if it has a new model
 
     def _keep_space_of(self, driven: DrivenSession | None) -> None:
@@ -4802,8 +4820,11 @@ class AgentlensApp(App):
     def _learn_models(self) -> None:
         """Ask the programs a goal's tasks can run in for their models, for a lead to pick from."""
         led = [goal.program for goal_id, goal in self.coordinator.goals.items() if goal_id in self.coordinator.lead_keys]
-        for program in dict.fromkeys(p for p in (*self.goal_programs(), *led)
-                                     if p != providers.CLAUDE and self.config.drives(p)):
+        self._ask_for_models(dict.fromkeys(p for p in (*self.goal_programs(), *led)
+                                           if p != providers.CLAUDE and self.config.drives(p)))
+
+    def _ask_for_models(self, programs: Iterable[str]) -> None:
+        for program in programs:
             self.run_worker(partial(self._read_models, program, self._reader(program)), thread=True, exclusive=True,
                             group=f"models-{program}")
 
@@ -4813,7 +4834,13 @@ class AgentlensApp(App):
         except RuntimeError:
             return  # as last known: a name is passed on as it's given until then
         if self.is_running and not get_current_worker().is_cancelled:
-            self.call_from_thread(self._program_models.__setitem__, program, models)
+            self.call_from_thread(self._take_models, program, models)
+
+    def _take_models(self, program: str, models: list[str]) -> None:
+        self._program_models[program] = models
+        for screen in self.screen_stack:
+            if isinstance(screen, NewSessionScreen):
+                screen.offer_models([commands_mod.Choice(m) for m in models], program)
 
     # Tasks handed over (experimental) -------------------------------------------------------
 

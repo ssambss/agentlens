@@ -328,6 +328,7 @@ def from_reading(reading: Reading, *, now: datetime, watching: datetime) -> Live
         main_spans=session.main.spans, cwd=session.cwd, worktree=session.worktree, changes=file_changes(session),
         provider=session.provider, repo=reading.place)
     set_context(live, session)
+    live.subagents, live.past_subagents = subagent_lists(session, now)
     fresh = reading.turn_at is not None and reading.turn_at >= watching
     if reading.turn == TURN_QUESTION:
         live.state, live.detail = QUESTION, "asked you a question"
@@ -371,7 +372,7 @@ def set_context(live: LiveSession, session: Session | None) -> None:
     run = session.main if session else None
     if run is not None and run.context_tokens is not None:
         live.context_tokens = run.context_tokens
-        live.context_window = context_window(run.context_model, run.context_tokens)
+        live.context_window = run.context_window or context_window(run.context_model, run.context_tokens)
     if run is not None and not live.model:  # one agentlens runs knows its own, newer than the transcript's
         live.model = run.last_model
     # One agentlens runs hears only some changes of effort itself, so the newest report counts, whoever has it.
@@ -404,7 +405,8 @@ def subagent_lists(session: Session | None, now: datetime) -> tuple[list[LiveSub
         sub = LiveSubagent(
             run.id, run.description or run.id, run.last_tool, run.end, started=run.start, agent_type=run.agent_type,
             background=run.background, parent="main" if parent is None or parent is session.main else parent.id,
-            finished=_handed_back(run) or (not run.background and returned), spans=run.spans,
+            finished=(_handed_back(run) or (not run.background and returned)) if run.finished is None else run.finished,
+            spans=run.spans,
         )
         sub.running = not sub.finished and now - run.end < SUBAGENT_RECENT
         (running if sub.running else past).append(sub)

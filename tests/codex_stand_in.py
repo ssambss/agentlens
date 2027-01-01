@@ -24,11 +24,16 @@ The script says what it has and does:
     {"question": text, "options": [labels]}   a question for you, waiting for the answer
     {"call": tool, "given": {...}}  a tool of the MCP server its thread was given (none: names those it lists). It
                                   starts that server, as Codex does, and replies with what the tool gave
+    {"plan": text}                a plan, as it ends a turn with one while it plans first
+    {"elicit": {...}}             what an MCP server asks through it (mcpServer/elicitation/request's params), waiting
+                                  for the answer, which it then says
+    {"subagent": command}         a subagent's command, which that one asks to run first
     {"limits": snapshot}          how much of the plan's limits is used, as it tells every program
     {"effort": level}             its thinking effort is changed, or, null, no longer set
     {"hang": true}              the turn goes on until it's interrupted
     {"fail": message}             the turn fails
     {"exit": true}                the program stops
+It lists the skills (`skills`) and models (`models`) the script has, and takes compact, review and a name.
 Everything it's sent goes to the log, a JSON line each.
 """
 
@@ -184,6 +189,23 @@ def play() -> None:
                             "questions": [{"id": "which", "header": "Which", "question": step["question"],
                                            "isOther": True, "isSecret": False,
                                            "options": [{"label": o, "description": ""} for o in step["options"]]}]}})
+        elif "plan" in step:
+            item_completed({"type": "plan", "id": f"plan-{turns}", "text": step["plan"]})
+        elif "elicit" in step:
+            asked += 1
+            if "call" in step:
+                item_started({"type": "mcpToolCall", "id": step["call"], "status": "inProgress", "server": step["elicit"]["serverName"],
+                              "tool": step["elicit"]["_meta"]["tool_name"], "arguments": step["elicit"]["_meta"]["tool_params"]})
+            waiting = (f"req-{asked}", step)
+            say({"id": waiting[0], "method": "mcpServer/elicitation/request",
+                 "params": {"threadId": thread_id, "turnId": turn_id, **step["elicit"]}})
+        elif "subagent" in step:
+            asked += 1
+            say({"method": "item/started", "params": {"threadId": "thr-child", "turnId": "t", "item": command(step["subagent"])}})
+            say({"method": "item/agentMessage/delta", "params": {"threadId": "thr-child", "turnId": "t", "delta": "not yours"}})
+            waiting = (f"req-{asked}", step)
+            say({"id": waiting[0], "method": "item/commandExecution/requestApproval", "params": {
+                "threadId": "thr-child", "turnId": "t", "itemId": f"cmd-{asked}", "command": step["subagent"]}})
         elif "call" in step:
             item = {"type": "mcpToolCall", "id": f"mcp-{turns}", "server": next(iter(servers)), "tool": step["call"],
                     "status": "inProgress", "arguments": step.get("given") or {}}
@@ -211,6 +233,10 @@ def answered(step: dict, result: dict) -> None:
         item_completed(command(step["ask"], "completed" if ok else "declined"))
         if result.get("decision") == "cancel":
             end("interrupted")
+    elif "elicit" in step:
+        steps.insert(0, {"say": json.dumps(result)})
+    elif "subagent" in step:
+        steps.insert(0, {"say": result["decision"]})
     elif "edit" in step:
         ok = result.get("decision") in ("accept", "acceptForSession")
         item_completed({**step["item"], "status": "completed" if ok else "declined"})
@@ -281,6 +307,20 @@ for line in sys.stdin:
     elif method == "config/read":
         config = {"web_search": json.loads(given["web_search"])} if "web_search" in given else {}
         say({"id": ident, "result": {"config": {**config, **script.get("config", {})}, "origins": {}}})
+    elif method == "skills/list":
+        say({"id": ident, "result": {"data": [{"cwd": "", "errors": [], "skills": script.get("skills", [])}]}})
+    elif method == "model/list":
+        say({"id": ident, "result": {"data": script.get("models", []), "nextCursor": None}})
+    elif method == "thread/name/set":
+        say({"id": ident, "result": {}})
+        tell("thread/name/updated", threadName=params["name"])
+    elif method in ("thread/compact/start", "review/start"):
+        turns += 1
+        turn_id = f"turn-{turns}"
+        say({"id": ident, "result": {}})
+        tell("turn/started", turn={"id": turn_id, "status": "inProgress", "items": []})
+        item_completed({"type": "contextCompaction" if "compact" in method else "enteredReviewMode", "id": "c"})
+        end()
     elif method == "thread/inject_items":
         say({"id": ident, "result": {}})
     elif method == "turn/interrupt":

@@ -99,10 +99,12 @@ class AgentRun:
     last_tool: str | None = None
     pending_tools: list[tuple[str, datetime]] = field(default_factory=list)  # (tool, called at), no result yet
     context_tokens: int | None = None  # how much of its context window its last model call filled, when known
+    context_window: int = 0  # how many tokens that window holds, where its program says; else it's told by the model
     context_model: str = ""  # the model that call asked for: "claude-opus-5-5", "claude-sonnet-4-5[1m]"
     last_model: str = ""  # the model that answered it, which can differ from the one asked for
     last_effort: str = ""  # its thinking effort, as its program last reported it ("xhigh"); empty: not known
     effort_at: datetime | None = None  # when that was reported, or stopped being known
+    finished: bool | None = None  # a subagent's, where its program says: whether it's done; None: told by what it did
 
     def minutes(self, *kinds: str) -> float:
         return sum(s.minutes for s in self.spans if s.kind in kinds)

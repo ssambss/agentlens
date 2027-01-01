@@ -4,7 +4,9 @@ The app-server is the interface Codex documents for programs that run its sessio
 app use it): thread/start or thread/resume, then turn/start for each message, which goes into the turn under way if
 there is one, and turn/interrupt. What it does comes back as notifications (a turn starting and ending, each item of
 it, the reply as it's written), and what it waits on you for as requests: running a command, changing files, more
-permissions, a question. Those become what the session asks you (DrivenSession.asks), as Claude Code's do.
+permissions, a question, something an MCP server of yours asks (codex_asks). Those become what the session asks you
+(DrivenSession.asks), as Claude Code's do. So does a plan: Codex ends its turn with one, and agentlens asks you then. What
+its subagents ask comes the same way, each from a thread of its own.
 
 It runs Codex as you set it up: its config, sign-in, approval rules and sandbox are your ~/.codex's. agentlens
 passes no credentials and changes none of it.
@@ -31,16 +33,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agentlens import providers, session_tools
-from agentlens.adapters.claude_transcripts import DETAIL_CHARS, question_event, short_path
+from agentlens.adapters.claude_transcripts import DETAIL_CHARS, plan_answer_event, question_event, short_path
 from agentlens.adapters import codex as adapter, codex_programs
 from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool, asked_you
-from agentlens.engines import Answer, ConversationGone, Engine, codex_reads, codex_stop
+from agentlens.engines import Answer, ConversationGone, Engine, codex_asks, codex_commands, codex_reads, codex_stop
 from agentlens.model import Event
+from agentlens.providers import codex as codex_modes
 
 if TYPE_CHECKING:
     from agentlens.clipboard import PastedImage
+    from agentlens.commands import Catalog
     from agentlens.driver import DrivenSession
 
+LIST_SECONDS = 5  # and for its skills, which a session starting waits for
 ANSWER_SECONDS = 60  # how long a request may take: resuming a long session loads it whole
 STOP_SECONDS = 2  # how long it gets to quit by itself
 TOOLS_START_SECONDS = 30  # how long Codex gives agentlens's tools to start, on a busy computer too
@@ -51,6 +56,8 @@ NOT_WANTED = ["item/commandExecution/outputDelta", "item/fileChange/outputDelta"
               "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "process/outputDelta",
               "command/exec/outputDelta", "thread/sample/textDelta", "rawResponseItem/completed",
               "rawResponse/completed"]
+# What's taken of its subagents' threads, besides what they ask: the rest is for the map, which the wall reads.
+OF_SUBAGENTS = ("item/started", "item/completed", "serverRequest/resolved")
 NOT_FOUND = ("Codex isn't installed where agentlens looks (your PATH, and on Windows the desktop app). Its program "
              "can be set under Codex in the settings.")
 OPEN_ELSEWHERE = ("another Codex has this session open (its app, say), and only one can write to it at a time. Quit "
@@ -65,6 +72,7 @@ AGAIN_SECONDS = 2.0  # how often it's asked for again
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
              "chat there again. Use one at a time.")
 DENIED = "You didn't allow it"
+GO_AHEAD = "Implement the plan."  # what Codex's own window sends for you when you approve one
 # Codex records a turn stopped after a tool that ends it as one the user interrupted, and that tool as cut short.
 ENDED_BY = ("agentlens ended that turn, not the user, as {tool} does: it had gone through, whatever its result says here. "
             "Don't call it again for that.")
@@ -106,6 +114,7 @@ class Said:
     method: str
     params: dict = field(default_factory=dict)
     id: Any = None
+    by_subagent: bool = False  # from a thread the session started, not from its own
 
 
 class AppServerClient:
@@ -115,6 +124,9 @@ class AppServerClient:
     def __init__(self, command: list[str], cwd: str, on_stderr: Callable[[str], None] = lambda line: None) -> None:
         self.command, self.cwd, self.on_stderr = command, cwd, on_stderr
         self.env: dict[str, str] = {}  # beside agentlens's own environment
+        # What Codex gives only to a program that says it takes its experimental interface: planning first, and its
+        # question tool.
+        self.experimental = True
         self.thread_id = ""  # the session it runs
         self.turn_id = ""  # the turn under way, if one is
         self._process: asyncio.subprocess.Process | None = None
@@ -138,7 +150,7 @@ class AppServerClient:
         self._tasks = [asyncio.ensure_future(self._read()), asyncio.ensure_future(self._listen())]
         await self.request("initialize", {
             "clientInfo": {"name": "agentlens", "title": "agentlens", "version": "1"},
-            "capabilities": {"experimentalApi": False, "requestAttestation": False,
+            "capabilities": {"experimentalApi": self.experimental, "requestAttestation": False,
                              "optOutNotificationMethods": NOT_WANTED}})
         await self._write({"method": "initialized"})
 
@@ -222,9 +234,11 @@ class AppServerClient:
                 if isinstance(message.get("method"), str):
                     params = message.get("params") if isinstance(message.get("params"), dict) else {}
                     thread = params.get("threadId")
-                    if thread and self.thread_id and thread != self.thread_id:
-                        continue  # another session's: not this pane's
-                    self._said.put_nowait(Said(self, message["method"], params, message.get("id")))
+                    # Only this session's threads are in this app-server: any other than its own is a subagent's.
+                    apart = bool(thread and self.thread_id and thread != self.thread_id)
+                    if apart and message.get("id") is None and message["method"] not in OF_SUBAGENTS:
+                        continue
+                    self._said.put_nowait(Said(self, message["method"], params, message.get("id"), apart))
                 elif (future := self._waiting.get(message.get("id"))) is not None and not future.done():
                     future.set_result(message)
         except (OSError, ValueError, asyncio.LimitOverrunError) as e:
@@ -258,6 +272,14 @@ def _how_long(ms: Any) -> str:
     return f"{seconds // 60}m" if seconds >= 120 else f"{seconds}s"
 
 
+def _words(text: str) -> list[dict]:
+    return [{"type": "text", "text": text, "text_elements": []}]
+
+
+def _elicited(action: str, content: dict | None = None, meta: dict | None = None) -> dict:
+    return {"action": action, "content": content, "_meta": meta}
+
+
 def _image(image: PastedImage) -> dict:
     return {"type": "image", "url": f"data:{image.media_type};base64,{base64.b64encode(image.data).decode('ascii')}"}
 
@@ -281,6 +303,16 @@ class CodexEngine(Engine):
         self._unread: list[list] = []
         self._ended_by = ""  # the tool that ends the turn under way, called: what it says after that isn't shown
         self._ending: asyncio.Task | None = None  # stopping a turn so, or what follows
+        self._calls: dict[str, tuple[str, str, Any]] = {}  # the MCP calls under way, by id: server, tool, arguments
+        self._session: DrivenSession | None = None  # the one it runs, once it's started
+        self._planning = False  # it plans first, and changes nothing until you approve
+        self._say_so = False  # you changed that with /plan: the next turn says which
+        self._plan = ""  # the plan the turn under way has given
+        self._approving: asyncio.Task | None = None  # a plan, waiting for you
+        self._skills: dict[str, dict] = {}  # by name, as Codex lists them
+        self._models: list[dict] = []
+        self._listing: asyncio.Task | None = None  # asking for those
+        self._from_now: dict[str, str] = {}  # the model and effort you picked with / for what comes next
         self._waits: asyncio.Event | None = None  # while it waits for another Codex to let go: set, it gives up
 
     # Its program ---------------------------------------------------------------------------
@@ -299,6 +331,7 @@ class CodexEngine(Engine):
         if server is None:
             raise CodexError(not_sure.format(why=codex_stop.NOT_LISTENING))
         first = self.make(s)
+        first.experimental = client.experimental
         for one in (first, client):
             one.env = {**one.env, **server["env"]}
             one.command = [*one.command, *codex_stop.flags()]
@@ -316,12 +349,16 @@ class CodexEngine(Engine):
             await codex_reads.check(client, s.cwd)
 
     async def connect(self, s: DrivenSession, client: Any) -> None:
+        self._session = s
+        self._planning = s.permission_mode == codex_modes.PLAN and not s.reads_only
+        client.experimental = not s.reads_only  # a lead asks with agentlens's own tool, and has no other
         server = await s.tools_server()
         if s.always_yours is not None or s.reads_only:
             await self._start_with_stop(s, client, server)
         else:
             await client.start()
-        params: dict = {"cwd": s.cwd, **(codex_reads.HOW if s.reads_only else {})}
+        mode = {} if s.reads_only else codex_commands.MODES.get(s.permission_mode, {})
+        params: dict = {"cwd": s.cwd, **(codex_reads.HOW if s.reads_only else mode)}
         if s.model:
             params["model"] = s.model
         if told := "\n\n".join(text for text in s.instructions() if text):
@@ -356,6 +393,9 @@ class CodexEngine(Engine):
         if model := str(result.get("model") or thread.get("model") or ""):
             s.running_model = model
         s.running_effort = str(result.get("reasoningEffort") or thread.get("reasoningEffort") or "")
+        held_to = result.get("sandbox") if isinstance(result.get("sandbox"), dict) else {}
+        if mode.get("sandbox") == "workspace-write" and held_to.get("type") == "readOnly":
+            s._note(codex_commands.NOT_WRITING)
         if s.resume and not self._told_continued:
             self._told_continued = True
             at = len(s.events)  # before the message that continued it, if one did
@@ -427,21 +467,135 @@ class CodexEngine(Engine):
             return False
         return await asyncio.to_thread(codex_programs.may_be_running, adapter._seconds(last.get("startedAt")), True)
 
+    async def commands(self, client: Any) -> Catalog | None:
+        """Those codex_commands has, and your skills. The models come after: Codex may ask OpenAI for them."""
+        await self._read_skills(client)
+        if self._listing is None or self._listing.done():
+            self._listing = asyncio.ensure_future(self._read_models(client))
+        return self._catalog()
+
+    def _catalog(self) -> Catalog:
+        s = self._session
+        return codex_commands.catalog(self._skills.values(), self._models, s.running_model if s else "",
+                                      only_reads=bool(s and s.reads_only))
+
+    async def _read_skills(self, client: Any) -> None:
+        cwd = self._session.cwd if self._session is not None else client.cwd
+        try:
+            result = await client.request("skills/list", {"cwds": [cwd]}, LIST_SECONDS)
+        except CodexError:
+            return  # a Codex without it, or slow to say: the other commands are there
+        self._skills = {str(skill.get("name")): skill for entry in adapter._rows(result)
+                        for skill in entry.get("skills") or [] if isinstance(skill, dict)
+                        and skill.get("path") and skill.get("enabled") is not False}
+
+    async def _read_models(self, client: Any) -> None:
+        try:
+            self._models = adapter._rows(await client.request("model/list", {"limit": adapter.PAGE}))
+        except CodexError:
+            return
+        self._offer(client)
+
+    async def _skills_changed(self, client: Any) -> None:
+        await self._read_skills(client)
+        self._offer(client)
+
+    def _offer(self, client: Any) -> None:
+        if (s := self._session) is not None and s._client is client:
+            s.catalog = self._catalog()
+
     def messages(self, client: Any) -> AsyncIterator[Any]:
         return client.said()
 
     async def send(self, client: Any, text: str, images: list[PastedImage]) -> None:
+        if text.startswith("/") and await self._command(client, text):
+            return
         content = [_image(image) for image in images]
         if text:
             content.append({"type": "text", "text": text, "text_elements": []})
         # With a turn under way, this goes into it, as typing while Codex works does in its own window.
         await self._give(client, content)
 
-    async def _give(self, client: Any, content: list[dict]) -> None:
+    async def _command(self, client: Any, text: str) -> bool:
+        """Do a / command, if it's one a pane has. What came of it shows as its output, not as a reply."""
+        s = self._session
+        name, _, rest = text[1:].partition(" ")
+        name, rest = name.strip(), rest.strip()
+        if s is None or (s.catalog or self._catalog()).find(name) is None:
+            return False
+        try:
+            if name == codex_commands.COMPACT:
+                await client.request("thread/compact/start", {"threadId": client.thread_id})
+            elif name == codex_commands.REVIEW:
+                target = {"type": "custom", "instructions": rest} if rest else {"type": "uncommittedChanges"}
+                await client.request("review/start", {"threadId": client.thread_id, "target": target})
+            elif name == codex_commands.PLAN:
+                self._planning, self._say_so = rest.lower() != "off", True
+                if not self._planning:
+                    self._answer(client, "No plan first: it works on what you say next.")
+                elif rest:
+                    await self._give(client, _words(rest))
+                else:
+                    self._answer(client, "Planning first: say what you want, and nothing changes until you approve the plan.")
+            elif name in (codex_commands.MODEL, codex_commands.EFFORT):
+                self._go_on_with(client, name, rest)
+            elif name == codex_commands.RENAME:
+                if rest:
+                    await client.request("thread/name/set", {"threadId": client.thread_id, "name": rest})
+                self._answer(client, f"Named “{rest}”." if rest else "Say the name after it: /rename Parser performance")
+            else:
+                skill = self._skills[name]
+                await self._give(client, [*_words(f"${name} {rest}".strip()),
+                                          {"type": "skill", "name": name, "path": str(skill["path"])}])
+        except Refused as e:
+            self._answer(client, f"/{name} didn't go through: {e}", failed=True)
+        return True
+
+    def _go_on_with(self, client: Any, what: str, picked: str) -> None:
+        """The model or the effort from the next turn on: Codex keeps it for the session with that turn."""
+        s = self._session
+        if not picked:
+            now = s.running_model if what == codex_commands.MODEL else s.running_effort
+            self._answer(client, f"It's on {now or 'its default'}. Say another after it: /{what} …")
+            return
+        self._from_now[what] = picked
+        if what == codex_commands.MODEL:
+            s.running_model = s.model = picked
+            s.catalog = self._catalog()  # whose efforts differ
+        else:
+            s.running_effort = picked
+        self._answer(client, f"{picked} from your next message on.")
+
+    def _answer(self, client: Any, text: str, failed: bool = False) -> None:
+        """What a command that starts no turn came to. The session waits on you again, unless a turn is under way."""
+        s = self._session
+        s.events.append(Event(datetime.now(timezone.utc), "error" if failed else "claude", _line(text), text, tag="command"))
+        if client.turn_id or self._unread:
+            s.on_change(s)
+        else:
+            s.turn_ended()
+
+    def _how(self, planning: bool | None = None) -> dict:
+        """What a turn is started with besides your message. `planning`: whether to plan, said outright: Codex keeps the
+        one it had otherwise, over a restart too."""
+        s, how = self._session, dict(self._from_now)
+        self._from_now = {}
+        if planning is None and (self._planning or self._say_so):
+            planning = self._planning
+        self._say_so = False
+        if s is None or planning is None:
+            return how
+        # Its settings go before a model and an effort said beside it.
+        return {"collaborationMode": {"mode": "plan" if planning else "default", "settings": {
+            "model": how.get(codex_commands.MODEL) or s.running_model, "developer_instructions": None,
+            "reasoning_effort": how.get(codex_commands.EFFORT) or s.running_effort or None}}}
+
+    async def _give(self, client: Any, content: list[dict], planning: bool | None = None) -> None:
         unread = ["", content]
         self._unread.append(unread)
         try:
-            result = await client.request("turn/start", {"threadId": client.thread_id, "input": content})
+            result = await client.request("turn/start", {"threadId": client.thread_id, "input": content,
+                                                         **self._how(planning)})
         except BaseException:
             self._unread = [one for one in self._unread if one is not unread]
             raise
@@ -485,6 +639,9 @@ class CodexEngine(Engine):
         for task in self._asking.values():
             task.cancel()
         self._asking.clear()
+        for task in (self._approving, self._listing):
+            if task is not None:
+                task.cancel()
         for stop in self._stops:
             stop.cancel()
         if self._waits is not None:
@@ -499,13 +656,16 @@ class CodexEngine(Engine):
         if said.id is not None:
             self._asking[said.id] = asyncio.ensure_future(self._asked(s, said))
             return
+        if said.by_subagent and said.method != "serverRequest/resolved":
+            self._of_subagent(s, said)
+            return
         method, params, now = said.method, said.params, datetime.now(timezone.utc)
         if method == "turn/started":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             said.client.turn_id = str(turn.get("id") or "")
             if s.session_id is None and said.client.thread_id:
                 s.session_id = providers.key(providers.CODEX, said.client.thread_id)  # saved: there's one to continue
-            self._output_before, self._ended_by = None, ""
+            self._output_before, self._ended_by, self._plan = None, "", ""
             s.turn_began()
             s.on_change(s)
         elif self._ended_by and (method == "item/agentMessage/delta" or
@@ -542,6 +702,12 @@ class CodexEngine(Engine):
             s.result_id = str(turn.get("id") or "")
             if s.partial.strip():  # a reply cut off, as when you stop it: what it had written stays
                 s.events.append(Event(now, "claude", _line(s.partial), s.partial))
+            self._calls.clear()
+            plan, self._plan = self._plan, ""
+            if plan and turn.get("status") == "completed" and not ended_by:
+                s.partial = ""
+                self._approving = asyncio.ensure_future(self._approve(s, said.client, plan))
+                return  # the turn goes on, for you: it ends with what you make of the plan
             errors = None
             if turn.get("status") == "failed":
                 error = turn.get("error") if isinstance(turn.get("error"), dict) else {}
@@ -562,8 +728,14 @@ class CodexEngine(Engine):
             s.running_model = str(params["toModel"])
             s.on_change(s)
         elif method == "thread/settings/updated" and isinstance(params.get("threadSettings"), dict):
-            s.running_effort = str(params["threadSettings"].get("effort") or "")
+            settings = params["threadSettings"]
+            s.running_effort = str(settings.get("effort") or "")
+            s.running_model = str(settings.get("model") or s.running_model)
+            if isinstance(settings.get("collaborationMode"), dict):
+                self._planning = settings["collaborationMode"].get("mode") == "plan"
             s.on_change(s)
+        elif method == "skills/changed" and (self._listing is None or self._listing.done()):
+            self._listing = asyncio.ensure_future(self._skills_changed(said.client))
         elif method == "error" and isinstance(params.get("error"), dict) and params.get("willRetry"):
             s.doing(f"retrying: {_line(str(params['error'].get('message') or ''), 120)}")
         elif method == "serverRequest/resolved":
@@ -571,16 +743,60 @@ class CodexEngine(Engine):
             if task is not None:
                 task.cancel()  # answered some other way: it no longer waits on you
 
+    def _of_subagent(self, s: DrivenSession, said: Said) -> None:
+        """An item of a subagent's: what you're asked about it later goes by it, and its commits are the session's."""
+        item = said.params.get("item") if isinstance(said.params.get("item"), dict) else {}
+        kind, call, begins = item.get("type"), str(item.get("id")), said.method == "item/started"
+        if begins:
+            self._under_way(item)
+        else:
+            self._changes.pop(call, None)
+            self._calls.pop(call, None)
+        if kind == "commandExecution" and begins:
+            s.attention.tool_called(call, "Bash", {"command": str(item.get("command") or "")})
+        elif kind == "commandExecution":
+            s.attention.tool_result(call, str(item.get("aggregatedOutput") or ""), bool(_failed(item)))
+        if begins and said.client.turn_id:
+            s.doing("a subagent is working")
+
+    def _under_way(self, item: dict) -> None:
+        """Keep what a change or an MCP call is to, until it's done: what Codex asks you about one says only which."""
+        call = str(item.get("id"))
+        if item.get("type") == "fileChange":
+            self._changes[call] = [str(c["path"]) for c in item.get("changes") or [] if isinstance(c, dict) and c.get("path")]
+        elif item.get("type") == "mcpToolCall":
+            self._calls[call] = (str(item.get("server")), str(item.get("tool")), item.get("arguments"))
+
+    async def _approve(self, s: DrivenSession, client: Any, plan: str) -> None:
+        """Ask you about the plan its turn ended with, and go on by your answer: Codex leaves that to the program its
+        session runs in. Approved, it starts on it. Sent back with what to change, it plans on. Else it's over to you."""
+        try:
+            async with self._one_at_a_time:
+                answer = await s.asks("plan", "Plan", {"plan": plan}, _line(plan).lstrip("# "))
+            s.events.append(plan_answer_event(datetime.now(timezone.utc), answer.message, not answer.allow))
+            if answer.allow:
+                self._planning = False
+                if s.permission_mode == codex_modes.PLAN:
+                    s.permission_mode = codex_modes.OWN_MODE  # it's past that: continued later, it doesn't plan again
+                await self._give(client, _words(GO_AHEAD), planning=False)
+            elif answer.yours and not answer.interrupt:
+                await self._give(client, _words(answer.yours), planning=True)
+            else:
+                s.turn_ended()
+        except asyncio.CancelledError:
+            return  # it stopped, or was closed
+        except CodexError as e:
+            s.turn_ended([f"Codex couldn't go on from the plan: {e}"])
+
     def _started(self, s: DrivenSession, item: dict, now: datetime) -> None:
         kind = item.get("type")
+        self._under_way(item)
         if kind == "agentMessage":
             s.reply_began(None)
             s.doing("writing")
         elif kind == "reasoning":
             s.doing("thinking")
         elif kind == "fileChange":
-            paths = [str(c.get("path") or "") for c in item.get("changes") or [] if isinstance(c, dict)]
-            self._changes[str(item.get("id"))] = [p for p in paths if p]
             for change in item.get("changes") or []:
                 if not isinstance(change, dict) or not change.get("path"):
                     continue
@@ -616,7 +832,7 @@ class CodexEngine(Engine):
         elif kind == "sleep":
             s.doing("thinking")
         elif kind == "plan" and str(item.get("text") or "").strip():
-            body = str(item["text"])
+            self._plan = body = str(item["text"]).strip()
             s.events.append(Event(now, "plan", _line(body), body))
             s.on_change(s)
         elif kind == "contextCompaction":
@@ -631,6 +847,7 @@ class CodexEngine(Engine):
                 s.events.append(Event(now, "error", _failed(item) or "the change failed"))
                 s.on_change(s)
         elif _tool(item, s.cwd) is not None:
+            self._calls.pop(str(item.get("id")), None)
             failed = _failed(item)
             if kind == "commandExecution":
                 s.attention.tool_result(str(item.get("id")), str(item.get("aggregatedOutput") or ""), bool(failed))
@@ -640,8 +857,16 @@ class CodexEngine(Engine):
             s.on_change(s)
 
     def _count(self, s: DrivenSession, usage: Any) -> None:
-        """Its output tokens this turn, from Codex's own count of the session's."""
+        """Its output tokens this turn, and how full its context window is, from Codex's own count of the session's. As one
+        is continued, Codex gives the count it ended with."""
         if not isinstance(usage, dict) or not isinstance(usage.get("total"), dict):
+            return
+        holds = usage["last"].get("totalTokens") if isinstance(usage.get("last"), dict) else None
+        window = usage.get("modelContextWindow")
+        if isinstance(holds, int) and isinstance(window, int) and window > 0:
+            s.context_tokens, s.context_window = holds, window
+        if not s.in_turn:
+            s.on_change(s)
             return
         total = usage["total"].get("outputTokens")
         last = usage.get("last", {}).get("outputTokens") if isinstance(usage.get("last"), dict) else 0
@@ -700,11 +925,17 @@ class CodexEngine(Engine):
             self._asking.pop(said.id, None)
         if answer is not None:
             await said.client.respond(said.id, answer)
+        from agentlens.driver import WORKING
+
+        if said.by_subagent and not s.in_turn and s.state == WORKING:
+            s.call_you("turn finished")  # a subagent's that went on after the turn: your answer starts none here
 
     async def _ask(self, s: DrivenSession, said: Said) -> dict | None:
         method, p, now = said.method, said.params, datetime.now(timezone.utc)
         from agentlens.driver import running
 
+        if s.reads_only and method == "mcpServer/elicitation/request":
+            return {"action": "decline", "content": None, "_meta": None}  # a lead has agentlens's tools alone
         if method == "item/commandExecution/requestApproval":
             if (call := str(p.get("itemId") or "")) and call in self._allowed:
                 self._allowed.discard(call)  # this very call: you've just said yes to it
@@ -747,19 +978,66 @@ class CodexEngine(Engine):
             answers = {str(q["id"]): {"answers": [answer.answers[str(q["question"])]]}
                        for q in questions if answer.allow and str(q["question"]) in answer.answers}
             if answers:
-                said_text = "\n".join(f"{q.get('header') or q['question']}: {answer.answers[str(q['question'])]}"
+                said_text = "\n".join(f"{q.get('header') or q['question']}: "
+                                      f"{'(not shown)' if q.get('isSecret') else answer.answers[str(q['question'])]}"
                                       for q in questions if str(q["question"]) in answer.answers)
                 s.events.append(Event(datetime.now(timezone.utc), "answer", _line(said_text), said_text))
             return {"answers": answers}
         if method == "mcpServer/elicitation/request":
-            server = str(p.get("serverName") or "an MCP server")
-            s._note(f"{server} asked for something through Codex that agentlens can't show, so it was declined. "
-                    "Answer it in Codex if it's needed.")
-            return {"action": "decline", "content": None, "_meta": None}
+            return await self._server_asks(s, said)
         if method in ("applyPatchApproval", "execCommandApproval"):  # an older Codex's: not asked of this one
             return {"decision": "denied"}
         await said.client.respond(said.id, error=f"agentlens doesn't take {method}")
         return None
+
+    async def _server_asks(self, s: DrivenSession, said: Said) -> dict:
+        """What an MCP server of yours asks, or Codex before it runs a tool of one (codex_asks)."""
+        from agentlens.driver import running
+
+        p = said.params
+        server = str(p.get("serverName") or "an MCP server")
+        if (call := codex_asks.approves(p)) is not None:
+            _, tool, given = call
+            at = next((i for i, one in self._calls.items() if one == call and i in self._allowed), None)
+            if at is not None:
+                self._allowed.discard(at)  # this very call: you've just said yes to it
+                return _elicited("accept", {})
+            what = _line(json.dumps(given, ensure_ascii=False), 400) if given else ""
+            answer = await s.asks("permission", f"{server}: {tool}", given, what or str(p.get("message") or ""),
+                                  then=running(f"{server}.{tool}", ""))
+            always = (answer.allow and answer.always and codex_asks.may_persist(p)
+                      and not (s.always_yours is not None and s.always_yours(f"mcp__{server}__{tool}", given)))
+            await self._said_why(s, said, answer)
+            return _elicited("accept", {}, {"persist": "session"} if always else None) if answer.allow else \
+                _elicited("cancel" if answer.interrupt else "decline")
+        if p.get("mode") == "url" and p.get("url"):
+            answer = await s.asks("permission", server, dict(p), " · ".join(filter(None, (
+                _line(str(p.get("message") or ""), 200), f"open {p['url']}, then allow once you're done"))))
+            await self._said_why(s, said, answer)
+            return _elicited("accept" if answer.allow else "cancel" if answer.interrupt else "decline")
+        form = codex_asks.Form(p)
+        if p.get("mode") != "form":
+            s._note(f"{server} asked for something through Codex that agentlens can't show, so it was declined. "
+                    "Answer it in Codex if it's needed.")
+            return _elicited("decline")
+        if not form.fields:  # only a yes or a no
+            answer = await s.asks("permission", server, dict(p), _line(form.message, 400))
+            await self._said_why(s, said, answer)
+            return _elicited("accept", {}) if answer.allow else _elicited("cancel" if answer.interrupt else "decline")
+        content: dict = {}
+        wrong: dict[str, str] | None = None
+        while wrong is None or wrong:
+            shown = form.questions(wrong)
+            s.events.append(question_event(datetime.now(timezone.utc), shown))
+            answer = await s.asks("question", server, shown, _line(shown["questions"][0]["question"]))
+            if not answer.allow:
+                await self._said_why(s, said, answer)
+                return _elicited("cancel" if answer.interrupt else "decline")
+            given, wrong = form.content(answer.answers)
+            content |= given
+            said_text = "\n".join(f"{q['header']}: {answer.answers.get(q['question'], '')}" for q in shown["questions"])
+            s.events.append(Event(datetime.now(timezone.utc), "answer", _line(said_text), said_text))
+        return _elicited("accept", content)
 
     async def _decided(self, s: DrivenSession, said: Said, answer: Answer, always: bool) -> dict:
         if answer.allow:

@@ -30,6 +30,8 @@ STOP = "stop"
 LEAD = "lead"
 BACKGROUND = "background"
 TERMINAL = "terminal"
+PICK = "pick"
+COMMANDS = "commands"
 MACHINES = "machines"
 CAPABILITIES = {
     WALL: "Sessions on the wall",
@@ -41,7 +43,9 @@ CAPABILITIES = {
     SUBAGENTS: "The map of its subagents",
     USAGE: "Your plan's usage",
     START: "Start or continue a session here",
+    PICK: "Pick its mode and model as you start it",
     MESSAGE: "Type into it, stop its turn",
+    COMMANDS: "Its `/` commands and skills, in the box",
     APPROVE: "Answer its questions, permission prompts and plans",
     STOP: "Stop a task's push for you, whatever your rules allow",
     LEAD: "Lead a goal, reading and asking only",
@@ -65,6 +69,9 @@ class Provider:
     setting: str = ""  # which setting has the program to run, if it has one of its own (else config.program_paths)
     found: str = "found by itself"  # where its program is, with none set
     about: str = ""  # what to know before you pick it, in the settings
+    # What a session can be started to do without asking you, by the name its engine takes: the one it has unless you pick
+    # another first. None: you don't pick.
+    modes: dict[str, str] = field(default_factory=dict, hash=False)
 
     @property
     def read_only(self) -> bool:

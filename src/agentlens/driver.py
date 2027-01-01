@@ -191,6 +191,10 @@ class DrivenSession:
         # says it here only in answer to /effort: a reply's is in its transcript (see live.set_context).
         self.running_effort = ""
         self.effort_at: datetime | None = None
+        # How full its context window is, where its program says it as it runs, and what the window holds. Claude Code's is
+        # read from its transcript (live.set_context).
+        self.context_tokens: int | None = None
+        self.context_window = 0
         self.name = name or f"new-{self.key[2:6]}"
         self.title = ""  # your first message until Claude Code titles the session (see _name)
         self.titled = False  # Claude Code has given it a title
