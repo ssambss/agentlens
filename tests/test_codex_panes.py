@@ -932,3 +932,61 @@ def _palette():
     from agentlens.feed import Palette
 
     return Palette()
+
+
+def test_a_codex_session_has_agentlenss_tools_new_and_resumed_for_codexs_own_paused_sessions(projects, tmp_path):
+    """Through the server it starts for them, with a token of its own: a Claude Code session isn't for it to read."""
+    make_projects(projects)
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    stand_in = StandIn(tmp_path, turns={"which tools?": [{"call": None}],
+                                        "what's paused?": [{"call": "paused_sessions"}],
+                                        "read it": [{"call": "read_paused_session", "given": {"session": "Secret plan"}}]})
+    app, _ = driving_app(projects, tmp_path, stand_in, coordinator=True)
+
+    async def steps(app, pilot):
+        new = app.open_driven(str(folder), prompt="which tools?", provider=providers.CODEX)
+        await until(pilot, lambda: replied(new, "paused_sessions, read_paused_session"), steps=500)
+        for provider, title in ((providers.CODEX, "Parser"), (providers.CLAUDE, "Secret plan")):
+            other = DrivenSession(str(folder), cli_path="claude", engine=CodexEngine(program="codex", client_factory=stand_in)
+                                  if provider == providers.CODEX else None)
+            other.title = title
+            other.park([])
+            app.driven[other.key] = other
+        await new.send("what's paused?")
+        await until(pilot, lambda: new.state == WAITING and '"Parser"' in new.events[-1].detail, steps=500)
+        assert "Secret plan" not in new.events[-1].detail
+        await new.send("read it")
+        await until(pilot, lambda: new.state == WAITING and "No session paused" in new.events[-1].detail, steps=500)
+        # Resumed, its program starts the server again, with a new token: the one before is nobody's now.
+        before, key = new.tools_token, new.session_id
+        await app._end_driven(new)
+        back = app.open_driven(str(folder), resume=key, prompt="which tools?", provider=providers.CODEX)
+        await until(pilot, lambda: replied(back, "paused_sessions, read_paused_session"), steps=500)
+        assert before and back.tools_token not in ("", before)
+        assert app._tools_for(before) is None and app._tools_for("") is None
+        assert app._tools_for(back.tools_token) is back.toolset
+        await closed(app)
+
+    run_app(app, steps)
+    for run, method in ((1, "thread/start"), (2, "thread/resume")):
+        (given,) = stand_in.asked(method, run)
+        (name, server), = given["config"]["mcp_servers"].items()
+        # Not "agentlens", which your own setup can have; and allowed, or Codex refuses them where approvals are "never".
+        assert name == "agentlens_session" and server["default_tools_approval_mode"] == "approve"
+        assert not any(token in " ".join(server["args"]) for token in server["env"].values())  # where any program sees it
+
+
+def test_a_codex_session_starts_without_agentlenss_tools_if_nothing_here_listens(projects, tmp_path):
+    make_projects(projects)
+    stand_in = StandIn(tmp_path, turns={"hi": [{"say": "Hello."}]})
+    app, _ = driving_app(projects, tmp_path, stand_in)
+    app.serve_link = False
+
+    async def steps(app, pilot):
+        new = app.open_driven(str(tmp_path), prompt="hi", provider=providers.CODEX)
+        await until(pilot, lambda: replied(new, "Hello."), steps=300)
+        await closed(app)
+
+    run_app(app, steps)
+    assert "config" not in stand_in.asked("thread/start")[0]

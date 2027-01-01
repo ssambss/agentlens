@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from agentlens import attention, providers
+from agentlens.session_tools import Tool, said as _said
 
 if TYPE_CHECKING:
     from agentlens.coordinator import Goal, Task
@@ -198,11 +199,9 @@ def _texts(about: str) -> dict:
     return {"type": "array", "items": {"type": "string"}, "description": about}
 
 
-def tools(handoffs: Callable[[], Handoffs | None], task_id: str, session: Callable[[], str]) -> list:
+def tools(handoffs: Callable[[], Handoffs | None], task_id: str, session: Callable[[], str]) -> list[Tool]:
     """The tools of the session that does `task_id`: they write to its record, as that session. `handoffs()` is None
     while handing tasks over is off; `session()` is the session's id as it is now."""
-    from claude_agent_sdk import tool
-
     from agentlens.handoffs import HandoffError
 
     def bound(name: str, about: str, schema: dict, run: Callable[[Handoffs, dict], str]):
@@ -215,7 +214,7 @@ def tools(handoffs: Callable[[], Handoffs | None], task_id: str, session: Callab
                 return _said(run(record, args))
             except HandoffError as e:
                 return _said(str(e), error=True)
-        return tool(name, about, schema)(handler)
+        return Tool(name, about, schema, handler)
 
     def ask(record: Handoffs, args: dict) -> str:
         question = record.ask(task_id, session(), args.get("question"), for_user=args.get("for_user") is True,
@@ -255,6 +254,3 @@ def tools(handoffs: Callable[[], Handoffs | None], task_id: str, session: Callab
             "type": "object", "required": ["why"],
             "properties": {"why": {"type": "string", "description": "Why, in a line or two"}}}, give_up)]
 
-
-def _said(text: str, error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": text}], **({"is_error": True} if error else {})}

@@ -35,6 +35,7 @@ from agentlens.commands import Catalog
 from agentlens.config import repo_name
 from agentlens.engines import Answer, Engine, ProgramMissing
 from agentlens.model import AUTOPILOT, Event
+from agentlens.session_tools import Toolset
 
 # Live states for driven sessions, matching agentlens.live's names where they overlap.
 STARTING = "starting"
@@ -149,6 +150,10 @@ def _not_called(title: str) -> str:
             f'different title, by its own task: what this one does.')
 
 
+async def _no_server() -> dict | None:
+    return None
+
+
 class DrivenSession:
     def __init__(
         self,
@@ -259,6 +264,12 @@ class DrivenSession:
         # it failed, and says whether the session waits quietly and the line under its title, or None for
         # what it would do without it. A turn you stopped is given too: stopped_by_you says so.
         self.options_extra: dict = {}
+        # agentlens's own tools for it (agentlens.session_tools), whichever program runs it. Claude Code gets them in this
+        # process. Another gets the MCP server `tools_server` says to start, None if it can't reach agentlens here: with
+        # a token of this session's own, new each time its program starts, so the server reaches these tools and no more.
+        self.toolset: Toolset | None = None
+        self.tools_token = ""
+        self.tools_server: Callable[[], Awaitable[dict | None]] = _no_server
         # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
         # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
         self.always_yours: Callable[[str, Any], str] | None = None

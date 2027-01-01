@@ -42,6 +42,7 @@ from agentlens.commands import Catalog
 from agentlens.coordinator import ASK_YOU_TOOL
 from agentlens.engines import Answer, Engine, ProgramMissing
 from agentlens.model import Event
+from agentlens.session_tools import SERVER, Toolset
 from agentlens.terminal import CLAUDE_ENV
 
 if TYPE_CHECKING:
@@ -148,6 +149,18 @@ async def rename(client, name: str, session_id: str | None = None) -> None:
     await client._query._send_control_request(request)
 
 
+def in_process(toolset: Toolset) -> dict:
+    """agentlens's tools for a session (agentlens.session_tools) as Claude Code takes them: a server in this process,
+    its tools allowed without asking, as they change nothing of yours."""
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    server = create_sdk_mcp_server(SERVER, tools=[tool(t.name, t.description, t.input_schema)(t.handler)
+                                                  for t in toolset.tools])
+    if toolset.instructions:
+        server["instance"].instructions = toolset.instructions  # the SDK's helper takes none; its MCP server does
+    return {"mcp_servers": {SERVER: server}, "allowed_tools": toolset.names()}
+
+
 class ClaudeEngine(Engine):
     provider = providers.CLAUDE
 
@@ -183,6 +196,7 @@ class ClaudeEngine(Engine):
             # and the "show the cursor" Claude Code sends on exit leaves a stray cursor showing.
             "stderr": s._on_stderr,
             "env": dict(CLAUDE_ENV),
+            **(in_process(s.toolset) if s.toolset is not None and "mcp_servers" not in s.options_extra else {}),
             **s.options_extra,
         }
         if s.always_yours is not None:

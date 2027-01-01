@@ -1241,6 +1241,10 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   turn has no end saved, while a Codex that could be running it is open. Once agentlens continues
   it, the pane says once that the Codex app shows what happens here only once you open the chat
   there again: use one at a time.
+- **Your paused Codex sessions.** It can list those paused here and read the end of one's conversation, when you
+  refer to one, as Claude does [Claude Code's](#sessions-you-start-here). Never a Claude Code one's: that isn't
+  for Codex to read. Its tools for it come from a server Codex starts for that session alone, `agentlens_session`,
+  and your `~/.codex` stays as it is.
 - **What it doesn't have.** Plans to approve, Codex's own `/` commands, handing it to the
   background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
   it as for Claude Code's, through your `codex`.

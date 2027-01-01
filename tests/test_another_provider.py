@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from codex_records import FakeServer, conversation
+from test_session_tools import run
 from test_tui import entry, make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
@@ -76,6 +77,7 @@ class OtherEngine(Engine):
 
     async def connect(self, session, client):
         session.session_id = session.session_id or "s-new"
+        servers.append(await session.tools_server())
 
     async def messages(self, client):
         while (message := await client.get()) is not None:
@@ -108,11 +110,12 @@ class OtherProvider(Provider):
 
 asked: list = []
 answers: list = []
+servers: list = []  # the MCP server each of its sessions was given for agentlens's tools
 
 
 @pytest.fixture(autouse=True)
 def other(monkeypatch):
-    asked.clear(), answers.clear(), OtherReader.made.clear()
+    asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
     monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
         OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE}),
         runs=frozenset({LIVE_STATE, START, MESSAGE, APPROVE}),
@@ -220,6 +223,29 @@ def test_a_session_of_its_runs_here(projects, tmp_path, monkeypatch):
         await app._end_driven(app.driven["other-s-1"])
         kept = app.open_driven(str(tmp_path), resume="other-s-1", start=False, provider=OTHER)
         await until(pilot, lambda: any(e.text == "Tuned." for e in kept.events))
+
+    run_app(app, steps)
+
+
+def test_each_session_of_its_has_agentlenss_tools_by_a_token_of_its_own(projects, tmp_path):
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER])
+
+    async def steps(app, pilot):
+        first, second = (app.open_driven(str(tmp_path), prompt="hello", provider=OTHER) for _ in range(2))
+        await until(pilot, lambda: first.state == WAITING and second.state == WAITING)
+        first.title = "Tune the parser"
+        first.park(first.events)
+        call = {"id": 1, "method": "tools/call", "params": {"name": "paused_sessions"}}
+        said = {}
+        for driven in (first, second):
+            (server,) = [s for s in servers if driven.tools_token in s["env"].values()]
+            (answer,), _ = await run(server, call)
+            said[driven.key] = answer["result"]["content"][0]["text"]
+        assert said[first.key] == "None of the user's Other sessions is paused in agentlens now."
+        assert "Tune the parser" in said[second.key]
+        (read,), _ = await run(server, {"id": 1, "method": "tools/call", "params": {
+            "name": "read_paused_session", "arguments": {"session": "Tune the parser"}}})
+        assert "Otto:\nHeard: hello" in read["result"]["content"][0]["text"]
 
     run_app(app, steps)
 

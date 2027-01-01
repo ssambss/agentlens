@@ -14,6 +14,8 @@ Run as `python codex_stand_in.py <script.json> <log.jsonl>`. The script says wha
     {"ask": command}              a command it asks to run first, waiting for agentlens's answer
     {"edit": path}                a file it asks to change first, waiting for the answer
     {"question": text, "options": [labels]}   a question for you, waiting for the answer
+    {"call": tool, "given": {...}}  a tool of the MCP server its thread was given (none: names those it lists). It
+                                  starts that server, as Codex does, and replies with what the tool gave
     {"limits": snapshot}          how much of the plan's limits is used, as it tells every program
     {"effort": level}             its thinking effort is changed, or, null, no longer set
     {"hang": true}              the turn goes on until it's interrupted
@@ -24,6 +26,7 @@ Everything it's sent goes to the log, a JSON line each.
 
 import json
 import os
+import subprocess
 import sys
 
 script = json.loads(open(sys.argv[1], encoding="utf-8").read())
@@ -34,6 +37,7 @@ steps: list[dict] = []
 waiting = None  # the id of the request it waits on an answer to, and the step it's for
 turns = 0
 asked = 0
+servers: dict = {}  # the MCP servers its thread was started or resumed with, by name
 
 
 def say(message: dict) -> None:
@@ -64,6 +68,22 @@ def command(cmd: str, status: str = "completed") -> dict:
     return {"type": "commandExecution", "id": f"cmd-{asked}", "command": cmd, "cwd": "D:\\work\\demo",
             "status": status, "exitCode": 0 if status == "completed" else None, "aggregatedOutput": "",
             "commandActions": [{"type": "unknown", "command": cmd}]}
+
+
+def call(tool: str | None, given: dict) -> str:
+    """What a tool of its MCP server gives, or the names of those it lists."""
+    server = next(iter(servers.values()))
+    wanted = {"method": "tools/call", "params": {"name": tool, "arguments": given}} if tool else {"method": "tools/list"}
+    messages = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                             "clientInfo": {"name": "codex", "version": "1"}}},
+                {"method": "notifications/initialized"}, {"id": 2, **wanted}]
+    # Codex gives a server only a few of its own variables, and those its setup names.
+    kept = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME")}
+    done = subprocess.run([server["command"], *server["args"]], capture_output=True, timeout=30,
+                          env={**kept, **server["env"]},
+                          input="".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages).encode())
+    result = next(m["result"] for m in map(json.loads, done.stdout.splitlines()) if m["id"] == 2)
+    return result["content"][0]["text"] if tool else ", ".join(t["name"] for t in result["tools"])
 
 
 def play() -> None:
@@ -122,6 +142,12 @@ def play() -> None:
                             "questions": [{"id": "which", "header": "Which", "question": step["question"],
                                            "isOther": True, "isSecret": False,
                                            "options": [{"label": o, "description": ""} for o in step["options"]]}]}})
+        elif "call" in step:
+            item = {"type": "mcpToolCall", "id": f"mcp-{turns}", "server": next(iter(servers)), "tool": step["call"],
+                    "status": "inProgress", "arguments": step.get("given") or {}}
+            item_started(item)
+            steps.insert(0, {"say": call(step["call"], step.get("given") or {})})
+            item_completed({**item, "status": "completed"})
         elif "limits" in step:  # about your account, so with no thread's id
             say({"method": "account/rateLimits/updated", "params": {"rateLimits": step["limits"]}})
         elif "effort" in step:
@@ -158,6 +184,8 @@ for line in sys.stdin:
     log.write(json.dumps(message) + "\n")
     log.flush()
     method, params, ident = message.get("method"), message.get("params") or {}, message.get("id")
+    if method in ("thread/start", "thread/resume"):
+        servers = (params.get("config") or {}).get("mcp_servers") or {}
     if method is None:  # agentlens's answer to what it asked
         if waiting is not None and ident == waiting[0]:
             answered(waiting[1], message.get("result") or {})

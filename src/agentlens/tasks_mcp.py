@@ -4,7 +4,7 @@ It's an MCP server on stdin and stdout, started by that program and ended with i
 listens nowhere, asks agentlens nothing, and runs no model. While taking tasks is off in your settings it has no
 tools, and a call is turned down.
 
-It speaks the protocol itself, as it needs four of its messages (https://modelcontextprotocol.io/specification):
+It speaks the protocol itself (agentlens.mcp_protocol), as it needs four of its messages:
 the `mcp` package comes with the Claude Agent SDK in versions whose server sides differ.
 """
 
@@ -14,10 +14,10 @@ import json
 import sys
 from typing import Any, BinaryIO
 
-from agentlens import tasks, version
+from agentlens import mcp_protocol, tasks
 from agentlens.handoffs import BRIEF_VERSION
+from agentlens.mcp_protocol import PROTOCOLS  # noqa: F401 (what it can speak)
 
-PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # the newest first: what's said if it's another
 INSTRUCTIONS = (
     "agentlens, open on this computer, takes tasks for another session to do. Hand one over with submit_task and "
     "remember its task_id: that's all you need to come back to it, from this conversation or another. Nothing comes "
@@ -98,32 +98,25 @@ class Server:
 
     def handle(self, message: Any) -> dict | None:
         """The answer to a message; None for one that takes none."""
-        if not isinstance(message, dict) or not isinstance(message.get("method"), str):
-            if isinstance(message, dict) and "method" not in message and "id" in message:
-                return None  # an answer, and this asks nothing
-            return _error(None, -32600, "That isn't a request.")
-        if "id" not in message:
-            return None  # a notification
-        params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        method, number = message["method"], message["id"]
+        request = mcp_protocol.asked(message)
+        if not isinstance(request, tuple):
+            return request
+        method, number, params = request
         if method == "initialize":
-            return _result(number, self._initialize(params))
+            return mcp_protocol.result(number, self._initialize(params))
         if method == "ping":
-            return _result(number, {})
+            return mcp_protocol.result(number, {})
         if method == "tools/list":
-            return _result(number, {"tools": TOOLS if tasks.turned_on() else []})
+            return mcp_protocol.result(number, {"tools": TOOLS if tasks.turned_on() else []})
         if method == "tools/call":
             given = params.get("arguments")
-            return _result(number, self._call(params.get("name"), given if isinstance(given, dict) else {}))
-        return _error(number, -32601, f"There's no {method} here.")
+            return mcp_protocol.result(number, self._call(params.get("name"), given if isinstance(given, dict) else {}))
+        return mcp_protocol.error(number, -32601, f"There's no {method} here.")
 
     def _initialize(self, params: dict) -> dict:
         client = params.get("clientInfo")
         self.caller = self.caller or str((client if isinstance(client, dict) else {}).get("name") or "")
-        wanted = params.get("protocolVersion")
-        return {"protocolVersion": wanted if wanted in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
-                "serverInfo": {"name": "agentlens", "title": "agentlens", "version": version.number()},
-                **({"instructions": INSTRUCTIONS} if tasks.turned_on() else {})}
+        return mcp_protocol.opened(params, INSTRUCTIONS if tasks.turned_on() else "")
 
     def _call(self, tool: Any, given: dict) -> dict:
         try:
@@ -140,14 +133,6 @@ class Server:
             return {"content": [{"type": "text", "text": f"{e} ({e.code})"}], "isError": True}
 
 
-def _result(number: Any, result: dict) -> dict:
-    return {"jsonrpc": "2.0", "id": number, "result": result}
-
-
-def _error(number: Any, code: int, why: str) -> dict:
-    return {"jsonrpc": "2.0", "id": number, "error": {"code": code, "message": why}}
-
-
 def serve(caller: str = "", stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> int:
     """Answers a message a line, until the program that started it closes its end. In bytes: Windows' own encoding
     isn't UTF-8."""
@@ -159,7 +144,7 @@ def serve(caller: str = "", stdin: BinaryIO | None = None, stdout: BinaryIO | No
         try:
             said = server.handle(json.loads(raw))
         except ValueError:
-            said = _error(None, -32700, "That isn't JSON.")
+            said = mcp_protocol.error(None, -32700, "That isn't JSON.")
         if said is None:
             continue
         try:

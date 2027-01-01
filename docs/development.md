@@ -34,6 +34,10 @@ handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accep
 tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
 tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
+session_tools.py  the tools agentlens gives a session it runs (the board's, paused.py's, workers.py's), described
+            once: in this process for Claude Code, and for any other program through an MCP server it starts,
+            session_tools_stdio.py, which reaches the agentlens running here by that session's own token
+mcp_protocol.py  the few MCP messages that server and tasks_mcp.py speak
 link.py     this machine's sessions for another machine's agentlens: the app's end on 127.0.0.1, and `agentlens link`
 remote.py   your other machines' sessions on this wall, through ssh, and what you type into them going there
 tui_driven.py  their panes, request cards, new-session dialog, the / command menu and @ for your other sessions

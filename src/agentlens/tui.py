@@ -9,8 +9,11 @@ markdown, tool calls folded into one line.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
+import hmac
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -61,7 +64,7 @@ from agentlens import wall_layout
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
-from agentlens import exchange as exchange_mod, setups
+from agentlens import exchange as exchange_mod, session_tools, setups
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -266,6 +269,7 @@ HISTORY_FRESH = timedelta(minutes=1)
 FRESH_ELSEWHERE = 0.9
 # How often the settings file is looked at for what you changed in it by hand: a few kilobytes read.
 SETTINGS_CHECK_SECONDS = 2.0
+LINK_SECONDS = 5.0  # how long a session's tools wait for this agentlens to listen, as it opens
 NOTICE_AFTER = 120.0  # after launch, once the wall has settled: whether it's time to look for suggestions
 NOTICE_CHECK = 3600.0  # and then this often
 
@@ -2633,6 +2637,7 @@ class AgentlensApp(App):
         # This machine's end of a link: what another machine's agentlens shows of its sessions, and types into.
         self.serve_link = True
         self.link: link_mod.LinkServer | None = None
+        self._link_tried = asyncio.Event()  # it listens, or couldn't
         # Experimental: goals a lead Claude runs across sessions (G), and which panes are theirs.
         self.coordinator = coordinator_mod.Coordinator(
             open_task=self._open_task, send=self._send_from, alive=lambda key: key in self.driven,
@@ -3050,7 +3055,7 @@ class AgentlensApp(App):
             for driven in self.driven.values():
                 found = self.coordinator.role(driven.key)
                 if found is not None and found[1] is None:  # a goal's lead: its ask_you takes a card's fields
-                    driven.options_extra = self.coordinator.lead_options(found[0])
+                    self._use_lead_tools(driven, found[0])
                 self._use_cards(driven)
             self._batch_changed()  # batched only with cards on
         elif name in ("batch_minutes", "batch_times", "quiet_alerts"):  # an import: settings use change_batch
@@ -3484,8 +3489,7 @@ class AgentlensApp(App):
             self._coordinate(driven)  # a goal's lead or one of its sessions, back from last time
         if prepare is not None:
             prepare(driven)
-        if provider == providers.CLAUDE:
-            self._use_tools(driven)
+        self._use_tools(driven)
         self._use_cards(driven)
         if focus and not self.in_front(driven.key):
             self._leave_front()  # you've gone to another
@@ -3531,22 +3535,49 @@ class AgentlensApp(App):
         return driven
 
     def _use_tools(self, driven: DrivenSession) -> None:
-        """What a session's Claude Code starts with on top of its own. Not a goal's lead's, which come with the
-        board's (_paused_tools_for_lead): any other's Claude can find your sessions paused here. Part of no goal, when you ask, it can hand the
-        work planned in it to the coordinator. One that does a task handed over has its tools to ask and report, and
-        asks you before each push, merge or pull request."""
+        """What a session's program starts with on top of its own, whichever it is (agentlens.session_tools). Not a
+        goal's lead's, which come with the board's (_paused_tools_for_lead): any other can find its own program's
+        sessions paused here. Part of no goal, when you ask, Claude can hand the work planned in it to the coordinator,
+        whose lead runs in Claude Code: another program's session can't yet, as what's said in it isn't Claude's to
+        read. One that does a task handed over has its tools to ask and report, and asks you before each push, merge
+        or pull request."""
+        provider = self.provider_of(driven.provider)
+        claude = driven.provider == providers.CLAUDE
+        driven.tools_server = lambda: self._tools_server(driven)
         role = self.coordinator.role(driven.key)
         if role is not None and role[1] is None:
             return
         hand_over = ((lambda goal, plan: self._hand_over(driven, goal, plan))
-                     if role is None and self.config.coordinator else None)
+                     if role is None and self.config.coordinator and claude else None)
         task_id = self._handed_over(driven.key)
         more = workers_mod.tools(lambda: self.handoffs, task_id, lambda: driven.listed_as or "") if task_id else []
         if task_id:
             driven.always_yours = workers_mod.delivery
-        driven.options_extra = paused_mod.options(
+        driven.toolset = paused_mod.toolset(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
-            lambda key: self._start_for(driven, key), hand_over=hand_over, more=more)
+            lambda key: self._start_for(driven, key), hand_over=hand_over, more=more,
+            by=paused_mod.CLAUDE if claude else paused_mod.Program(provider.name, provider.speaker))
+
+    def _use_lead_tools(self, driven: DrivenSession, goal: coordinator_mod.Goal) -> None:
+        """What a goal's lead's program starts with: the board's tools, and what Claude Code is told and held to."""
+        driven.toolset, driven.options_extra = self.coordinator.lead_tools(goal), self.coordinator.lead_options(goal)
+
+    async def _tools_server(self, driven: DrivenSession) -> dict | None:
+        """The MCP server that a session's program starts for the tools agentlens gives it, with a token for this run
+        of it: the one before is no good any more. None if it has none, or nothing here listens (agentlens.link)."""
+        if driven.toolset is None or not self.serve_link:
+            return None
+        with contextlib.suppress(asyncio.TimeoutError):  # a pane you reopen can start before it does
+            await asyncio.wait_for(self._link_tried.wait(), LINK_SECONDS)
+        if self.link is None:
+            return None
+        driven.tools_token = secrets.token_urlsafe(24)
+        return session_tools.server(self.link.port, driven.tools_token)
+
+    def _tools_for(self, token: str) -> session_tools.Toolset | None:
+        """The tools of the session whose token that is, while it's open here; None if it's no session's."""
+        return next((d.toolset for d in self.driven.values() if d.tools_token
+                     and hmac.compare_digest(d.tools_token.encode(), token.encode())), None)
 
     def _names_of(self, key: str) -> list[str]:
         """What another session's Claude can call the session at `key` to message it."""
@@ -4052,12 +4083,13 @@ class AgentlensApp(App):
         title, which it takes as it starts), and that you haven't hidden."""
         hidden = {*self.config.hidden_sessions, *self._closing_sessions}
         listed = {s.session_id for s in self._monitored}
-        return [d for d in self.driven.values()  # Claude Code's: what lists and messages them is Claude Code
+        provider = self.driven[key].provider if key in self.driven else providers.of(key)
+        return [d for d in self.driven.values()  # its own program's: no other's model reads what was said in them
                 if d.key != key and d.parked and (d.known_as or d.title) and d.session_id not in hidden | listed
-                and d.provider == providers.CLAUDE]
+                and d.provider == provider]
 
     def _paused_for_claude(self, key: str) -> list[paused_mod.Paused]:
-        """The paused sessions the session at `key` can find with its tools for them."""
+        """The paused sessions the session at `key` can find with its tools for them: those its own program runs."""
         return [paused_mod.Paused(d.key, d.known_as or d.title, d.title or d.known_as, d.cwd, d.worktree,
                                   d.events[-1].at if d.events else None) for d in self._paused_besides(key)]
 
@@ -4577,7 +4609,7 @@ class AgentlensApp(App):
         # Its title is its goal's or its task's, not one Claude Code makes up: what your other sessions find it by too.
         driven.titled = bool(driven.title)
         if task is None:
-            driven.options_extra = self.coordinator.lead_options(goal)
+            self._use_lead_tools(driven, goal)
         driven.on_turn_end = self._goal_turn_ended
         driven.on_stop = self._claude_code_stopped
 
@@ -6145,13 +6177,17 @@ class AgentlensApp(App):
         """This machine's end of a link, for your other machines' agentlens to show its sessions and type into
         those it runs (agentlens.link)."""
         server = link_mod.LinkServer(link_mod.Host(wall=self._link_wall, usage=self._link_usage,
-                                                   command=self._link_command, tasks=self._link_tasks))
+                                                   command=self._link_command, tasks=self._link_tasks,
+                                                   session_tools=self._tools_for))
         try:
             await server.start()
         except OSError as e:  # no other machine can see this one's sessions, but this one works as ever
             crash.write(e, "couldn't listen for links from your other machines")
             return
-        self.link = server
+        else:
+            self.link = server
+        finally:
+            self._link_tried.set()
 
     def _link_wall(self) -> tuple[dict[str, LiveSession], dict[str, dict]]:
         """This machine's own sessions on the wall, not other machines' shown here: what a link shows of it."""
@@ -6804,7 +6840,7 @@ class AgentlensApp(App):
         for driven in self.driven.values():
             found = self.coordinator.role(driven.key)
             if found is not None and found[1] is None:
-                driven.options_extra = self.coordinator.lead_options(found[0])
+                self._use_lead_tools(driven, found[0])
         self._update_sidebar()
         self._apply_visibility()
         for pane in self.query(DrivenPane):

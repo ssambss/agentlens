@@ -34,13 +34,13 @@ from typing import Any
 from agentlens import autopilot, decisions, exchange, goal_wall, keys as keys_mod
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
+from agentlens.session_tools import SERVER, Tool, Toolset, said as _text
 
 AT_ONCE = 3  # its sessions running at once
 PER_GOAL = 10  # sessions it starts for one goal
 USAGE_STOP = 0.8  # of your five-hour window, past which it starts no more
 REPLY_CHARS = 6000  # of a session's reply that it reads, from the end
 DEBATE_ROUNDS = 3  # the most rounds two of its sessions debate for, after their openings
-SERVER = "agentlens"  # its tools are mcp__agentlens__<name>
 TOOLS = ("board", "add_tasks", "start_task", "message_task", "debate", "finish_task", "ask_you", "goal_done")
 TOOL_NAMES = [f"mcp__{SERVER}__{name}" for name in TOOLS]
 ASK_YOU_TOOL = f"mcp__{SERVER}__ask_you"  # its question shows in the lead's conversation, as Claude's own do
@@ -212,11 +212,9 @@ def handover(goal: str, plan: str, by: str) -> str:
     return f"{goal}\n\nThe plan, as the user made it with Claude in the session \"{by}\":\n\n{plan}"
 
 
-def delegate_tool(hand_over: Callable[[str, str], tuple[bool, str]]):
+def delegate_tool(hand_over: Callable[[str, str], tuple[bool, str]]) -> Tool:
     """The delegate tool. `hand_over(goal, plan)` starts the goal, and says whether it could and what to
     tell Claude."""
-    from claude_agent_sdk import tool
-
     async def handler(args: dict) -> dict:
         ok, said = hand_over(" ".join(str(args.get("goal") or "").split()), str(args.get("plan") or "").strip())
         return _text(said, error=not ok)
@@ -224,11 +222,7 @@ def delegate_tool(hand_over: Callable[[str, str], tuple[bool, str]]):
     schema = {"type": "object", "required": ["goal", "plan"],
               "properties": {"goal": {"type": "string", "description": "The goal, in a line"},
                              "plan": {"type": "string", "description": "The plan, as agreed in this session"}}}
-    return tool(DELEGATE, DELEGATE_ABOUT, schema)(handler)
-
-
-def _text(text: str, error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": text}], **({"is_error": True} if error else {})}
+    return Tool(DELEGATE, DELEGATE_ABOUT, schema, handler)
 
 
 INSTRUCTIONS = """You are agentlens's coordinator for one goal the user gives you, in this repository.
@@ -1032,18 +1026,15 @@ class Coordinator:
         return next((t for t in goal.tasks if t.status == RUNNING and wanted & {
             n.casefold() for n in self.names(self.key_of(goal, t)) if n}), None)
 
-    def lead_options(self, goal: Goal) -> dict:
-        """What the lead's session runs with: Claude Code's prompt with these instructions, the tools
-        to read the repository and to talk with your other sessions, and the board's."""
-        from claude_agent_sdk import HookMatcher, create_sdk_mcp_server, tool
-
-        def bound(name: str, description: str, schema: dict, run: Callable[[dict], dict]):
+    def lead_tools(self, goal: Goal) -> Toolset:
+        """The board's tools, for the goal's lead, and those for your sessions paused here beside them."""
+        def bound(name: str, description: str, schema: dict, run: Callable[[Goal, dict], dict]) -> Tool:
             async def handler(args: dict) -> dict:
                 current = self.goals.get(goal.id)
                 if current is None:
                     return _text("This goal is gone.", error=True)
                 return run(current, args)
-            return tool(name, description, schema)(handler)
+            return Tool(name, description, schema, handler)
 
         task_id = {"type": "integer", "description": "The task's number, as the board gives it"}
         # Its ask_you takes a card's fields or doesn't, and its goal_done a summary in parts, as its Claude Code starts
@@ -1108,7 +1099,16 @@ class Coordinator:
                                   **(goal_wall.FIELDS if goals else {})}},
                   lambda g, a: self.goal_done(g, a.get("summary", ""), a if goals else None)),
         ]
-        for_paused = self.paused_tools(goal.id)
+        return Toolset((*tools, *self.paused_tools(goal.id)))
+
+    def lead_options(self, goal: Goal) -> dict:
+        """What the lead's session runs with in Claude Code: its prompt with these instructions, the tools
+        to read the repository and to talk with your other sessions, and the board's."""
+        from claude_agent_sdk import HookMatcher
+
+        from agentlens.engines.claude import in_process
+
+        board = in_process(self.lead_tools(goal))
 
         async def own_by_board(given: dict, call: str | None, context: Any) -> dict:
             """SendMessage to one of its own sessions is refused: past the board, it would miss the limit on answers
@@ -1124,8 +1124,8 @@ class Coordinator:
         return {
             "system_prompt": {"type": "preset", "preset": "claude_code", "append": INSTRUCTIONS},
             "tools": [*LEAD_TOOLS, *TALK_TOOLS],
-            "allowed_tools": [*LEAD_TOOLS, *TALK_TOOLS, *TOOL_NAMES, *(f"mcp__{SERVER}__{t.name}" for t in for_paused)],
-            "mcp_servers": {SERVER: create_sdk_mcp_server(SERVER, tools=[*tools, *for_paused])},
+            "allowed_tools": [*LEAD_TOOLS, *TALK_TOOLS, *board["allowed_tools"]],
+            "mcp_servers": board["mcp_servers"],
             "hooks": {"PreToolUse": [HookMatcher(matcher="SendMessage", hooks=[own_by_board])],
                       "PostToolUse": [HookMatcher(matcher=ASK_YOU_TOOL, hooks=[end_turn_after_asking])]},
         }

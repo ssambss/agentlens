@@ -21,6 +21,9 @@ sends its wall: everything at first, then only what changed (see Publisher).
 A program on this machine that hands tasks over (agentlens.tasks, experimental) comes in here too, with
 "role": "tasks" in its auth. It's answered, a line for each it sends, and that's all it gets: never the wall,
 and nothing it says goes to a session except through its task.
+
+So does the program a session here runs in, if it isn't Claude Code, for the tools agentlens gives that session
+(agentlens.session_tools): with "role": "session" and that session's own token, which opens nothing else.
 """
 
 from __future__ import annotations
@@ -42,11 +45,13 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from agentlens import budget as budget_mod
+from agentlens import session_tools, session_tools_stdio
 from agentlens import usage as usage_mod
 from agentlens.config import repo_name
 from agentlens.live import LiveSession, LiveSubagent
 from agentlens.model import Event, FileChange, Span
 from agentlens.preferences import home, write_whole
+from agentlens.session_tools import Toolset
 
 PROTOCOL = 2
 STARTS_SESSIONS = 2  # the protocol from which a machine starts a session the other one asks for ("open")
@@ -57,6 +62,7 @@ ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no age
 FEED_CAP = 1500
 LINE_LIMIT = 256 * 1024 * 1024  # the longest line read: the first wall has every session's conversation in it
 AUTH_SECONDS = 10.0
+SESSION = session_tools_stdio.ROLE  # that of a program agentlens runs a session in, for that session's tools
 TASKS = "tasks"  # the role of a program that hands tasks over. Another machine's agentlens has none
 
 
@@ -304,13 +310,15 @@ class Host:
     """What the app gives the link: its own sessions (not other machines') with what those it runs
     have beyond that, its usage reading, and what to do with a message from the other machine,
     which answers with messages back (a notice of what went wrong, say). `tasks`: the answer to a request
-    from a program that hands tasks over."""
+    from a program that hands tasks over. `session_tools`: the tools of the session a token is for, None if it's no
+    session's (agentlens.session_tools)."""
 
     wall: Callable[[], tuple[dict[str, LiveSession], dict[str, dict]]]
     usage: Callable[[], dict | None]
     command: Callable[[dict], Awaitable[list[dict]] | list[dict] | None]
     driving: bool = True
     tasks: Callable[[dict], dict] | None = None
+    session_tools: Callable[[str], Toolset | None] | None = None
 
 
 class LinkServer:
@@ -360,6 +368,9 @@ class LinkServer:
                 token, role = str(auth.get("token", "")), auth.get("role")
             except (ValueError, AttributeError):
                 token, role = "", None
+            if role == SESSION:  # by that session's own token: it opens nothing below, and the link's doesn't open this
+                await self._answer_session(reader, writer, token)
+                return
             if not hmac.compare_digest(token.encode(), self.token.encode()):
                 return
             if role:  # one this doesn't know gets nothing, rather than the wall
@@ -404,6 +415,38 @@ class LinkServer:
             if isinstance(message, dict):
                 writer.write(line(answer(message)))
                 await writer.drain()
+
+    async def _answer_session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, token: str) -> None:
+        """A session's program, with its tools' messages: each answered as it's done, so one that takes a while holds
+        up no other. The token is looked up each time: once the session is closed, it gets nothing more."""
+        find, calls = self.host.session_tools, set()
+        if find is None or find(token) is None:
+            return
+
+        async def reply(toolset: Toolset, message: Any) -> None:
+            said = await session_tools.answer(toolset, message)
+            if said is not None and not writer.is_closing():
+                writer.write(line(said))
+                await writer.drain()
+
+        try:
+            async for raw in reader:
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                if (toolset := find(token)) is None:
+                    return
+                call = asyncio.ensure_future(reply(toolset, message))
+                calls.add(call)
+                call.add_done_callback(calls.discard)
+            if calls:  # it has closed its end: what it still waits for
+                await asyncio.wait(calls, timeout=session_tools_stdio.LAST_SECONDS)
+        finally:
+            left = list(calls)
+            for call in left:
+                call.cancel()
+            await asyncio.gather(*left, return_exceptions=True)
 
     async def _send_changes(self, writer: asyncio.StreamWriter) -> None:
         publisher, last_usage, failed = Publisher(), None, False

@@ -5,6 +5,9 @@ the ones it can message. When you reopen agentlens, the sessions from last time 
 without Claude Code running for them until you type into one, so another session's Claude couldn't
 find one unless you named it with @. With these it can find them itself: list them, read what one
 said without starting it, and start one, under its name, so it can message it.
+
+Another program's session (`Program`) finds and reads that program's own paused ones, never another's: what was said in
+a session goes to its own program's model alone. Your sessions can't be messaged from it, so it has no tool to start one.
 """
 
 from __future__ import annotations
@@ -15,10 +18,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from agentlens import coordinator, exchange
+from agentlens import coordinator, exchange, session_tools
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, PROGRAM, SENT_BACK, Event
+from agentlens.session_tools import Tool, Toolset, said as _text
 
-SERVER = coordinator.SERVER  # one agentlens server for a session: these tools, and the delegate tool beside them
+SERVER = session_tools.SERVER  # one agentlens server for a session: these tools, and the delegate tool beside them
 LIST, READ, START = "paused_sessions", "read_paused_session", "start_paused_session"
 TOOL_NAMES = [f"mcp__{SERVER}__{name}" for name in (LIST, READ, START)]
 MESSAGES = 10  # of a paused session's conversation that read_paused_session gives, unless Claude asks for more
@@ -41,6 +45,14 @@ READ_ABOUT = ("Read the end of a paused session's conversation, the user's messa
               "starting it.")
 START_ABOUT = ("Start a paused session, without a message, so you can message it with SendMessage. It takes "
                "memory while it runs: if what you need is what it said or decided, read it instead.")
+# The same, for a session of another program's.
+OTHER_INSTRUCTIONS = (
+    "The user runs this session in agentlens, beside their other {name} sessions. Those agentlens has paused (it "
+    "pauses every session when it reopens) aren't running. When the user refers to another session, look for it with "
+    f"{LIST}. For what it did, said or decided, {READ} reads its conversation without starting it. You can't message "
+    "one.")
+OTHER_LIST_ABOUT = ("The user's {name} sessions that agentlens has paused: each one's title, folder, and when it was last "
+                    "at work.")
 SESSION = {"type": "string",
            "description": "The session's title as paused_sessions lists it, or its id where it gives one"}
 
@@ -55,6 +67,21 @@ FROM = {AUTOPILOT: "agentlens's autopilot, for the user", PROGRAM: "a program ru
 SAID = {"claude": "Claude", "question": "Claude asked", "plan": "Claude's plan"}
 ANSWERED = {APPROVED: "The user approved the plan", SENT_BACK: "The user sent the plan back",
             DECLINED: "The user didn't answer"}
+
+
+@dataclass(frozen=True)
+class Program:
+    """The program whose session has these tools, which your sessions paused here are of too."""
+
+    name: str  # "Claude Code"
+    speaker: str  # who replies in them: "Claude"
+    messages: bool = False  # it can message your other sessions, once they run: Claude Code's ListAgents and SendMessage
+
+    def said(self, text: str) -> str:
+        return text if self.messages else text.replace("Claude", self.speaker)
+
+
+CLAUDE = Program("Claude Code", "Claude", messages=True)
 
 
 @dataclass(frozen=True)
@@ -98,17 +125,19 @@ def _called(s: Paused, shared: set[str]) -> str:
     return f'"{s.title}" (id {s.key})' if _plain(s.title) in shared else f'"{s.title}"'
 
 
-def listing(sessions: Sequence[Paused]) -> str:
+def listing(sessions: Sequence[Paused], by: Program = CLAUDE) -> str:
     """The paused sessions, the last at work first."""
+    if not sessions and not by.messages:
+        return f"None of the user's {by.name} sessions is paused in agentlens now."
     if not sessions:
         return ("None of the user's sessions is paused in agentlens now. ListAgents lists those running, which "
                 "you can message.")
     shared = _shared(sessions)
-    lines = [f"The user's sessions paused in agentlens, the last at work first. Give {READ} or {START} one's "
-             "title as it's written here."]
+    lines = [f"The user's sessions paused in agentlens, the last at work first. Give "
+             f"{f'{READ} or {START}' if by.messages else READ} one's title as it's written here."]
     for s in sorted(sessions, key=lambda s: s.last.timestamp() if s.last else 0.0, reverse=True):
         about = [s.cwd + (f", worktree {s.worktree}" if s.worktree else "")]
-        if s.name != s.title:
+        if by.messages and s.name != s.title:
             about.append(f"ListAgents lists it as {s.name} once it runs")
         if s.last is not None:
             about.append(f"last at work {when(s.last)}")
@@ -116,12 +145,12 @@ def listing(sessions: Sequence[Paused]) -> str:
     return "\n".join(lines)
 
 
-def _speaker(e: Event) -> str:
+def _speaker(e: Event, by: Program) -> str:
     if e.kind == "you":
         return FROM.get(e.tag, "The user")  # "queued" too: yours, sent while Claude worked
     if e.kind == "answer":
         return ANSWERED.get(e.tag, "The user answered")
-    return SAID[e.kind]
+    return by.said(SAID[e.kind])
 
 
 def _cut(text: str) -> str:
@@ -129,7 +158,7 @@ def _cut(text: str) -> str:
     return text if len(text) <= MESSAGE_CHARS else "…" + text[-MESSAGE_CHARS:].lstrip()
 
 
-def conversation(session: Paused, events: Sequence[Event], messages: Any = None) -> str:
+def conversation(session: Paused, events: Sequence[Event], messages: Any = None, by: Program = CLAUDE) -> str:
     """The end of its conversation, oldest first: its last `messages`, as many of those as fit."""
     try:
         wanted = max(1, min(MOST_MESSAGES, int(messages)))
@@ -143,7 +172,7 @@ def conversation(session: Paused, events: Sequence[Event], messages: Any = None)
     total = 0
     for e in reversed(said[-wanted:]):
         body = _cut(e.detail or e.text)
-        block = f"[{when(e.at)}] {_speaker(e)}:" + (f"\n{body}" if body else "")
+        block = f"[{when(e.at)}] {_speaker(e, by)}:" + (f"\n{body}" if body else "")
         if blocks and total + len(block) > READ_CHARS:
             break
         blocks.append(block)
@@ -155,12 +184,8 @@ def conversation(session: Paused, events: Sequence[Event], messages: Any = None)
     return "\n\n".join([head, *reversed(blocks)])
 
 
-def _text(text: str, error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": text}], **({"is_error": True} if error else {})}
-
-
-def _one(sessions: Sequence[Paused], wanted: Any) -> Paused | dict:
-    """The session `wanted` names, or what to tell Claude when it names none, or more than one."""
+def _one(sessions: Sequence[Paused], wanted: Any, by: Program = CLAUDE) -> Paused | dict:
+    """The session `wanted` names, or what to tell the model when it names none, or more than one."""
     found = matching(sessions, wanted)
     if len(found) == 1:
         return found[0]
@@ -168,7 +193,8 @@ def _one(sessions: Sequence[Paused], wanted: Any) -> Paused | dict:
         paused = ", ".join(_called(s, _shared(sessions)) for s in sessions)
         return _text(f'No session paused in agentlens goes by "{" ".join(str(wanted or "").split())}". '
                      + (f"Paused now: {paused}. " if paused else "None is paused now. ")
-                     + "One that's running is in ListAgents.", error=True)
+                     + ("One that's running is in ListAgents." if by.messages else "One that's running isn't listed."),
+                     error=True)
     shared = _shared(found)
     return _text("More than one paused session goes by that: "
                  + "; ".join(f"{_called(s, shared)}, in {s.cwd}" for s in found)
@@ -176,20 +202,19 @@ def _one(sessions: Sequence[Paused], wanted: Any) -> Paused | dict:
 
 
 def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
-          start: Callable[[str], Awaitable[tuple[bool, str]]]) -> list:
+          start: Callable[[str], Awaitable[tuple[bool, str]]], by: Program = CLAUDE) -> list[Tool]:
     """The tools, for the session the app gives these for. `paused()`: your other sessions paused now.
     `conversation_of(key)`: one's conversation, as its pane has it. `start(key)` starts one, and says whether
-    it could: with the name it runs under, or why not."""
-    from claude_agent_sdk import tool
-
+    it could: with the name it runs under, or why not. `by`: the program the session with these tools runs in, whose own
+    sessions `paused` gives."""
     async def list_them(args: dict) -> dict:
-        return _text(listing(paused()))
+        return _text(listing(paused(), by))
 
     async def read(args: dict) -> dict:
-        found = _one(paused(), args.get("session"))
+        found = _one(paused(), args.get("session"), by)
         if isinstance(found, dict):
             return found
-        return _text(conversation(found, conversation_of(found.key), args.get("messages")))
+        return _text(conversation(found, conversation_of(found.key), args.get("messages"), by))
 
     async def start_it(args: dict) -> dict:
         found = _one(paused(), args.get("session"))
@@ -203,30 +228,32 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
 
     messages = {"type": "integer", "minimum": 1, "maximum": MOST_MESSAGES,
                 "description": f"How many of its last messages to read (default {MESSAGES})"}
-    return [
-        tool(LIST, LIST_ABOUT, {"type": "object", "properties": {}})(list_them),
-        tool(READ, READ_ABOUT, {"type": "object", "required": ["session"],
-                                "properties": {"session": SESSION, "messages": messages}})(read),
-        tool(START, START_ABOUT, {"type": "object", "required": ["session"], "properties": {"session": SESSION}})(
-            start_it),
-    ]
+    made = [
+        Tool(LIST, LIST_ABOUT if by.messages else OTHER_LIST_ABOUT.format(name=by.name),
+             {"type": "object", "properties": {}}, list_them),
+        Tool(READ, by.said(READ_ABOUT), {"type": "object", "required": ["session"],
+                                         "properties": {"session": SESSION, "messages": messages}}, read)]
+    if by.messages:
+        made.append(Tool(START, START_ABOUT, {"type": "object", "required": ["session"],
+                                              "properties": {"session": SESSION}}, start_it))
+    return made
 
 
-def options(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
+def toolset(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
             start: Callable[[str], Awaitable[tuple[bool, str]]],
-            hand_over: Callable[[str, str], tuple[bool, str]] | None = None, more: Sequence[Any] = ()) -> dict:
-    """What a session agentlens runs gets on top of Claude Code's own: these tools, allowed without asking, and
-    with `hand_over`, the coordinator's delegate tool beside them (see coordinator.delegate_tool). `more`: others of
-    its own, as a task handed over has (agentlens.workers)."""
-    from claude_agent_sdk import create_sdk_mcp_server
-
-    made = tools(paused, conversation_of, start)
-    allowed = list(TOOL_NAMES)
+            hand_over: Callable[[str, str], tuple[bool, str]] | None = None, more: Sequence[Tool] = (),
+            by: Program = CLAUDE) -> Toolset:
+    """What a session agentlens runs gets on top of its program's own: these tools, and with `hand_over`, the
+    coordinator's delegate tool beside them (see coordinator.delegate_tool). `more`: others of its own, as a task
+    handed over has (agentlens.workers)."""
+    made = tools(paused, conversation_of, start, by)
     if hand_over is not None:
         made.append(coordinator.delegate_tool(hand_over))
-        allowed.append(coordinator.DELEGATE_TOOL)
-    made += more
-    allowed += [f"mcp__{SERVER}__{t.name}" for t in more]
-    server = create_sdk_mcp_server(SERVER, tools=made)
-    server["instance"].instructions = INSTRUCTIONS  # the SDK's helper takes none; its MCP server does
-    return {"mcp_servers": {SERVER: server}, "allowed_tools": allowed}
+    return Toolset((*made, *more), INSTRUCTIONS if by.messages else OTHER_INSTRUCTIONS.format(name=by.name))
+
+
+def options(*given: Any, **more: Any) -> dict:
+    """`toolset`, as Claude Code takes it."""
+    from agentlens.engines.claude import in_process
+
+    return in_process(toolset(*given, **more))

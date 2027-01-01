@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agentlens import providers
+from agentlens import providers, session_tools
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, question_event, short_path
 from agentlens.adapters import codex as adapter, codex_programs
 from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool
@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 ANSWER_SECONDS = 60  # how long a request may take: resuming a long session loads it whole
 STOP_SECONDS = 2  # how long it gets to quit by itself
+TOOLS_START_SECONDS = 30  # how long Codex gives agentlens's tools to start, on a busy computer too
+TOOL_SECONDS = 120  # and a call of one: starting another session takes a while
 LINE_BYTES = 64 * 1024 * 1024  # the longest line read: an item can carry a command's whole output
 # Said many times a second, and of no use to a pane: left out, if this Codex lets a program say so.
 NOT_WANTED = ["item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/textDelta",
@@ -282,6 +284,13 @@ class CodexEngine(Engine):
             params["model"] = s.model
         if told := "\n\n".join(text for text in s.instructions() if text):
             params["developerInstructions"] = told
+        if server := await s.tools_server():
+            # For this session alone, beside the servers of your own config, on a new one and on one resumed (seen with
+            # 0.179). Its tools are agentlens's own, so none asks you first, as in Claude Code: unsaid, Codex asks for
+            # each call, or refuses it where your approvals are "never".
+            params["config"] = {"mcp_servers": {session_tools.OUTSIDE: {
+                **server, "default_tools_approval_mode": "approve", "startup_timeout_sec": TOOLS_START_SECONDS,
+                "tool_timeout_sec": TOOL_SECONDS}}}
         if s.resume:
             thread_id = providers.native_id(providers.CODEX, s.resume)
             result = await self._resume(s, client, {"threadId": thread_id, "excludeTurns": True, **params})
