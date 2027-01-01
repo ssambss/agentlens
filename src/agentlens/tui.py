@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import gc
 import hmac
+import os
 import re
 import secrets
 import shutil
@@ -123,6 +124,7 @@ from agentlens.tui_settings import SettingsScreen
 from agentlens.feed import Palette, activity_log, conversation, markdown, palette_from
 from agentlens.frames import PacedScreen
 from agentlens.live import (
+    READ_ONLY_WINDOW,
     APPROVAL,
     BACKGROUND,
     IDLE,
@@ -188,7 +190,6 @@ STATE_COLOR = {
     "st-failed": "$al-failed",
     "st-other": "$al-other",
 }
-READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
 HOLD_CLICK = 0.5  # seconds a quieter wall's panes stay where they are after a click: time for a second one
 HOLD_DRAG = 10.0  # and while the button is down, as you select text
@@ -380,9 +381,10 @@ def describe_copy(text: str) -> str:
     return f"“{text}”" if len(text) <= 60 else f"“{text[:59]}…”"
 
 
-def continue_keys() -> str:
+def continue_keys(provider: str = providers.CLAUDE) -> str:
     """How History continues a past session, with your keys: `o continues it here, c in Claude Code`."""
-    return f"{keys_mod.name('bring-here')} continues it here, {keys_mod.name('claude-code')} in Claude Code"
+    return (f"{keys_mod.name('bring-here')} continues it here, {keys_mod.name('claude-code')} in "
+            f"{providers.get(provider).name}")
 
 
 # Widgets --------------------------------------------------------------------------------
@@ -1565,7 +1567,7 @@ class HistoryScreen(QuietFocusScreen):
         session = self._selected_session(providers.TERMINAL)
         if session is not None:
             unnamed = "" if session.name else session.title
-            self.app.handoff(session.id, session.cwd, unnamed)  # type: ignore[attr-defined]
+            self.app.handoff(session.id, session.cwd, unnamed, session.provider)  # type: ignore[attr-defined]
 
     @on(DataTable.RowSelected, "#history")
     def _selected(self, event: DataTable.RowSelected) -> None:
@@ -2648,6 +2650,7 @@ class AgentlensApp(App):
             models=self._models_of, cards=lambda: self.config.decision_cards,
             goals_not_sessions=self.goal_mode, names=self._names_of, paused_tools=self._paused_tools_for_lead,
             programs=self.goal_programs, cannot=self._cannot_do_tasks)
+        self._models_asked: set[str] = set()  # the programs asked for those for another machine's dialog
         self._program_models: dict[str, list[str]] = {}  # those a program besides Claude Code offers, once it has said
         # Experimental: sessions of different programs handing each other work, or talking, when you ask.
         self.exchanges = exchange_mod.Exchanges(
@@ -2828,7 +2831,7 @@ class AgentlensApp(App):
         if action in self.DRIVEN_ONLY:
             driven = self._focused_typeable(strict=True) if (on_wall or in_zoom) else None
             if driven is None or (action == "detach" and (
-                    isinstance(driven, RemoteDriven) or self.provider_of(driven.provider).missing(providers.BACKGROUND))):
+                    not isinstance(driven, DrivenSession) or self.provider_of(driven.provider).missing(providers.BACKGROUND))):
                 focused = self._focused_session(strict=True) if (on_wall or in_zoom) else None
                 if action == "compose" and focused is not None and self.provider_of(focused.provider).read_only:
                     return None  # dimmed in the footer: its pane says it's read only, and zoomed in, why
@@ -2878,13 +2881,13 @@ class AgentlensApp(App):
             then = f"Your first message continues it here ({keys_mod.name('compose')} types into it)."
             here = {"interrupt": f"agentlens doesn't run it yet: a turn {name} has under way is stopped there. {then}",
                     "attach": then,
-                    "detach": "Only a Claude Code session that agentlens runs on this PC can go to the background."}
+                    "detach": "Only a session that agentlens runs on this PC can go to the background."}
             return (title, here[action]) if action in here else None
         if self.typeable(session.session_id) is not None:  # you can type into it here
             here = {"interrupt": "It isn't in the middle of a turn, so there's nothing to stop.",
                     "bring_here": f"It's here already: {keys_mod.name('compose')} types into it.",
                     "attach": f"It's here already: {keys_mod.name('compose')} types into it.",
-                    "detach": "Only a Claude Code session that agentlens runs on this PC can go to the background."}
+                    "detach": "Only a session that agentlens runs on this PC can go to the background."}
             return (title, here[action]) if action in here else None  # a number with nothing asked: nothing to say
         if action == "detach" and session.kind == "background" and not session.machine:
             return title, "It's in the background already."
@@ -2893,15 +2896,17 @@ class AgentlensApp(App):
     def _how_to_type(self, session: LiveSession) -> str:
         """What to do about a session here that you can only read."""
         bring = keys_mod.name("bring-here")
+        if session.machine and session.provider != providers.CLAUDE:
+            return f"It's on {session.machine}, and agentlens there doesn't run it, so you can only read it here."
         if session.machine:
             return (f"It's on {session.machine}, in a terminal or an editor or with no agentlens running there, so you can "
                     "only read it here.")
         if self._continues_here(session):
             return f"Your first message to it continues it here, or {bring} does without one."
+        if session.kind == "background" and not self.provider_of(session.provider).missing(providers.BACKGROUND):
+            return f"It's in the background: {bring} brings it here, to type into."
         if session.provider != providers.CLAUDE:
             return self.provider_of(session.provider).missing(providers.MESSAGE)
-        if session.kind == "background":
-            return f"It's in the background: {bring} brings it here, to type into."
         return ("It's open in a terminal or an editor, so you can only read it here: answer it there. To have it here, close "
                 f"it there, then {bring} in History ({keys_mod.name('history')}) continues it.")
 
@@ -3361,6 +3366,8 @@ class AgentlensApp(App):
         """Whose sessions show, or which program runs, has changed: what's no longer picked goes, and stops."""
         readers = [source.reader for source in self.sources.values() if source.reader is not None]
         self.sources = self._no_sources()
+        for machine in self.machines.values():
+            machine.say_shown()
         for reader in readers:
             self.run_worker(reader.close, thread=True, group="saved-close", exclusive=False)
         self._schedule_usage()
@@ -3401,7 +3408,7 @@ class AgentlensApp(App):
         """It's another provider's, on the wall but not run here, and agentlens runs that provider's sessions: what
         you type into its pane, or bring here, continues it here."""
         return (session.provider != providers.CLAUDE and not session.machine and session.session_id not in self.driven
-                and self.config.drives(session.provider))
+                and session.kind != "background" and self.config.drives(session.provider))
 
     def _needs_claude_code(self, or_others: bool = False) -> bool:
         """What you asked for starts Claude Code, whose sessions you don't have on: you're told so. `or_others`: or
@@ -3923,7 +3930,8 @@ class AgentlensApp(App):
         if machine is not None:
             return machine.driven.get(key)
         provider = providers.of(key)
-        if provider == providers.CLAUDE or not self.config.drives(provider) or self._read_only(key) is None:
+        if provider == providers.CLAUDE or not self.config.drives(provider) or (read := self._read_only(key)) is None \
+                or read.kind == "background":  # o brings that one here first
             return None
         return self._not_here.setdefault(key, NotHereYet(key, provider))
 
@@ -4033,8 +4041,7 @@ class AgentlensApp(App):
         if p is None and local is not None:
             # Commands that mean something else here than in a terminal: agentlens does them.
             if local.name == "usage":
-                # Another machine's sessions are Claude Code's.
-                self.action_usage(providers.CLAUDE if isinstance(driven, RemoteDriven) else driven.provider)
+                self.action_usage(driven.provider)
             elif local.name == "exit":
                 if isinstance(driven, NotHereYet):
                     self.action_end_session()  # asks first: it only comes off the wall
@@ -4296,7 +4303,7 @@ class AgentlensApp(App):
                     + f"The conversation stays in History: {continue_keys()}.")
         elif session.kind == "background":
             body = (f"It stops working; the conversation is kept, and {keys_mod.name('bring-here')} brings it here "
-                    f"or {keys_mod.name('attach')} opens it in Claude Code.")
+                    f"or {keys_mod.name('attach')} opens it in {providers.get(session.provider).name}.")
         elif session.provider != providers.CLAUDE:
             body = (f"It stays in {providers.get(session.provider).name}; this only takes it off the wall. "
                     "Ctrl+P > Show hidden sessions brings it back.")
@@ -4317,10 +4324,12 @@ class AgentlensApp(App):
         title = f"Close {session.label}?" if session.label else "Close this session?"
         self.push_screen(ChoiceScreen(title, body, {keys_mod.current("close"): "close it"}), chosen)
 
-    def _hide_session(self, session: LiveSession) -> None:
+    def _hide_session(self, session: LiveSession, quiet: bool = False) -> None:
         self.config.hidden_sessions.append(session.session_id)
         self._save_config()
         self._apply(self._monitored, datetime.now(timezone.utc))
+        if quiet:
+            return
         where = ("open in its terminal or editor; close it there to end it" if session.provider == providers.CLAUDE
                  else f"in {providers.get(session.provider).name}")
         self.notify(f"It's still {where}. "
@@ -4420,22 +4429,40 @@ class AgentlensApp(App):
                 self._closing_sessions[listed] = self._loads
 
     async def _stop_background(self, session: LiveSession) -> None:
-        ok, output = await asyncio.to_thread(stop_background, self._claude(), session.session_id, session.name,
-                                             session.job_id)
+        ok, output, *_ = await self._stop_its_run(session)
         if ok:
+            if session.provider != providers.CLAUDE:
+                self._hide_session(session, quiet=True)  # its program has it saved, and the wall reads what's saved there
             self.notify("The conversation is kept.", title=f"Stopped {session.label}", timeout=5)
         else:
             self.notify(output or "claude stop failed", title="Couldn't stop it", severity="error")
         self.action_refresh()
 
+    async def _stop_its_run(self, session: LiveSession) -> tuple[bool, str, str, str]:
+        """Stop a background session's run: whether it did, what was said, and the mode and model it ran with, where its
+        program doesn't keep those itself."""
+        if session.provider == providers.CLAUDE:
+            return (*await asyncio.to_thread(stop_background, self._claude(), session.session_id, session.name,
+                                             session.job_id), "", "")
+        provider = self.provider_of(session.provider)
+        try:
+            return (True, "", *await asyncio.to_thread(provider.stop_background,
+                                                       providers.native_id(session.provider, session.session_id)))
+        except RuntimeError as e:
+            return False, str(e), "", ""
+
     def action_detach(self) -> None:
-        """Hand the session to Claude Code's background service so it keeps working without agentlens."""
+        """Hand the session over to work on in the background, without agentlens (Claude Code's own service, or a Codex
+        left running for it)."""
         driven = self._focused_driven()
         session = self._focused_session()
         if driven is None or session is not None and self._cant(session, providers.BACKGROUND):
             return
         if not driven.session_id:
             self.notify("This session hasn't started yet.", timeout=3)
+            return
+        if why := self._stays_here(driven):
+            self.notify(why, title="It stays here", timeout=8)
             return
         working = driven.state in BUSY
         in_git = (Path(config_mod.repo_root(driven.cwd)) / ".git").exists()
@@ -4449,8 +4476,22 @@ class AgentlensApp(App):
             else:
                 self.run_worker(self._detach(driven, result["instruction"]), group="driven", exclusive=False)
 
+        if driven.provider != providers.CLAUDE:
+            self.push_screen(DetachScreen(driven.title, working, in_git, cwd=driven.cwd, program=driven.engine.name), chosen)
+            return
         self.push_screen(DetachScreen(driven.title, working, in_git, cwd=driven.cwd,
                                       trust=folder_trust(driven.cwd), home=is_home(driven.cwd)), chosen)
+
+    def _stays_here(self, driven: DrivenSession) -> str:
+        """Why a session isn't to work on without agentlens; empty if it may. What holds one of another program's to asking
+        you before each push, or a goal's lead to reading, is agentlens, which isn't there then."""
+        if driven.provider == providers.CLAUDE:
+            return ""
+        if driven.reads_only:
+            return "agentlens holds this goal's lead to reading, and can't once it's in the background."
+        if driven.always_yours is not None:
+            return "agentlens has each push in this task wait for your yes, and can't once it's in the background."
+        return ""
 
     async def _trust_then_detach(self, driven: DrivenSession, instruction: str) -> None:
         """Open terminal Claude Code in the folder so you can accept its trust prompt, then detach."""
@@ -4469,20 +4510,37 @@ class AgentlensApp(App):
         # Claude Code continues a session in place only if nothing else has it open.
         await self._end_driven(driven, quiet=True)
         if not instruction:
-            self.notify("Continue it any time: History (o here, c in Claude Code) or your editor.",
-                        title="Released", timeout=6)
+            self.notify(f"Continue it any time: History ({continue_keys(driven.provider)})"
+                        + (" or your editor." if driven.provider == providers.CLAUDE else "."), title="Released", timeout=6)
             return True
-        ok, output = await asyncio.to_thread(background_resume, self._claude(), session_id, cwd, mode, instruction,
-                                             name=name)
+        if driven.provider == providers.CLAUDE:
+            ok, output = await asyncio.to_thread(background_resume, self._claude(), session_id, cwd, mode, instruction,
+                                                 name=name)
+        else:
+            ok, output = await self._leave_working(driven, instruction)
         if ok:
             self.notify(output, title="Detached: it keeps working in the background", timeout=8)
         else:
-            self.notify(output or "Claude Code couldn't take it over.", title="Couldn't detach, so it stays here",
+            self.notify(output or f"{driven.engine.name} couldn't take it over.", title="Couldn't detach, so it stays here",
                         severity="error", timeout=15)
             self.open_driven(cwd, resume=session_id, title=title, mode=mode, model=driven.model, force=True,
-                             own_autopilot=own_autopilot(driven))
+                             own_autopilot=own_autopilot(driven), provider=driven.provider)
         self.action_refresh()
         return ok
+
+    async def _leave_working(self, driven: DrivenSession, instruction: str) -> tuple[bool, str]:
+        """Another program's session, closed here, works on in the background: whether it does, and what to tell you."""
+        provider, key = self.provider_of(driven.provider), driven.session_id or ""
+        try:
+            await asyncio.to_thread(provider.to_background, self.config.program(driven.provider),
+                                    providers.native_id(driven.provider, key), driven.cwd, instruction,
+                                    driven.permission_mode, driven.model or "")
+        except RuntimeError as e:
+            return False, str(e)
+        if key in self.config.hidden_sessions:  # closing it here took it off the wall: it's there as a background one
+            self.config.hidden_sessions.remove(key)
+            self._save_config()
+        return True, (f"{keys_mod.name('attach')} opens it in {provider.name}, {keys_mod.name('bring-here')} brings it back.")
 
     def action_bring_here(self) -> None:
         """Take a background session back into agentlens so you can type into it here. Another program's that
@@ -4495,7 +4553,7 @@ class AgentlensApp(App):
             return
         if session is None or session.kind != "background":
             return
-        if self.elsewhere(session, "bring it into the agentlens there."):
+        if self.elsewhere(session, "bring it into the agentlens there.") or self._cant(session, providers.BACKGROUND):
             return
         if session.state in UNDER_WAY:
             self.push_screen(
@@ -4513,8 +4571,7 @@ class AgentlensApp(App):
         # As it is now, not when you pressed the key: the dialog may have been open a while.
         working = self.sessions.get(session.session_id, session).state in UNDER_WAY
         self.notify("Stopping its background run, then opening it here…", title=f"Bringing {name} here", timeout=4)
-        ok, output = await asyncio.to_thread(stop_background, self._claude(), session.session_id, session.name,
-                                             session.job_id)
+        ok, output, mode, model = await self._stop_its_run(session)
         if not ok:
             self.notify(output or "claude stop failed", title=f"Couldn't bring {name} here", severity="error")
             return
@@ -4523,7 +4580,8 @@ class AgentlensApp(App):
             self.pop_screen()  # that pane is about to be replaced by the one agentlens runs
         # Stopped mid-turn, it would only wait here: what it was doing goes on instead.
         driven = self.open_driven(session.cwd, resume=session.session_id, title=session.title, force=True,
-                                  prompt=CARRY_ON if working else "")
+                                  prompt=CARRY_ON if working else "", provider=session.provider, mode=mode or None,
+                                  model=model or None)
         if driven is None:
             return  # open_driven has said why
         carries_on = "It carries on where it left off. " if working else ""
@@ -4566,11 +4624,12 @@ class AgentlensApp(App):
         def chosen(result: dict | None) -> None:
             if not result:
                 return
-            self.config.default_mode = result["mode"]
+            program = result.get("provider") or providers.CLAUDE
+            self._keep_mode(program, result["mode"])
             self._save_config()
             had = set(machine.driven)
             if not machine.open_session(result["cwd"], result["prompt"], result["images"], result["mode"],
-                                        result["model"]):
+                                        result["model"], program):
                 self.notify(f"agentlens lost {name} before it could ask. Try again once it's back.",
                             title=f"Can't start a session on {name}", severity="warning", timeout=8)
                 return
@@ -4579,8 +4638,19 @@ class AgentlensApp(App):
                         title=f"Starting a session on {name}", timeout=5)
 
         self.push_screen(NewSessionScreen(self._remote_session_folder(machine), self.config.default_mode,
-                                          models=self.catalog.models, machine=name), chosen)
+                                          models=self.catalog.models, machine=name,
+                                          runs=[p for p in machine.runs if p == providers.CLAUDE or self.config.shows(p)],
+                                          modes={p: self.config.mode_for(p) for p in machine.runs if p != providers.CLAUDE},
+                                          others={p: [commands_mod.Choice(m) for m in found]
+                                                  for p, found in machine.models.items()}), chosen)
         self._check_claude_code()
+
+    def _keep_mode(self, program: str, mode: str) -> None:
+        """The mode you picked in the dialog is the one it begins with the next time, for that program."""
+        if program == providers.CLAUDE:
+            self.config.default_mode = mode
+        elif providers.get(program).modes:
+            self.config.default_modes = {**self.config.default_modes, program: mode}
 
     def _remote_session_folder(self, machine: remote_mod.RemoteMachine) -> str:
         """Where a session started on another machine works unless you change it: the folder of its session
@@ -4604,10 +4674,7 @@ class AgentlensApp(App):
             if not result:
                 return
             program = result.get("provider") or providers.CLAUDE
-            if result["goal"] or program == providers.CLAUDE:
-                self.config.default_mode = result["mode"]
-            elif providers.get(program).modes:
-                self.config.default_modes = {**self.config.default_modes, program: result["mode"]}
+            self._keep_mode(providers.CLAUDE if result["goal"] else program, result["mode"])
             if result["goal"]:
                 self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made,
                                                     program=result.get("provider") or providers.CLAUDE))
@@ -5155,11 +5222,11 @@ class AgentlensApp(App):
         return next((f for f in picked if Path(f).is_dir()), "")
 
     def action_handoff_focused(self) -> None:
-        """Open the selected session in full Claude Code, in this terminal; quitting it comes back here."""
+        """Open the selected session in its own program's full interface, in this terminal; quitting it comes back here."""
         session = self._focused_session()
         if session is None:
             return
-        if self.elsewhere(session, "open it in Claude Code there.") or self._cant(session, providers.TERMINAL):
+        if self.elsewhere(session, f"open it in {providers.get(session.provider).name} there.") or self._cant(session, providers.TERMINAL):
             return
         driven = self.driven.get(session.session_id)
         if driven is not None:
@@ -5171,6 +5238,9 @@ class AgentlensApp(App):
         if session.kind == "background":
             self.action_attach()
             return
+        if session.provider != providers.CLAUDE:
+            self.handoff(session.session_id, session.cwd, provider=session.provider)
+            return
         self.notify("This session is open in a terminal or an editor; switch to it there.", title=session.label)
 
     async def _handoff_driven(self, driven: DrivenSession) -> None:
@@ -5178,13 +5248,20 @@ class AgentlensApp(App):
             self.pop_screen()
         await driven.close()  # one client at a time on a session
         self.driven.pop(driven.key, None)
-        self.handoff(driven.session_id, driven.cwd, "" if driven.known_as else driven.title)
+        self.handoff(driven.session_id, driven.cwd, "" if driven.known_as else driven.title, driven.provider)
         self.open_driven(driven.cwd, resume=driven.session_id, title=driven.title, mode=driven.permission_mode,
-                         model=driven.model, own_autopilot=own_autopilot(driven))
+                         model=driven.model, own_autopilot=own_autopilot(driven), provider=driven.provider)
 
-    def handoff(self, session_id: str | None, cwd: str, unnamed: str = "") -> None:
-        """Continue a session in full Claude Code, in this terminal; `unnamed`, the title of one it
+    def handoff(self, session_id: str | None, cwd: str, unnamed: str = "", provider: str = providers.CLAUDE) -> None:
+        """Continue a session in its program's full interface, in this terminal; `unnamed`, the title of one Claude Code
         has no name saved for, names it after that."""
+        if provider != providers.CLAUDE:
+            try:
+                self._in_terminal(self.provider_of(provider).in_terminal(
+                    self.config.program(provider), providers.native_id(provider, session_id or "")), cwd)
+            except RuntimeError as e:
+                self.notify(str(e), title=f"Can't open {providers.get(provider).name}", severity="error", timeout=10)
+            return
         if session_id and session_id in {s.session_id for s in self._monitored}:
             self.notify("That session is open somewhere else; switch to it there.", severity="warning")
             return
@@ -5193,9 +5270,19 @@ class AgentlensApp(App):
             self.notify(NO_CLAUDE, title="Can't find Claude Code", severity="error", timeout=10)
             return
         cmd = [claude, "--resume", session_id, *named_after(unnamed)] if session_id else [claude]
-        with self.suspend():
-            subprocess.run(cmd, cwd=cwd if cwd and Path(cwd).is_dir() else None)
-            terminal.set_title()  # Claude Code named the tab while you were in it
+        self._in_terminal(cmd, cwd)
+
+    def _in_terminal(self, command: list[str], cwd: str, env: dict[str, str] | None = None) -> None:
+        """A session's own program takes the terminal until you quit it."""
+        try:
+            with self.suspend():
+                subprocess.run(command, cwd=cwd if cwd and Path(cwd).is_dir() else None,
+                               **({"env": {**os.environ, **env}} if env else {}))
+                terminal.set_title()  # it named the tab while you were in it
+        except SuspendNotSupported:
+            self.notify("agentlens can't step aside from this terminal here.", severity="warning")
+        except OSError as e:
+            self.notify(f"Couldn't start {command[0]}: {e}", severity="error")
         self.action_refresh()
 
     # Your editor ------------------------------------------------------------------------
@@ -5272,9 +5359,13 @@ class AgentlensApp(App):
                 self.run_worker(self._close_all_and_exit(), group="driven", exclusive=False)
 
         count = f"{len(busy)} session{'s are' if len(busy) > 1 else ' is'}"
+        held = [d for d in busy if self._stays_here(d)]
+        others = any(d.provider != providers.CLAUDE for d in busy)
+        where = "the background" if others else "Claude Code's background service"
+        but = (f" {len(held)} of them can't: agentlens holds what it does, so its turn ends." if held else "")
         self.push_screen(ChoiceScreen(
-            f"{count} still working", "Detach hands them to Claude Code's background service so they keep "
-            "working while agentlens is closed. Stop ends their current turn; they come back here, paused, "
+            f"{count} still working", f"Detach hands them to {where} so they keep "
+            f"working while agentlens is closed.{but} Stop ends their current turn; they come back here, paused, "
             "next time you open agentlens.",
             {"d": "detach and quit", "s": "stop and quit"}), chosen)
 
@@ -5282,13 +5373,13 @@ class AgentlensApp(App):
         # They stay remembered: the next launch brings them back, paused.
         sessions = list(self.driven.values())
         if any(d.connected for d in sessions):
-            self.notify("Waiting for Claude Code to shut down…", title="Closing sessions", timeout=30)
+            self.notify(f"Waiting for {' and '.join(sorted({d.engine.name for d in sessions if d.connected}))} to shut down…", title="Closing sessions", timeout=30)
         # Together: each one waits for its Claude Code to exit.
         await asyncio.gather(*(d.close() for d in sessions), return_exceptions=True)
         self.exit()
 
     async def _detach_all_and_exit(self, busy: list[DrivenSession]) -> None:
-        results = [await self._detach(d, CARRY_ON) for d in busy]
+        results = [await self._detach(d, CARRY_ON) for d in busy if not self._stays_here(d)]
         if all(results):
             await self._close_all_and_exit()
         # Otherwise stay open: the failed ones were reopened here and the error is on screen.
@@ -6178,6 +6269,15 @@ class AgentlensApp(App):
                 title=session.label,
             )
             return
+        if session.provider != providers.CLAUDE:
+            try:
+                command, env = self.provider_of(session.provider).attach(
+                    self.config.program(session.provider), providers.native_id(session.provider, session.session_id))
+            except RuntimeError as e:
+                self.notify(str(e), title=session.label, severity="warning", timeout=8)
+                return
+            self._in_terminal(command, session.cwd, env)
+            return
         claude = shutil.which("claude")
         if not claude:
             self.notify(NO_CLAUDE, title="Can't find Claude Code", severity="error", timeout=10)
@@ -6259,7 +6359,8 @@ class AgentlensApp(App):
                 continue
             self.machines[machine.name] = remote = remote_mod.RemoteMachine(
                 machine, on_change=self._remote_changed, on_status=self._remote_status, on_usage=self._remote_usage,
-                on_budget=self._remote_budget, on_notice=self._remote_notice, connect=self.remote_connect)
+                on_budget=self._remote_budget, on_notice=self._remote_notice, connect=self.remote_connect,
+                shows=lambda: self.config.others())
             remote.start()
         if dropped:
             now = datetime.now(timezone.utc)
@@ -6347,7 +6448,8 @@ class AgentlensApp(App):
         those it runs (agentlens.link)."""
         server = link_mod.LinkServer(link_mod.Host(wall=self._link_wall, usage=self._link_usage,
                                                    command=self._link_command, tasks=self._link_tasks,
-                                                   session_tools=self._tools_for, may_run=self._may_run))
+                                                   session_tools=self._tools_for, may_run=self._may_run,
+                                                   offers=self._link_offers))
         try:
             await server.start()
         except OSError as e:  # no other machine can see this one's sessions, but this one works as ever
@@ -6360,8 +6462,10 @@ class AgentlensApp(App):
 
     def _link_wall(self) -> tuple[dict[str, LiveSession], dict[str, dict]]:
         """This machine's own sessions on the wall, not other machines' shown here: what a link shows of it."""
-        own = {key: s for key, s in self.sessions.items() if not s.machine and s.provider == providers.CLAUDE}
-        extras = {}
+        own = {key: s for key, s in self.sessions.items() if not s.machine}
+        # One of another program's that your first message would continue here has a box there too, which does the same.
+        extras = {key: link_mod.encode_driven(there) for key, s in own.items() if self._continues_here(s)
+                  and isinstance(there := self.typeable(key), NotHereYet)}
         for key, d in self.driven.items():
             if key in own:
                 extras[key] = link_mod.encode_driven(d)
@@ -6380,6 +6484,14 @@ class AgentlensApp(App):
         task_keys = {t.id: self.coordinator.key_of(goal, t) for t in goal.tasks} if task is None else {}
         return link_mod.encode_goal(goal, task, label=self.coordinator.label(key), yours=yours, task_keys=task_keys)
 
+    def _link_offers(self) -> dict:
+        """What a session another machine asks for can start in here, and the models of those that list any."""
+        others = self._runs_others()
+        self._ask_for_models([p for p in others if p not in self._models_asked])
+        self._models_asked.update(others)
+        return {"runs": [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *others],
+                "models": {p: list(self._program_models[p]) for p in others if p in self._program_models}}
+
     def _link_usage(self) -> dict | None:
         if not self.usage_on():
             return None  # the meter is off here: nothing to share, and nothing taken from the other machine
@@ -6395,7 +6507,14 @@ class AgentlensApp(App):
             return []
         if kind == "open":
             return self._open_for_link(message)
-        driven = self.driven.get(str(message.get("key") or ""))
+        key = str(message.get("key") or "")
+        if kind == "close" and key not in self.driven and (read := self._read_only(key)) is not None:
+            self._hide_session(read, quiet=True)  # it only comes off the wall, as w here has it
+            return []
+        if kind == "send" and key not in self.driven and self._read_only(key) is not None and self.typeable(key) is not None:
+            if self.continue_here(key) is None:  # said here why
+                return [{"type": "notice", "text": "That session couldn't be continued there."}]
+        driven = self.driven.get(key)
         if driven is None:
             return [{"type": "notice", "text": "That session isn't open there any more."}] if kind in (
                 "send", "answer", "interrupt", "close") else []
@@ -6427,9 +6546,11 @@ class AgentlensApp(App):
     def _open_for_link(self, message: dict) -> list[dict]:
         """A session another machine asked to start here, from this machine's space on its wall: in the space of
         its folder, without moving you from the pane you're in. What stops it is said back."""
-        here = link_mod.machine_name()
-        if not self.config.shows(providers.CLAUDE):
-            return [{"type": "notice", "text": f"Claude Code's sessions are off in agentlens on {here}."}]
+        here, provider = link_mod.machine_name(), str(message.get("provider") or providers.CLAUDE)
+        if provider not in providers.PROVIDERS or not (self.config.shows(provider) if provider == providers.CLAUDE
+                                                       else self.config.drives(provider)):
+            name = providers.get(provider).name if provider in providers.PROVIDERS else provider
+            return [{"type": "notice", "text": f"{name}'s sessions are off in agentlens on {here}."}]
         typed = str(message.get("cwd") or "").strip()
         try:  # ~someone with no such user raises here on Linux; a relative path would be agentlens's own folder's
             folder = Path(typed).expanduser() if typed else None
@@ -6442,8 +6563,9 @@ class AgentlensApp(App):
         mode = str(message.get("mode") or "")
         images = [image for image in map(remote_mod.decode_image, message.get("images") or []) if image]
         self.open_driven(str(folder), prompt=str(message.get("prompt") or ""), images=images or None,
-                         mode=mode if mode in PERMISSION_MODES else None, model=str(message.get("model") or "") or None,
-                         focus=False, in_space="")
+                         mode=mode if mode in (PERMISSION_MODES if provider == providers.CLAUDE else providers.get(provider).modes)
+                         else None, model=str(message.get("model") or "") or None, focus=False, in_space="",
+                         provider=provider)
         return []
 
     # Background jobs -------------------------------------------------------------------------
@@ -7295,7 +7417,7 @@ class AgentlensApp(App):
             ("New session", "Start a session agentlens runs, in a folder you pick", self.action_new_session),
             ("New goal", "A lead Claude plans it and runs it across sessions (experimental, "
              f"{keys_mod.name('new-goal')})", self.action_new_goal),
-            ("Detach this session", "Hand it to Claude Code's background service so it keeps working",
+            ("Detach this session", "Hand it to the background so it keeps working with agentlens closed",
              self.action_detach),
             ("Close this session", "Done with it, like closing a chat in your editor; it stays in History",
              self.action_end_session),
@@ -7303,7 +7425,7 @@ class AgentlensApp(App):
              self.action_show_hidden),
             ("Stop the current turn", "Interrupt what Claude is doing right now", self.action_interrupt),
             ("Bring this session here", "Take a background session back into agentlens", self.action_bring_here),
-            ("Open this session in Claude Code", "Full Claude Code in this terminal; quit it to come back",
+            ("Open this session in Claude Code", "Or in Codex, if it's Codex's: in full, in this terminal; quit it to come back",
              self.action_handoff_focused),
             ("Open this session's folder in your editor", "Its repository or worktree, in the editor picked in "
              f"settings ({keys_mod.name('settings')})", self.action_open_folder),

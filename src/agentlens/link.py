@@ -15,8 +15,10 @@ wall, and the other machine's usage reading. With no agentlens running here, `li
 sessions itself, and they can only be read.
 
 One JSON object a line. `link` first sends the app {"type": "auth", "token": ...}. The machine that
-has the sessions then says {"type": "hello", "protocol": 2, "machine": "mursu", "driving": true}, and
-sends its wall: everything at first, then only what changed (see Publisher).
+has the sessions then says {"type": "hello", "protocol": 3, "machine": "mursu", "driving": true}, and
+sends its wall: everything at first, then only what changed (see Publisher). Claude Code's sessions go to any; those of
+another program only to one that says it shows them, {"type": "shows", "providers": ["codex"]}: an agentlens from before
+would take them for Claude Code's. {"type": "offers"} says which programs a session can start in there.
 
 A program on this machine that hands tasks over (agentlens.tasks, experimental) comes in here too, with
 "role": "tasks" in its auth. It's answered, a line for each it sends, and that's all it gets: never the wall,
@@ -40,6 +42,7 @@ import shutil
 import socket
 import sys
 import threading
+import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -47,18 +50,21 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from agentlens import budget as budget_mod
-from agentlens import session_tools, session_tools_stdio
+from agentlens import providers, session_tools, session_tools_stdio
 from agentlens import usage as usage_mod
+from agentlens.commands import Catalog, Choice, Command
 from agentlens.config import repo_name
 from agentlens.live import LiveSession, LiveSubagent
 from agentlens.model import Event, FileChange, Span
 from agentlens.preferences import home, write_whole
 from agentlens.session_tools import Toolset
 
-PROTOCOL = 2
+PROTOCOL = 3
 STARTS_SESSIONS = 2  # the protocol from which a machine starts a session the other one asks for ("open")
+SHOWS_OTHERS = 3  # the one from which it takes "shows", and sends other programs' sessions
 TICK = 0.25  # how often the app looks for changes to its wall to send
 ALONE_TICK = 2.0  # how often `link` reads the open sessions itself, with no agentlens running here
+OTHERS_TICK = 10.0  # and other programs' saved ones
 # How many of a session's latest conversation events go across: the panes and a zoomed-in session
 # show these. A long session's transcript tail has thousands.
 FEED_CAP = 1500
@@ -147,7 +153,7 @@ def encode_session(s: LiveSession) -> dict:
         "main_spans": _spans(s.main_spans), "started": _when(s.started), "worktree": s.worktree, "cwd": s.cwd,
         "job_id": s.job_id, "changes": [[c.path, _when(c.at), c.line, c.edits] for c in s.changes],
         "context_tokens": s.context_tokens, "context_window": s.context_window, "model": s.model,
-        "effort": s.effort,
+        "effort": s.effort, "provider": s.provider,
         "via_sdk": sorted(_when(t) for t in s.via_sdk), "by_program": s.by_program,
         # Its repository's name, as this machine finds it: the other one can't look for its .git.
         "repo": repo_name(s.cwd) if s.cwd else "",
@@ -177,7 +183,29 @@ def decode_session(meta: dict, feed: list[Event], key: str, machine: str) -> Liv
         effort=str(meta.get("effort") or ""),  # an older agentlens doesn't send it
         via_sdk=frozenset(t for t in map(_at, meta.get("via_sdk") or []) if t is not None),
         by_program=bool(meta.get("by_program")), machine=machine, repo=str(meta.get("repo", "")),
+        provider=_whose(meta),
     )
+
+
+def _whose(meta: dict) -> str:
+    """The program it runs in: Claude Code for an agentlens from before others' went across."""
+    said = str(meta.get("provider") or providers.CLAUDE)
+    return said if said in providers.PROVIDERS else providers.CLAUDE
+
+
+def encode_catalog(catalog: Catalog) -> dict:
+    return {"commands": [[c.name, c.description, c.hint, c.builtin] for c in catalog.commands],
+            "models": [[m.value, m.label, m.description] for m in catalog.models]}
+
+
+def decode_catalog(d: Any) -> Catalog | None:
+    if not isinstance(d, dict):
+        return None
+    try:
+        return Catalog([Command(str(n), str(about), str(hint), builtin=bool(own)) for n, about, hint, own in d["commands"]],
+                       [Choice(*map(str, row)) for row in d["models"]])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def encode_driven(d) -> dict:
@@ -187,8 +215,10 @@ def encode_driven(d) -> dict:
         "pending": None if p is None else {"kind": p.kind, "tool_name": p.tool_name, "tool_input": p.tool_input,
                                            "summary": p.summary, "answers": dict(p.answers)},
         "error": d.error or "", "turn_started": _when(d.turn_started), "tokens": d.tokens,
-        "connected": d.connected, "autopilot": d.autopilot, "own_autopilot": d.own_autopilot,
+        "connected": d.connected, "paused": d.state == "paused", "autopilot": d.autopilot, "own_autopilot": d.own_autopilot,
         "coordinated": d.on_turn_end is not None, "session_id": d.session_id or "",
+        # Another program's commands. Claude Code's are the same on both, near enough, and many.
+        **({"catalog": encode_catalog(d.catalog)} if d.provider != providers.CLAUDE and d.catalog is not None else {}),
     }
 
 
@@ -324,6 +354,8 @@ class Host:
     tasks: Callable[[dict], dict] | None = None
     session_tools: Callable[[str], Toolset | None] | None = None
     may_run: Callable[[str, dict], Awaitable[str]] | None = None
+    # The programs a session can start in here, and the models each but Claude Code has: {"runs": [..], "models": {..}}.
+    offers: Callable[[], dict] | None = None
 
 
 class LinkServer:
@@ -388,13 +420,18 @@ class LinkServer:
             self._writers.add(writer)
             writer.write(line({"type": "hello", "protocol": PROTOCOL, "machine": self.machine,
                                "driving": self.host.driving}))
-            sender = asyncio.ensure_future(self._send_changes(writer))
+            shown: set[str] = {providers.CLAUDE}
+            sender = asyncio.ensure_future(self._send_changes(writer, shown))
             async for raw in reader:
                 try:
                     message = json.loads(raw)
                 except ValueError:
                     continue
                 if not isinstance(message, dict):
+                    continue
+                if message.get("type") == "shows":
+                    shown.clear()
+                    shown.update(_shown(message))
                     continue
                 replies = self.host.command(message)
                 if asyncio.iscoroutine(replies) or isinstance(replies, asyncio.Future):
@@ -478,18 +515,22 @@ class LinkServer:
                 task.cancel()
             await asyncio.gather(asking, gone, return_exceptions=True)
 
-    async def _send_changes(self, writer: asyncio.StreamWriter) -> None:
-        publisher, last_usage, failed = Publisher(), None, False
+    async def _send_changes(self, writer: asyncio.StreamWriter, shown: set[str]) -> None:
+        publisher, last_usage, last_offers, failed = Publisher(), None, None, False
         while not writer.is_closing():
             try:
                 sessions, driven = self.host.wall()
-                message = publisher.changes(sessions, driven)
+                message = publisher.changes({k: s for k, s in sessions.items() if s.provider in shown}, driven)
                 if message is not None:
                     writer.write(line(message))
                 usage = self.host.usage()
                 if usage is not None and usage != last_usage:
                     last_usage = usage
                     writer.write(line(usage))
+                offers = self.host.offers() if self.host.offers is not None and len(shown) > 1 else None
+                if offers != last_offers and offers is not None:
+                    last_offers = offers
+                    writer.write(line({"type": "offers", **offers}))
             except Exception as e:  # noqa: BLE001 - kept in the crash log once, and the link goes on
                 if not failed:
                     failed = True
@@ -501,6 +542,12 @@ class LinkServer:
             except (ConnectionError, OSError):
                 return
             await asyncio.sleep(TICK)
+
+
+def _shown(message: dict) -> set[str]:
+    """Whose sessions the other machine shows, by what it said: Claude Code's always."""
+    said = message.get("providers")
+    return {providers.CLAUDE, *(p for p in (said if isinstance(said, list) else []) if p in providers.PROVIDERS)}
 
 
 def write_info(path: Path, info: dict) -> None:
@@ -657,6 +704,56 @@ def _ours(raw: bytes, budgets: _Budgets) -> bool:
     return True
 
 
+class _Others:
+    """Other programs' sessions, with no agentlens running here: those the other machine shows, of the programs this one's
+    settings have on, each read as the wall does."""
+
+    def __init__(self, root: Path) -> None:
+        self.root, self.opened = root, datetime.now(timezone.utc)
+        self.shown: set[str] = set()
+        self._readers: dict[str, Any] = {}
+        self._found: list[LiveSession] = []
+        self._next = 0.0
+
+    def told(self, raw: bytes) -> bool:
+        """Whether this line says whose sessions the other machine shows."""
+        if b'"shows"' not in raw:
+            return False
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(message, dict) or message.get("type") != "shows":
+            return False
+        self.shown, self._next = _shown(message), 0.0
+        return True
+
+    def sessions(self, now: datetime) -> list[LiveSession]:
+        from agentlens import config as config_mod
+        from agentlens.live import READ_ONLY_WINDOW, from_reading
+
+        if time.monotonic() < self._next:
+            return self._found
+        self._next = time.monotonic() + OTHERS_TICK
+        config, found = config_mod.load(), []
+        for provider in config.others():
+            if provider not in self.shown:
+                continue
+            try:
+                if provider not in self._readers:
+                    self._readers[provider] = providers.get(provider).reader(config.program(provider), self.root)
+                found += [from_reading(r, now=now, watching=self.opened)
+                          for r in self._readers[provider].recent(now - READ_ONLY_WINDOW)]
+            except RuntimeError:
+                found += [s for s in self._found if s.provider == provider]  # as last read
+        self._found = found
+        return found
+
+    def close(self) -> None:
+        for reader in self._readers.values():
+            reader.close()
+
+
 def _alone(stdin: BinaryIO, out: Lines, budgets: _Budgets, root: Path) -> int:
     """No agentlens runs here: read the open sessions as the wall does, every ALONE_TICK seconds."""
     from agentlens import config as config_mod
@@ -665,6 +762,7 @@ def _alone(stdin: BinaryIO, out: Lines, budgets: _Budgets, root: Path) -> int:
     machine = machine_name()
     out.send({"type": "hello", "protocol": PROTOCOL, "machine": machine, "driving": False})
     stop = threading.Event()
+    others = _Others(root)
 
     def watch() -> None:
         tails, publisher, last_usage, last_error = TranscriptTails(root), Publisher(), None, ""
@@ -674,6 +772,7 @@ def _alone(stdin: BinaryIO, out: Lines, budgets: _Budgets, root: Path) -> int:
             try:
                 entries = open_sessions()
                 sessions = [run_by_program(derive(e, *tails.get(e["sessionId"]), now=now)) for e in entries]
+                sessions += others.sessions(now)
                 message = publisher.changes({s.session_id: s for s in sessions if s.session_id not in hidden}, {})
                 if message is not None and not out.send(message):
                     return
@@ -691,10 +790,11 @@ def _alone(stdin: BinaryIO, out: Lines, budgets: _Budgets, root: Path) -> int:
     threading.Thread(target=watch, daemon=True).start()
     try:
         for raw in stdin:
-            if not _ours(raw, budgets) and raw.strip():
+            if not _ours(raw, budgets) and not others.told(raw) and raw.strip():
                 out.send({"type": "notice", "text": f"agentlens isn't running on {machine}, so its sessions there "
                                                      "can only be read."})
     except OSError:
         pass
     stop.set()
+    others.close()
     return 0

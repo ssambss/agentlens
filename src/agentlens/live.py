@@ -88,6 +88,7 @@ LARGE_WINDOW = 1_000_000
 MODEL_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[-.](\d)(?!\d))?")  # opus-4-5, 3-7-sonnet, opus-4-20250514
 # A model's family and version, in both of the orders its ids have had: opus-4-5, 3-7-sonnet.
 MODEL_NAME = re.compile(r"claude-(?:([a-z]+)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d))?-([a-z]+))(?![\d.])")
+READ_ONLY_WINDOW = timedelta(days=1)  # how far back the wall goes for sessions it can't tell are open (Codex's)
 BUSY_STATUSES = {"busy", "working", "running"}
 IDLE_STATUSES = {"idle", "waiting", "needs_input", "needs-input"}
 
@@ -323,7 +324,8 @@ def from_reading(reading: Reading, *, now: datetime, watching: datetime) -> Live
     session, who = reading.session, providers.get(reading.session.provider).name
     live = LiveSession(
         name=session.name or providers.native_id(session.provider, session.id)[:8], session_id=session.id,
-        project=session.project, title=session.title if session.title != "(untitled)" else "", kind="",
+        project=session.project, title=session.title if session.title != "(untitled)" else "",
+        kind="background" if reading.background else "",
         state=IDLE, since=reading.turn_at, detail="", feed=reading.feed, started=session.start,
         main_spans=session.main.spans, cwd=session.cwd, worktree=session.worktree, changes=file_changes(session),
         provider=session.provider, repo=reading.place)
@@ -335,7 +337,9 @@ def from_reading(reading: Reading, *, now: datetime, watching: datetime) -> Live
     elif reading.turn == TURN_APPROVAL:
         live.state, live.detail = PERMISSION, "wants your approval"
     elif reading.turn == TURN_WORKING:
-        if now - session.main.end > UNFINISHED_AFTER:
+        if reading.background:
+            live.state, live.detail = WORKING, "working in the background"
+        elif now - session.main.end > UNFINISHED_AFTER:
             live.detail = f"its last turn has no end, and {who} has saved nothing more of it"
         else:
             live.state, live.detail = WORKING, f"working, as far as {who} has saved"

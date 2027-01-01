@@ -244,11 +244,10 @@ def test_a_read_only_session_says_what_it_cant_and_why(projects):
         assert app.check_action("compose", ()) is None  # there, dimmed
         for action in ("interrupt", "choose", "detach", "attach", "bring_here"):
             assert not app.check_action(action, (1,) if action == "choose" else ()), action
-        app.action_handoff_focused()
         app.action_attach()
         app.action_autopilot()
         assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(c) for c in (
-            providers.TERMINAL, providers.BACKGROUND, providers.MESSAGE)]
+            providers.BACKGROUND, providers.MESSAGE)]
         app.action_copy_reply()
         await pilot.press("enter")
         await until(pilot, lambda: isinstance(app.screen, ZoomScreen) and bool(app.screen.query("#zoom-read-only")))
@@ -351,7 +350,7 @@ def test_claude_code_failing_leaves_codexs_sessions(projects):
     run_app(app, steps)
 
 
-def test_another_machines_wall_gets_only_claude_codes(projects):
+def test_what_a_link_shows_has_codexs_to_read(projects):
     make_projects(projects)
     server = FakeServer()
     conversation(server, "t-1", now() - timedelta(hours=1))
@@ -359,7 +358,8 @@ def test_another_machines_wall_gets_only_claude_codes(projects):
 
     async def steps(app, pilot):
         await until(pilot, lambda: len(app.query(SessionPane)) == 3)
-        assert set(app._link_wall()[0]) == {"busy", "waiting"}
+        own, run = app._link_wall()
+        assert set(own) == {"busy", "waiting", "codex-t-1"} and run == {}  # LinkServer sends each viewer its own share
 
     run_app(app, steps)
 
@@ -470,7 +470,7 @@ def test_the_settings_turn_codex_on_and_off(projects):
     run_app(app, steps, size=(160, 60))
 
 
-def test_history_has_both_and_says_why_it_cant_continue_codexs(projects):
+def test_history_has_both_and_opens_codexs_in_codex_but_not_here(projects, monkeypatch):
     make_projects(projects)
     server = FakeServer()
     conversation(server, "t-1", now() - timedelta(days=5), name="Fix [the] build")
@@ -487,9 +487,12 @@ def test_history_has_both_and_says_why_it_cant_continue_codexs(projects):
         assert titles["codex-t-1"] == "Fix [the] build · Codex" and not titles["waiting"].endswith("Claude Code")
         table.move_cursor(row=table.get_row_index("codex-t-1"))
         app.screen.action_continue_here()
+        opened = []
+        monkeypatch.setattr(app, "_in_terminal", lambda *given: opened.append(given))
+        monkeypatch.setattr(type(providers.get(providers.CODEX)), "in_terminal", lambda self, program, key: ["codex", key])
         app.screen.action_continue_in_claude()
-        assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(c) for c in (
-            providers.START, providers.TERMINAL)]
+        assert opened == [(["codex", "t-1"], CWD)]
+        assert [message for _, message in notes] == [providers.get(providers.CODEX).missing(providers.START)]
         app.screen.action_open()
         await until(pilot, lambda: type(app.screen).__name__ == "SessionDetailScreen")
         await until(pilot, lambda: "Codex · t-1 · vscode · v0.178.0" in plain(app.screen.query_one("#body").content))

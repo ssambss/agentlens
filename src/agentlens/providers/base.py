@@ -118,6 +118,27 @@ class Provider:
         names them, None if it gave none."""
         return {}
 
+    def in_terminal(self, program: str | None, native_id: str) -> list[str]:
+        """The command that opens a session in its own program's full interface, in this terminal. Raises RuntimeError
+        with why it can't be."""
+        raise RuntimeError(self.missing(TERMINAL))
+
+    # In the background: its session works on with agentlens closed. Each raises RuntimeError with why it can't. Blocking.
+
+    def to_background(self, program: str | None, native_id: str, cwd: str, instruction: str, mode: str = "",
+                      model: str = "") -> None:
+        """Hand over a session nothing else has open, to go on with `instruction`."""
+        raise RuntimeError(self.missing(BACKGROUND))
+
+    def stop_background(self, native_id: str) -> tuple[str, str]:
+        """End a session's run there, its conversation kept. The mode and the model it was handed over with."""
+        raise RuntimeError(self.missing(BACKGROUND))
+
+    def attach(self, program: str | None, native_id: str) -> tuple[list[str], dict[str, str]]:
+        """The command that opens it where it is, in its own program's full interface, and what that's to have in its
+        environment besides."""
+        raise RuntimeError(self.missing(BACKGROUND))
+
     def ask(self, question: Question, program: str | None = None) -> dict:
         """Your own program's answer to one question, in the shape asked for. `program`: the one your settings name,
         if not the one found. Raises RuntimeError without an answer: a session's conversation goes to the program it

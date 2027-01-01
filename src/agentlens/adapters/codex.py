@@ -10,7 +10,8 @@ running while Codex is picked in the settings, and asks it only for what's saved
 The app-server is a program of its own, beside the Codex you work in. It knows what that one has saved, not
 what it's doing: every session is "not loaded" to it. So a turn with no end saved yet reads as working, unless
 no Codex running now could be at it (codex_programs), and an approval Codex waits on you for can't be seen.
-If it ever does say (the session's `status`), that's taken.
+If it ever does say (the session's `status`), that's taken. The Codex a session is in while it's in the background does
+(codex_background).
 
 Codex calls the interface experimental, so every field is read defensively: an item or a state agentlens
 doesn't know is skipped, never fatal.
@@ -263,13 +264,17 @@ class Codex(Reader):
             self._server.close()
 
     def recent(self, since: datetime) -> list[Reading]:
+        from agentlens.adapters import codex_background  # which takes this module's errors
+
         found, kept = [], {}
-        started = self._started(since)
+        started, left = self._started(since), codex_background.statuses()
         for thread in self._threads(since, THREADS):
             thread_id = str(thread["id"])
+            if thread_id in left:
+                thread = {**thread, "status": left[thread_id]}
             agents = _tree(thread_id, started)
-            stamp = (tuple((a["id"], a.get("updatedAt")) for a in agents), thread.get("updatedAt"), thread.get("recencyAt"), thread.get("name"),
-                     thread.get("model"), thread.get("reasoningEffort"),
+            stamp = (thread_id in left, tuple((a["id"], a.get("updatedAt")) for a in agents), thread.get("updatedAt"),
+                     thread.get("recencyAt"), thread.get("name"), thread.get("model"), thread.get("reasoningEffort"),
                      json.dumps(thread.get("status"), sort_keys=True))
             before = self._read.get(thread_id)
             at_work = before is not None and any(a.finished is False for a in before[1].session.subagents)
@@ -277,7 +282,7 @@ class Codex(Reader):
                 kept[thread_id] = before
             else:
                 try:
-                    kept[thread_id] = (stamp, self._reading(thread, agents))
+                    kept[thread_id] = (stamp, replace(self._reading(thread, agents), background=thread_id in left))
                 except Refused:
                     if before is None:
                         continue  # this one can't be read; the others can

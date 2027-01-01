@@ -59,7 +59,7 @@ HELP: list[tuple[str, list[Action | Fixed]]] = [
                "continue a past one here", frozenset({APP, "history"})),
         Action("attach", "a", "attach to a background session in this terminal", frozenset({APP, "zoom"})),
         Action("detach", "d", "detach: hand it to Claude Code's background service"),
-        Action("claude-code", "c", "open it in full Claude Code; quit that to come back. In History, a past one",
+        Action("claude-code", "c", "open it in full Claude Code, or Codex if it's Codex's; quit that to come back. In History, a past one",
                frozenset({APP, "history"})),
         Action("move-to-space", "g", "move it to a space"),
         Action("autopilot", "p", "autopilot for it, one of agentlens's sessions: off, balanced (it gives the "

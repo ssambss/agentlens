@@ -29,7 +29,7 @@ from agentlens.handoffs import BLOCKED, NOT_YET
 from agentlens.learned import Case, Rule
 from agentlens.model import TURN_ENDED, AgentRun, Event, Reading, Session
 from agentlens.providers.base import (
-    APPROVE, COMMANDS, CONTEXT, HISTORY, LIVE_STATE, MESSAGE, PICK, START, STOP, SUBAGENTS, USAGE, WALL, Provider,
+    APPROVE, BACKGROUND, COMMANDS, CONTEXT, HISTORY, LIVE_STATE, MESSAGE, PICK, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL, Provider,
 )
 from agentlens.tui import AgentlensApp, SessionPane
 from agentlens.tui_driven import NewSessionScreen
@@ -52,7 +52,7 @@ class OtherReader(Reader):
         helper = AgentRun("h-1", "helper", "Time it", False, now - timedelta(minutes=9), now, finished=True)
         session = Session(providers.key(OTHER, "s-1"), "demo", "Tune the parser", "cli", "1", main,
                           cwd=self.cwd, provider=OTHER, subagents=[helper])
-        return Reading(session, [Event(now, "claude", "Tuned.", "Tuned.")], TURN_ENDED, now)
+        return Reading(session, [Event(now, "claude", "Tuned.", "Tuned.")], TURN_ENDED, now, background="s-1" in away)
 
     def recent(self, since):
         if self.error:
@@ -151,12 +151,25 @@ class OtherProvider(Provider):
     def engine(self, **given):
         return OtherEngine(**given)
 
+    def in_terminal(self, program, native_id):
+        return ["other", "open", native_id]
+
+    def to_background(self, program, native_id, cwd, instruction, mode="", model=""):
+        away[native_id] = (instruction, mode, model)
+
+    def stop_background(self, native_id):
+        return away.pop(native_id)[1:]
+
+    def attach(self, program, native_id):
+        return ["other", "attach", native_id], {"OTHER": "1"}
+
     def ask(self, question, program=None):
         asked.append((question, program))
         return answers[-1]
 
 
 asked: list = []
+away: dict = {}  # its sessions in the background: the instruction, the mode and the model of each
 names: list = []  # of its sessions, which it gives them itself
 told: list = []  # what a session that does a task was sent
 ran: list = []  # what agentlens said of each push there
@@ -166,10 +179,10 @@ servers: list = []  # the MCP server each of its sessions was given for agentlen
 
 @pytest.fixture(autouse=True)
 def other(monkeypatch):
-    names.clear(), told.clear(), ran.clear(), asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
+    away.clear(), names.clear(), told.clear(), ran.clear(), asked.clear(), answers.clear(), servers.clear(), OtherReader.made.clear()
     monkeypatch.setitem(providers.PROVIDERS, OTHER, OtherProvider(
-        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE, CONTEXT, SUBAGENTS}),
-        runs=frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP}),
+        OTHER, "Other", "Otto", frozenset({WALL, HISTORY, USAGE, CONTEXT, SUBAGENTS, TERMINAL}),
+        runs=frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, BACKGROUND}),
         modes={"o-own": "As Other is set up", "o-look": "Look only"},
         about="Other's come from Other."))
 
@@ -330,6 +343,34 @@ def test_you_pick_its_mode_and_model_and_it_has_its_commands_context_and_subagen
     run_app(app, steps)
 
 
+def test_it_goes_to_the_background_and_back_and_opens_in_its_own_program(projects, tmp_path, monkeypatch):
+    monkeypatch.setattr(OtherReader, "cwd", str(tmp_path))
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER])
+    opened = []
+
+    async def steps(app, pilot):
+        monkeypatch.setattr(app, "_in_terminal", lambda *given: opened.append(given))
+        await until(pilot, lambda: "other-s-1" in app.sessions)
+        app._focus_key("other-s-1")
+        await pilot.pause(0.1)
+        app.action_handoff_focused()
+        driven = app.open_driven(str(tmp_path), resume="other-s-1", provider=OTHER, mode="o-look", model="o-2")
+        await until(pilot, lambda: driven.state == WAITING)
+        assert await app._detach(driven, "tune on") and away == {"s-1": ("tune on", "o-look", "o-2")}
+        await until(pilot, lambda: "other-s-1" in app.sessions and app.sessions["other-s-1"].kind == "background")
+        app._focus_key("other-s-1")
+        await pilot.pause(0.1)
+        app.action_attach()
+        assert opened == [(["other", "open", "s-1"], str(tmp_path)),
+                          (["other", "attach", "s-1"], str(tmp_path), {"OTHER": "1"})]
+        app.action_bring_here()
+        await until(pilot, lambda: bool(app.driven))
+        (back,) = app.driven.values()
+        assert away == {} and (back.permission_mode, back.model, back.provider) == ("o-look", "o-2", OTHER)
+
+    run_app(app, steps)
+
+
 def handing(projects, tmp_path, **settings):
     (tmp_path / ".git").mkdir()
     return app_with(projects, ["claude", OTHER], drive=[OTHER], handoffs=True, handoff_projects=[str(tmp_path)],
@@ -433,7 +474,9 @@ def test_what_a_session_of_its_said_is_read_by_its_own_program_alone(monkeypatch
 
 def test_a_provider_with_none_of_it_says_so():
     bare = Provider("bare", "Bare", "Bare")
-    for wanted in (lambda: bare.reader(None, Path()), lambda: bare.ask(None)):
+    for wanted in (lambda: bare.reader(None, Path()), lambda: bare.ask(None), lambda: bare.in_terminal(None, "s"),
+                   lambda: bare.to_background(None, "s", "", ""), lambda: bare.stop_background("s"),
+                   lambda: bare.attach(None, "s")):
         with pytest.raises(RuntimeError, match="Bare"):
             wanted()
     with pytest.raises(ValueError, match="Bare"):

@@ -154,4 +154,5 @@ class Reading:
     turn: str = TURN_NONE  # TURN_*: how its newest turn stands
     turn_at: datetime | None = None  # when it came to stand so
     error: str = ""  # what a failed turn said went wrong
+    background: bool = False  # it works on by itself, in a program agentlens left it in
     place: str = ""  # its space, where its folder doesn't name one: Codex's chats share one (adapters.codex.CHATS)

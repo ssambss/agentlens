@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,6 +68,39 @@ class CodexProvider(Provider):
 
         return replies(path)
 
+    def _found(self, program: str | None) -> str:
+        from agentlens.adapters.codex import find_codex
+
+        if found := program or find_codex():
+            return found
+        raise RuntimeError(self.not_found(program))
+
+    def in_terminal(self, program: str | None, native_id: str) -> list[str]:
+        # By itself: in a server of Codex's own, which this would start, it would be open there after you've quit, and
+        # Codex's desktop app has none (seen with 0.180).
+        found = self._found(program)
+        return [found, "resume", native_id, *(["--no-daemon"] if _knows(found, "--no-daemon") else [])]
+
+    def to_background(self, program: str | None, native_id: str, cwd: str, instruction: str, mode: str = "",
+                      model: str = "") -> None:
+        from agentlens.adapters import codex_background
+        from agentlens.engines import codex_commands
+
+        codex_background.start(self._found(program), native_id, cwd, codex_commands.MODES.get(mode, {}), instruction,
+                               mode, model)
+
+    def stop_background(self, native_id: str) -> tuple[str, str]:
+        from agentlens.adapters import codex_background
+
+        left = codex_background.find(native_id)
+        codex_background.stop(native_id)
+        return (left.mode, left.model) if left else ("", "")
+
+    def attach(self, program: str | None, native_id: str) -> tuple[list[str], dict[str, str]]:
+        from agentlens.adapters import codex_background
+
+        return codex_background.attached(self._found(program), native_id)
+
     def ask(self, question: asking.Question, program: str | None = None) -> dict:
         """On its own default model."""
         from agentlens.adapters.codex import find_codex
@@ -92,6 +126,16 @@ class CodexProvider(Provider):
         return got
 
 
+def _knows(program: str, flag: str) -> bool:
+    """Whether this Codex's `resume` takes a flag, which another version may not."""
+    try:
+        said = subprocess.run([program, "resume", "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return flag in said.stdout
+
+
 def _error(printed: str) -> str:
     said = ""
     for line in printed.splitlines():
@@ -105,7 +149,8 @@ def _error(printed: str) -> str:
 
 
 PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({
-    WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, CONTEXT, SUBAGENTS, USAGE}), {
+    WALL, HISTORY, CHANGES, MODEL_AND_EFFORT, CONTEXT, SUBAGENTS, USAGE,
+    TERMINAL, MACHINES}), {
     LIVE_STATE: "Codex tells another program only what it has saved of a session: whether its last turn ended, "
                 "not that it waits on an approval.",
     START: _IN_CODEX.format(what="Start or continue one") + RUN_IT,
@@ -115,10 +160,8 @@ PROVIDER = CodexProvider(CODEX, "Codex", "Codex", frozenset({
     APPROVE: _IN_CODEX.format(what="Answer it") + RUN_IT,
     STOP: _IN_CODEX.format(what="Allow or deny what it does") + RUN_IT,
     LEAD: "agentlens has to run a goal's lead itself." + RUN_IT,
-    BACKGROUND: "Only Claude Code has a background service agentlens can hand a session to.",
-    TERMINAL: "agentlens opens only Claude Code's sessions in this terminal. Open this one in Codex.",
-    MACHINES: "Only Claude Code's sessions come from your other machines.",
-}, frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, LEAD}), setting="codex_path",
+    BACKGROUND: _IN_CODEX.format(what="Have it work on") + RUN_IT,
+}, frozenset({LIVE_STATE, START, PICK, MESSAGE, COMMANDS, APPROVE, STOP, LEAD, BACKGROUND}), setting="codex_path",
     found="codex on your PATH, or the desktop app's",
     about="Codex's come from Codex's own program, which agentlens runs in the background while they're on, and only "
           "then: the ones active in the past day are on the wall. Read only, you go to Codex to type to one or answer "

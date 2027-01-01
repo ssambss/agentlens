@@ -38,7 +38,8 @@ agentlens reads your sessions on your machine. The sessions you start in it are 
 
 [Codex's sessions](guide.md#codexs-sessions), if you pick them, are read on your machine, and
 agentlens sends nothing of them to Claude or anywhere else, but for what autopilot and the
-weekly look ask your own `codex`, if you turn those on. The `codex` it runs for that is OpenAI's own program, and may
+weekly look ask your own `codex`, if you turn those on, and your own other machines, if you list any and show Codex's
+sessions there. The `codex` it runs for that is OpenAI's own program, and may
 contact OpenAI by itself. It does when the usage meter checks, every few minutes: it asks OpenAI how much of
 your plan's limits is used, with nothing of your sessions and no turn started. A Codex session
 agentlens runs is Codex's own: what you type into it goes to Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.

@@ -581,7 +581,7 @@ def test_n_starts_a_codex_session_in_a_pane_you_type_into(projects, tmp_path):
         assert app.mentionable(driven.key) == []  # naming your other sessions to it is Claude Code's
         hint = plain(pane(app, driven.key).query_one(".composer-hint", Static).content)
         assert hint.startswith("Type / for commands ·") and "@" not in hint
-        assert app.check_action("detach", ()) is False and app.check_action("interrupt", ()) is False
+        assert app.check_action("detach", ()) is True and app.check_action("interrupt", ()) is False
         await closed(app)
 
     run_app(app, steps)
@@ -595,14 +595,11 @@ def test_history_continues_a_codex_session_in_a_pane_with_its_conversation(proje
     app, _ = driving_app(projects, tmp_path, stand_in, server, history_days=0)
 
     async def steps(app, pilot):
-        notes = noted(app)
         app.action_history()
         await until(pilot, lambda: app.screen.query("#history") and app.screen.query_one("#history", DataTable).row_count)
         table = app.screen.query_one("#history", DataTable)
         await until(pilot, lambda: "codex-thr-old" in [k.value for k in table.rows])
         table.move_cursor(row=table.get_row_index("codex-thr-old"))
-        app.screen.action_continue_in_claude()
-        assert notes[-1][1] == providers.get(providers.CODEX).missing(providers.TERMINAL)
         app.screen.action_continue_here()
         await until(pilot, lambda: any(d.provider == providers.CODEX for d in app.driven.values()), steps=200)
         (driven,) = app.driven.values()
@@ -876,7 +873,7 @@ def test_the_settings_have_agentlens_run_codexs_sessions(projects, tmp_path):
         await until(pilot, lambda: app.config.drive == [providers.CODEX])
         assert config_mod.load(app.config.path).drive == [providers.CODEX]
         assert app.provider_of(providers.CODEX).missing(providers.MESSAGE) == ""
-        assert app.provider_of(providers.CODEX).missing(providers.BACKGROUND)  # still Claude Code's alone
+        assert not app.provider_of(providers.CODEX).missing(providers.BACKGROUND)
         app.screen.query_one("#set-providers", Select).value = (providers.CLAUDE,)
         await until(pilot, lambda: not app.screen.query_one("#set-codex-drive-row").display)
         assert not app.config.drives(providers.CODEX)  # not while Codex's don't show

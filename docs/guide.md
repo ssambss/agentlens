@@ -294,6 +294,11 @@ many sessions each has open, whether you can type into them, and what each spent
 When a machine can't be reached, the top line says so (`can't reach mursu`), and the usage
 view says why. agentlens tries again, waiting longer each time, and says when it's back.
 
+Codex's sessions on them show here too, where both machines have Codex's on. Those agentlens there runs, or would continue
+from your first message, have a box here, and `n` starts one there if its agentlens runs Codex's. An agentlens from
+before this, on either end, leaves them out. Each machine asks Codex for your Codex plan's limits itself: that takes no
+session, so there's nothing to save by sharing it.
+
 Nothing listens on the network for this. Each agentlens takes links only from its own machine
 (127.0.0.1), with a key kept in `~/.agentlens/link.json` that only you can read, and `ssh`
 brings the other machine there: `agentlens link` passes lines between the two.
@@ -344,7 +349,7 @@ not Claude Code's interface, so a few things work differently; they're in the li
 | `p` | [autopilot](#autopilot) for this pane: off, balanced, autonomous, in turn. Back on your setting's, it follows the setting again |
 | `d`, `o` | detach to Claude Code's background service, which keeps working after you quit; bring a background session back, which stops it there, and one that was working carries on here where it left off |
 | Alt+V | in the box: paste an image from the clipboard, to go with your next message |
-| `c` | open it in full Claude Code in this terminal; quitting that comes back here |
+| `c` | open it in full Claude Code in this terminal, or in Codex if it's Codex's; quitting that comes back here |
 
 - From the moment you send a message, a line above the box shows Claude working on it:
   what it's doing (thinking, writing, running `Bash: npm test`), for how long, and the tokens
@@ -1234,9 +1239,9 @@ runs](#codex-sessions-agentlens-runs)).
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
 | Stop a task's push for you, whatever your rules allow | Yes | No | Yes |
 | Lead a goal, reading and asking only | Yes | No | Yes |
-| Hand it to the background and back | Yes | No | No |
-| Open it in its own program, in this terminal | Yes | No | No |
-| Sessions from your other machines | Yes | No | No |
+| Hand it to the background and back | Yes | No | Yes |
+| Open it in its own program, in this terminal | Yes | Yes | Yes |
+| Sessions from your other machines | Yes | Yes | Yes |
 
 *Codex, run here* is for the sessions agentlens runs. With that on, any other of Codex's on the wall
 has a box too, and is one agentlens runs from your first message; until then the wall has what
@@ -1339,8 +1344,16 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 - **Tasks.** With [tasks from other programs](handoffs.md) on, Codex can do them, as Claude Code does, if you
   pick it. Each push, merge or pull request in one waits for you, whatever your Codex's approvals and rules
   allow ([how](handoffs.md#when-codex-does-it)).
-- **What it doesn't have.** Handing it to the background, opening it in this terminal (`c`), and your other machines. Autopilot answers for
-  it as for Claude Code's, through your `codex`.
+- **In the background.** `d` hands it over with what it should do meanwhile, as for a Claude Code one, and it works on
+  with agentlens closed. Codex's desktop app doesn't have Codex's own background service, so agentlens leaves a
+  `codex app-server` running for that session alone: it listens on this computer only, and lets in only who has its
+  token. The wall shows the session with *bg*, and here that it waits on your approval too. `a` opens it in full Codex to
+  answer, `o` stops it there and brings it back, and `w` stops it. Until one of those, its Codex runs on, so the Codex app
+  can't continue the chat; a day after its last turn agentlens stops it by itself. A task's session stays here, as each push
+  in it waits for your yes here, and so does a goal's lead.
+- **In full Codex.** `c` opens it in this terminal, and quitting Codex comes back here. That works for one agentlens only
+  reads too, and from History. If another Codex has it open, Codex says so and lets you try again.
+- **Autopilot** answers for it as for Claude Code's, through your `codex`.
 
 Each pane runs its own `codex app-server`, in the session's folder, and it stops when the pane
 closes or agentlens quits. If it stops by itself, the pane pauses, and your next message starts it
@@ -1348,8 +1361,7 @@ again on the same conversation. The panes to bring back next time are kept in `o
 beside the settings and apart from Claude Code's, so an agentlens from before this neither brings
 them back as Claude Code's nor loses them.
 
-The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. Codex's
-sessions stay off [your other machines](#your-other-machines)' walls, and `agentlens sessions`, the report
+The setting is this PC's and yours: Export leaves it out, and an import can't turn it on. `agentlens sessions`, the report
 and the other commands for scripting are about Claude Code's only.
 
 ## Command line

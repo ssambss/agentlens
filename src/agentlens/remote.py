@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from agentlens import link as link_mod
+from agentlens import link as link_mod, providers
 from agentlens.clipboard import PastedImage
 from agentlens.config import Machine
 from agentlens.coordinator import Goal, Task
@@ -155,14 +155,19 @@ class RemoteDriven:
         self.session_id = ""  # Claude Code's id for it there, once it has one
         self.events: list[Event] = []
         self.partial = ""
-        self.catalog = None  # its slash commands: the box offers this machine's
+        self.provider = providers.CLAUDE  # the program it runs in
+        self.catalog = None  # its slash commands, another program's: of Claude Code's the box offers this machine's
         self.goal: dict | None = None  # its part in a goal that machine's coordinator leads (goal_part)
 
     def update(self, live: LiveSession, extra: dict) -> None:
         self.state, self.detail, self.title, self.cwd = live.state, live.detail, live.title, live.cwd
+        if extra.get("paused"):  # so its box says, where the wall has only how its last turn stood
+            self.state = "paused"
         self.since = live.since or self.since
         self.events = live.feed
         self.session_id = str(extra.get("session_id") or "")
+        self.provider = live.provider
+        self.catalog = link_mod.decode_catalog(extra.get("catalog"))
         p = extra.get("pending")
         self.pending = PendingRequest(str(p.get("kind", "")), str(p.get("tool_name", "")),
                                       p.get("tool_input") if isinstance(p.get("tool_input"), dict) else {},
@@ -240,10 +245,13 @@ class RemoteMachine:
     on_budget: Callable[[RemoteMachine], None] = lambda m: None
     on_notice: Callable[[RemoteMachine, str], None] = lambda m, text: None
     connect: Callable[[Machine], Awaitable[Connection]] = ssh_connect
+    shows: Callable[[], list[str]] = list  # the programs besides Claude Code whose sessions this wall shows
     status: str = CONNECTING
     error: str = ""
     driving: bool = False  # agentlens runs there, so its sessions there can be typed into
     protocol: int = 0  # the link's, as its hello said
+    runs: list[str] = field(default_factory=lambda: [providers.CLAUDE])  # what a session can start in there
+    models: dict[str, list[str]] = field(default_factory=dict)  # of those but Claude Code, as they said
     sessions: dict[str, LiveSession] = field(default_factory=dict)  # by this wall's key
     driven: dict[str, RemoteDriven] = field(default_factory=dict)
     budget: dict | None = None  # what its sessions cost this month, as it last said
@@ -256,6 +264,7 @@ class RemoteMachine:
         self._feeds: dict[str, list[Event]] = {}
         self._extras: dict[str, dict] = {}
         self._writer = None
+        self._said_shown: list[str] = []  # an agentlens takes it as none until it's told
         self._task: asyncio.Task | None = None
         self.goals: dict[str, Goal] = {}  # the goals its coordinator leads that have a session on its wall, by our id
         self._goal_roles: dict[str, tuple[str, int | None]] = {}  # session key -> (goal, task); no task: the lead
@@ -343,10 +352,19 @@ class RemoteMachine:
             return f"{self.name}'s agentlens is too old to start sessions from here: update it there."
         return ""
 
-    def open_session(self, cwd: str, prompt: str, images: list[PastedImage], mode: str, model: str | None) -> bool:
+    def open_session(self, cwd: str, prompt: str, images: list[PastedImage], mode: str, model: str | None,
+                     provider: str = providers.CLAUDE) -> bool:
         """Ask its agentlens to start a session in `cwd`, a folder there: False if that machine isn't connected."""
         return self.send({"type": "open", "cwd": cwd, "prompt": prompt, "images": [encode_image(i) for i in images],
-                          "mode": mode, "model": model})
+                          "mode": mode, "model": model,
+                          **({"provider": provider} if provider != providers.CLAUDE else {})})
+
+    def say_shown(self) -> None:
+        """Tell it whose sessions this wall shows: on connecting, and when your settings change that."""
+        shown = self.shows()
+        if self.protocol >= link_mod.SHOWS_OTHERS and shown != self._said_shown:
+            if self.send({"type": "shows", "providers": shown}):
+                self._said_shown = shown
 
     def send(self, message: dict) -> bool:
         writer = self._writer
@@ -412,11 +430,18 @@ class RemoteMachine:
             self.protocol = protocol if isinstance(protocol, int) else 1
             self.status, self.error, self.failures = CONNECTED, "", 0
             self.connected_at = datetime.now(timezone.utc)
+            self._said_shown, self.runs, self.models = [], [providers.CLAUDE], {}
+            self.say_shown()
             self.on_status(self)
         elif kind == "wall":
             self._wall(message)
         elif kind == "usage":
             self.on_usage(self, message)
+        elif kind == "offers":
+            runs, models = message.get("runs"), message.get("models")
+            self.runs = [p for p in (runs if isinstance(runs, list) else []) if p in providers.PROVIDERS]
+            self.models = {str(p): [str(m) for m in found] for p, found in (models if isinstance(models, dict) else {}).items()
+                           if isinstance(found, list)}
         elif kind == "budget":
             self.budget = message
             self.on_budget(self)

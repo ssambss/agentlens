@@ -10,6 +10,7 @@ adapters/   read one provider's sessions into a common model, behind one Reader
             claude.py   Claude Code's conversations, whole, for the suggestions
             claude_transcripts.py  Claude Code's transcripts
             codex.py    Codex's sessions, through its own app-server (experimental)
+            codex_background.py  Codex sessions left working with agentlens closed, each in an app-server of its own
 model.py    sessions, agent runs, time spans
 metrics.py  flat metrics per session, subagent and day; flags scripted runs; what a task handed over used
 preferences.py  where agentlens keeps its files (~/.agentlens, or AGENTLENS_HOME), each written whole

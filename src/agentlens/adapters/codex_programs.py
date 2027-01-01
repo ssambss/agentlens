@@ -58,9 +58,12 @@ def others_started(listed: Callable[[], list[Program]] | None = None,
     me = os.getpid() if me is None else me
     if me not in programs:
         return None  # a list without agentlens itself isn't the whole of it
+    from agentlens.adapters import codex_background
+
+    left = codex_background.pids()  # one left running by an agentlens that has closed since has no parent to tell by
     found = []
     for program in programs.values():
-        if program.name.lower() not in NAMES:
+        if program.name.lower() not in NAMES or program.pid in left:
             continue
         parent = programs.get(program.parent)
         if parent is not None and parent.name.lower() in NAMES:

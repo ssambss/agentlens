@@ -109,6 +109,9 @@ class NotHereYet:
     autopilot: str = "off"
     own_autopilot: bool = False
     on_turn_end: Callable | None = None
+    turn_started: datetime | None = None
+    tokens: int = 0
+    connected: bool = False
 
     @property
     def session_id(self) -> str:
@@ -116,11 +119,9 @@ class NotHereYet:
 
 
 def _program(d) -> tuple[str, str, bool]:
-    """Its program's name, who speaks in it, and whether it's Claude Code (another machine's always is)."""
-    engine = getattr(d, "engine", None)
-    if engine is None or engine.provider == providers.CLAUDE:
-        return "Claude Code", "Claude", True
-    return engine.name, engine.speaker, False
+    """Its program's name, who speaks in it, and whether it's Claude Code."""
+    runs_in = providers.get(getattr(d, "provider", providers.CLAUDE))
+    return runs_in.name, runs_in.speaker, runs_in.id == providers.CLAUDE
 
 
 def request_card(d: DrivenSession, palette: Palette) -> RenderableType | None:
@@ -724,7 +725,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
                  machine: str = "", runs: list[str] | None = None, leads: list[str] | None = None,
                  modes: dict[str, str] | None = None, others: dict[str, list[Choice]] | None = None) -> None:
         super().__init__()
-        self.runs = [providers.CLAUDE] if machine or not runs else list(runs)
+        self.runs = list(runs or [providers.CLAUDE])
         self.leads = list(leads or [providers.CLAUDE])
         self.folder, self.mode = folder, mode if mode in PERMISSION_MODES else "default"
         self.offered = {providers.CLAUDE: models or [], **(others or {})}
@@ -824,7 +825,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
                      "keeps them going. "
                      "It reads the repository but changes nothing itself. Experimental.")
         elif self.machine:
-            about = (f"agentlens on {self.machine} runs your own Claude Code there, in this folder of that machine's, "
+            about = (f"agentlens on {self.machine} runs your own {providers.get(self.provider).name} there, in this folder of that machine's, "
                      "typeable right here.")
         elif not self._claude_code:
             about = f"Runs your own {providers.get(self.provider).name} in this folder, typeable right here. Experimental."
@@ -955,7 +956,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             self.dismiss({  # its path as typed: that machine's, which this one's Path would rewrite
                 "cwd": folder, "prompt": self.query_one("#new-prompt", MessageBox).value, "images": list(self.images),
                 "mode": self.query_one("#new-mode", Select).value,
-                "model": None if model == DEFAULT_MODEL else model, "goal": False,
+                "model": None if model == DEFAULT_MODEL else model, "goal": False, "provider": self.provider,
             })
             return
         if not folder or not Path(folder).is_dir():
@@ -1122,7 +1123,7 @@ class FolderPickerScreen(PacedScreen, ModalScreen[str | None]):
 
 
 class DetachScreen(PacedScreen, ModalScreen[dict | None]):
-    """Hand a session to Claude Code's background service, with an instruction for while you're away.
+    """Hand a session to the background, with an instruction for while you're away.
 
     Returns {"action": "detach" | "release" | "trust", "instruction": str}, or None to cancel."""
 
@@ -1132,8 +1133,10 @@ class DetachScreen(PacedScreen, ModalScreen[dict | None]):
     ]
 
     def __init__(self, title: str, working: bool, in_git_repo: bool, cwd: str = "",
-                 trust: bool | None = True, home: bool = False) -> None:
+                 trust: bool | None = True, home: bool = False, program: str = "") -> None:
+        """`program`: the one it runs in, if it isn't Claude Code."""
         super().__init__()
+        self.program = program
         self.session_title, self.working, self.in_git_repo = title, working, in_git_repo
         self.cwd, self.trust, self.home = cwd, trust, home
 
@@ -1158,7 +1161,12 @@ class DetachScreen(PacedScreen, ModalScreen[dict | None]):
                 "Claude Code's background service takes the session over: it keeps working even if you close "
                 f"agentlens, shows on the wall as a background session (bg), {attach} attaches to it in full Claude "
                 f"Code, and {here} brings it back here.", style="dim")
-            if self.in_git_repo:
+            if self.program:
+                explain = Text(
+                    f"A {self.program} of its own takes the session over: it keeps working even if you close agentlens, shows "
+                    f"on the wall as a background session (bg), {attach} opens it in full {self.program}, and {here} brings "
+                    "it back here. What needs your approval waits there until you do one or the other.", style="dim")
+            elif self.in_git_repo:
                 explain.append("\nIn a git repository, a background session may move into its own worktree "
                                "(.claude/worktrees/) before editing files.", style="dim")
             yield Static(explain)
