@@ -5274,6 +5274,7 @@ class AgentlensApp(App):
         closes one, and its conversation kept in History. While it works, it waits for its turn to end
         (the coordinator closes it then). One you've written to yourself is yours: it stays, saying why
         once, and this says False, so its later turns are yours too."""
+        why = why.rstrip(".")  # a report of the lead's often ends with one
         driven = self.driven.get(key)
         if driven is None:
             return True

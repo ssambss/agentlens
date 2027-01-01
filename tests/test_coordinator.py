@@ -545,10 +545,10 @@ def test_g_starts_a_goal_whose_sessions_report_to_its_lead(projects, tmp_path):
 
             # Finished, its session has served its purpose: closed as w closes one, without calling you,
             # and not brought back at the next launch.
-            app.coordinator.finish_task(goal, 1, "split, with tests")
+            app.coordinator.finish_task(goal, 1, "split, with tests.")
             await until(pilot, lambda: worker.key not in app.driven and not app.query(f"#s-{worker.key}"))
             assert worker.session_id not in {d["session_id"] for d in app.config.driven_sessions}
-            assert any(n.title == "The coordinator closed Parser" and "Task done: split, with tests" in n.message
+            assert any(n.title == "The coordinator closed Parser" and "Task done: split, with tests. Its conversation" in n.message
                        for n in app._notifications)
             assert lead.key in app.driven and app.coordinator.label(lead.key) == "coordinator · 0 running · 1/1 done"
 
