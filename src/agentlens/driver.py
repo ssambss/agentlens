@@ -231,7 +231,7 @@ class DrivenSession:
         self._reader: asyncio.Task | None = None
         self._naming: asyncio.Task | None = None  # asking Claude Code for its title
         self._renaming: asyncio.Task | None = None  # a resumed session taking its name back
-        self._connecting: asyncio.Future | None = None  # a paused session starting Claude Code
+        self._connecting: asyncio.Future | None = None  # its program starting: a message waits for it
         self._stopping: asyncio.Future | None = None  # Claude Code shutting down under it, once it stopped
         self._stderr: deque[str] = deque(maxlen=STDERR_LINES)
         self.autopilot = autopilot  # one of autopilot.LEVELS
@@ -358,8 +358,17 @@ class DrivenSession:
 
     async def start(self, first_prompt: str | None = None, images: list[PastedImage] | None = None,
                     note: str = "", by: str = "") -> None:
-        """`note` and `by`: as send's, for the first message."""
+        """`note` and `by`: as send's, for the first message. It goes the way of one sent while the program starts, so
+        another sent meanwhile waits with it, and goes after it."""
         self._first_waits = bool(first_prompt or images)
+        self._connecting = asyncio.ensure_future(self._start_program())
+        if self._first_waits:
+            self.images = [*(images or []), *self.images]  # the first message's, then any pasted since
+            await self.send(first_prompt or "", note, by=by)
+        else:
+            await asyncio.shield(self._connecting)
+
+    async def _start_program(self) -> None:
         try:
             self._client = self.engine.make(self)
             await self.engine.connect(self, self._client)
@@ -380,15 +389,13 @@ class DrivenSession:
             self.catalog = catalog
         self.error, self.program_missing = None, False
         self._reader = asyncio.ensure_future(self._read(self._client))
-        self._set(WAITING, "ready")
+        if self.state != WORKING:  # a message waits for it: it has that to do, and doesn't need you
+            self._set(WAITING, "ready")
         if (self.resume or self.titled) and self.title and not self.known_as:
             # One of a goal's, which starts with its title: other sessions find it by that from the start.
             # One from before agentlens named its sessions, or one Claude Code never titled until now:
             # a named one takes its name back by itself, and a name you gave it stays.
             self._renaming = asyncio.ensure_future(self._give_name(self._client))
-        if first_prompt or images:
-            self.images = [*(images or []), *self.images]  # the first message's, then any pasted since
-            await self.send(first_prompt or "", note, by=by)
 
     def park(self, events: list[Event]) -> None:
         """Show a resumed session's past conversation without starting Claude Code yet."""
@@ -406,7 +413,7 @@ class DrivenSession:
         if self.parked:
             self.parked = False
             self._set(STARTING, f"starting {self.engine.name}…")
-            self._connecting = asyncio.ensure_future(self.start())
+            self._connecting = asyncio.ensure_future(self._start_program())
         if self._connecting is not None:
             await asyncio.shield(self._connecting)
         if self._renaming is not None:
@@ -454,7 +461,7 @@ class DrivenSession:
             # Show the message right away: starting its program takes a few seconds.
             if self.parked:
                 self.parked = False
-                self._connecting = asyncio.ensure_future(self.start())
+                self._connecting = asyncio.ensure_future(self._start_program())
             if not busy:
                 self._set(WORKING, f"starting {self.engine.name}…")
             else:

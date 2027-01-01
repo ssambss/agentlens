@@ -19,6 +19,7 @@ from textual.widgets import DataTable, Select, Static
 from agentlens import clipboard, commands, config as config_mod, engines, keys as keys_mod, providers, settings_file
 from agentlens.autopilot import NOTE, Decision
 from agentlens.adapters import codex as codex_mod, codex_programs
+from agentlens.coordinator import COORDINATOR
 from agentlens.driver import FAILED, PAUSED, PERMISSION, QUESTION, WAITING, WORKING, DrivenSession
 from agentlens.clipboard import PastedImage
 from agentlens.engines import codex as engine_mod
@@ -146,6 +147,29 @@ def test_it_has_the_thinking_effort_codex_gives_and_follows_a_change(tmp_path):
             await settle(lambda: replied(d, "Unset."))
             assert as_live(d, d.since).effort == ""
             await d.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("first", ["the brief", None])
+def test_a_message_sent_while_codex_starts_waits_for_it(tmp_path, first):
+    """A goal's lead can message a task it has just started, and you can type before the program is up: sent at once,
+    it went to a session that had no id yet, and that stopped the program."""
+    stand_in = StandIn(tmp_path)
+
+    async def go():
+        d = session(stand_in, str(tmp_path))
+        starting = asyncio.ensure_future(d.start(first, by=COORDINATOR if first else ""))
+        await settle(lambda: d._client is not None)
+        assert d._client.thread_id == ""  # still starting
+        await d.send("and this too", by=COORDINATOR)
+        await starting
+        both = [text for text in (first, "and this too") if text]
+        await settle(lambda: len(stand_in.asked("turn/start")) == len(both) and d.state == WAITING)
+        assert [(t["threadId"], t["input"][0]["text"]) for t in stand_in.asked("turn/start")] == [
+            ("thr-new", text) for text in both]
+        assert [text for kind, text in said(d) if kind == "you"] == both
+        assert d.error is None and "error" not in dict(said(d)) and stand_in.runs == 1
+        await d.close()
     asyncio.run(go())
 
 
