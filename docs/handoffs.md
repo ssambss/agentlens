@@ -15,8 +15,9 @@ well, [Codex can hand it over](#from-codex) and Claude Code do it, or [the other
 [a walkthrough](handoffs-walkthrough.md) takes you through that from Codex's desktop app.
 
 **Claude Code has done a task in a real session once**, in the walkthrough, which went through Codex's command line.
-**Codex has done them only on a stand-in for its model**: the real program, its hooks and its approvals, with a repository
-made for the test. Everything else has been tried with stand-ins. To see the program's side of it without one,
+**Codex has done one with its real model**, in [one small run](#when-codex-does-it). Its hooks failing, other rules and
+approvals, and restarts have been tried only on a stand-in for its model, with the real program. Everything else has been
+tried with stand-ins. To see the program's side of it without one,
 [try it with a simulated worker](#try-it-with-a-simulated-worker).
 
 ## Turn it on
@@ -147,6 +148,16 @@ approved is still turned down here, as in any Codex pane, after your yes too.
 
 This goes by what Codex 0.180 does, and OpenAI doesn't document all of it. An update that changes it should have tasks
 blocked rather than let through, and `tests/test_codex_hook.py` and `tests/test_codex_tasks.py` ask the Codex you have.
+
+**Tried once with a real model**, on 2027-01-01: Codex 0.180 alpha on Windows, signed in, its automatic reviewer on, in a
+repository made for it with a folder as its remote. It asked about the one thing the brief left open and ended its turn. Its
+push waited. After a no it left the push, tried no way around it and said so in its report. Sent back with a go-ahead, it
+pushed after a yes, which Codex's reviewer looked at next and let through. Given something more that couldn't be done, it
+gave up and said why. What agentlens said it used was what Codex counted, the cached part and the reviewer's replies too.
+One run shows that it can go so, not that it always does. The reviewer turning a push down after your yes wasn't seen.
+
+Your own instructions to Codex hold in a task too. If your `AGENTS.md` says that only you start work, say, Codex may wait for
+you to write to it in its pane.
 
 ## What its session does
 

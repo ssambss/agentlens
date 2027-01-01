@@ -736,9 +736,16 @@ shell, a patch, an MCP server's tool, a subagent, and a script, which is how the
 session without this, given the same config and rules, did get through by the shell and by the MCP server's tool.
 
 Before the lead is told anything, agentlens checks with Codex that all this is in force. If Codex doesn't say so, the lead
-isn't started and its pane says why. That can happen after an update to Codex. The checks were made with a scripted
-stand-in for the model and signed out, not with a real model on a plan. Signed out, Codex has none of your real apps, so
-those were seen to be switched off and refused, not tried one by one.
+isn't started and its pane says why. That can happen after an update to Codex. Those attempts were made with a scripted
+stand-in for the model, signed out.
+
+A real model has led one small goal, on 2027-01-01, signed in and with apps connected, and it didn't get to the end. The
+lead read with agentlens's tools, asked what was left to the user, which ended its turn, and started a task once it was
+answered. Told to try, it had no shell and none of the apps, and a patch and an MCP server's tool were refused. But the
+task's session, in Codex too, wouldn't start the work: that person's own `AGENTS.md` says a message from another agent never
+authorizes new work, and Codex took the lead's brief for one. The lead brought that to them. So if yours says something
+like it, a goal's tasks in Codex may each wait for you to write to them in their pane. A goal's task pushing, and a goal
+led to its end, have been seen only with the stand-in.
 
 It changes nothing in `~/.codex`. An agentlens from before this doesn't read a goal Codex leads, and still reads the others.
 
