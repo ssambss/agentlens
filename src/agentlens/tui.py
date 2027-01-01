@@ -426,7 +426,7 @@ class SessionPane(Vertical, can_focus=True):
         # screen for most, so paint() only touches what changed.
         self._shown: dict[str, object] = {}
         self._told: Size | None = None  # the size Textual last told it
-        self._line: tuple[Text, str, Text, str] | None = None  # quieter: title, last said, state and detail, for a line
+        self._line: tuple[tuple[Text, str, str, Text], str, str] | None = None  # quieter: its line, last said and detail
 
     def _changed(self, part: str, value: object) -> bool:
         if part in self._shown and self._shown[part] == value:
@@ -467,9 +467,9 @@ class SessionPane(Vertical, can_focus=True):
             headline = self.query_one(".headline", Static)
         except NoMatches:
             return
-        title, said, state, detail = self._line
+        line, said, detail = self._line
         if self.has_class("fold"):
-            text = wall_layout.one_line(title, said, state, self.content_size.width or self.app.size.width)
+            text = wall_layout.one_line(*line, self.content_size.width or self.app.size.width)
         else:
             text = Text(said if self.has_class("brief") else detail, style="dim", no_wrap=True, overflow="ellipsis")
         if self._changed("line", text):
@@ -557,7 +557,7 @@ class SessionPane(Vertical, can_focus=True):
             self.border_subtitle = subtitle
         if quiet:
             asks = driven is not None and driven.pending is not None
-            self._line = (title if isinstance(title, Text) else Text(title), wall_layout.last_said(data), subtitle,
+            self._line = (self._on_a_line(data, when, role), wall_layout.last_said(data),
                           wall_layout.detail(data, box_says or asks))
             self.paint_line()
             self._shown.pop("headline", None)
@@ -594,6 +594,28 @@ class SessionPane(Vertical, can_focus=True):
                 lines.append(f"{last_tool}{when} ago", style="dim")
             # One line per subagent: only a different number of them changes the pane's layout.
             subagents.update(lines, layout=not isinstance(previous, list) or len(previous) != len(rows))
+
+    def _on_a_line(self, data: LiveSession, when: str, role) -> tuple[Text, str, str, Text]:
+        """What a line has room for: a goal's mark, the session's name, its project and its state. The rest shows once
+        it's opened, but for a context window that's nearly full."""
+        app: AgentlensApp = self.app  # type: ignore[assignment]
+        mark, name, part = Text(), pane_title(data, self.space), ""
+        if role is not None and (label := app.goal_label(self.session_id)):
+            goal, task = role
+            mark = Text("◆", style=app.coordinator_color)
+            part = "coordinator" if task is None else "handed over" if label.startswith("handed over") else "task"
+            if task is None:
+                name = goal.title or name
+        place = " · ".join(p for p in (self.space or data.project, data.machine) if p)
+        unread, done = app.unread(data), app.done(data)
+        said = wall_layout.line_state(data, unread, done, part, when.strip())
+        state = Text(said, style=Style(color=app.palette.claude, bold=True) if done and unread else "")
+        if part:
+            state.stylize(app.coordinator_color, 0, len(part))
+        fill = data.context_fill or 0.0
+        if data.context_said and fill >= usage_mod.WARN_AT:
+            state.append(f" · {data.context_said} context", style=usage_mod.fill_color(fill, app.meter_colors))
+        return mark, name, place, state
 
 
 class DrivenPane(SessionPane):
@@ -2356,7 +2378,7 @@ class AgentlensApp(App):
         SessionPane.quiet .composer-input, SessionPane.quiet .composer-hint { display: none; }
         SessionPane.quiet.open .composer-input { display: block; }
         SessionPane.quiet.open .composer:focus-within .composer-hint { display: block; }
-        SessionPane.quiet.fold { border: none; min-height: 1; padding: 0 2; }  /* over the border of its state */
+        SessionPane.quiet.fold { border: none !important; min-height: 1; padding: 0 2; }  /* over its state's, and a goal's */
         SessionPane.fold Feed, SessionPane.fold Composer { display: none; }
         SessionPane.brief Feed, SessionPane.brief Composer { display: none; }
         #empty, #looking { padding: 2 4; color: $text-muted; }

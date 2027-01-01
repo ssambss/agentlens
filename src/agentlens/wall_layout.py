@@ -14,7 +14,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from rich.cells import cell_len, set_cell_size
 from rich.text import Text
 from textual.containers import Grid
 
@@ -38,6 +37,8 @@ AT_REST = {WAITING, IDLE, ENDED, PAUSED}
 SAID_ANYWAY = {"turn finished", "new session", "nothing under way"}  # the border has it, in fewer words
 LARGE_SHARE = "2fr 1fr"
 BRIEF = 3  # a session at rest beside the large one: its border, and a line of what it said last
+PLACE_FROM = 70  # a line this wide has room for the project, and for its state in a column
+STATE_WIDTH = 26  # "coordinator · finished 12h", the longest of the usual ones
 LEAST = 5  # the fewest lines worth giving one that isn't
 
 
@@ -168,23 +169,33 @@ def detail(s: LiveSession, box_says: bool) -> str:
 
 
 def last_said(s: LiveSession) -> str:
-    """The first line of the last thing its program said, for a session on a line."""
+    """The first line of the last thing its program said, for a session with a border and a line."""
     said = next((e.text for e in reversed(s.feed) if e.kind == "claude"), "")
     line = next((x for x in said.splitlines() if x.strip()), "") or s.detail
     return line.replace("**", "").replace("`", "").lstrip("# ").strip()
 
 
-def one_line(title: Text, said: str, state: Text, width: int) -> Text:
-    """A session on a line: its title and place, what it said last where there's room, and its state at the end."""
-    room = width - state.cell_len - 2  # for the title and what it said
-    names = min(room, 48, max(20, room // 2))
-    if room - names < 12:
-        names = room
-    line = title.copy()
-    line.truncate(max(1, names), overflow="ellipsis", pad=True)
-    if (left := room - names - 2) > 0:
-        cut = said if cell_len(said) <= left else set_cell_size(said, left - 1).rstrip() + "…"
-        line.append("  " + set_cell_size(cut, left), style="dim")
-    line.append("  ")
+def line_state(s: LiveSession, unread: bool, done: bool, part: str, when: str) -> str:
+    """The state, for a session on a line: what it is in a goal first, and how long in one figure."""
+    state = ("✓ " if unread else "") + "finished" if done else state_word(s, False, unread)
+    return " · ".join(filter(None, (part, f"{state} {when.split(' ')[0]}".strip())))
+
+
+def one_line(mark: Text, name: str, place: str, state: Text, width: int) -> Text:
+    """A session on a line, in columns that line up with the lines around it: a goal's mark, its name, its project
+    where there's room, and its state."""
+    state = state.copy()
+    if width >= PLACE_FROM:
+        state.pad_right(max(0, STATE_WIDTH - state.cell_len))
+    places = min(24, width // 5) if width >= PLACE_FROM else 0
+    line = mark.copy()
+    line.truncate(2, pad=True)
+    room = width - 2 - state.cell_len - 2 - (places + 2 if places else 0)
+    for text, cells, style in ((name, max(1, room), "bold"), (place, places, "dim")):
+        if cells:
+            column = Text(text, style=style)
+            column.truncate(cells, overflow="ellipsis", pad=True)
+            line.append_text(column)
+            line.append("  ")
     line.append_text(state)
     return line

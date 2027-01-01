@@ -9,6 +9,7 @@ from rich.text import Text
 from test_driver import FakeClaude, app_with_session, done, started, text, until
 
 from agentlens import config as config_mod, wall_layout
+from agentlens.coordinator import Goal, Task
 from agentlens.tui import SessionPane, SpacesTree, ZoomScreen
 from agentlens.wall_layout import plan, step
 
@@ -85,13 +86,16 @@ def test_beside_a_large_one_the_arrows_go_through_the_sessions_in_wall_order():
     assert step(plan("large", KEYS[:3], set(), "c"), KEYS[:3], "c", 0, 1) == "c"
 
 
-def test_a_line_has_the_title_what_was_said_and_the_state_and_fits():
-    title, state = Text("Remember-me box · shop"), Text("finished 38m")
-    for width in (120, 70, 40, 24):
-        line = wall_layout.one_line(title, "Added the box, and it stays signed in for 30 days.", state, width)
-        assert line.cell_len == width and line.plain.endswith("  finished 38m"), width
-    assert "Added the box" in wall_layout.one_line(title, "Added the box.", state, 100).plain
-    assert "Added" not in wall_layout.one_line(title, "Added the box.", state, 40).plain
+def test_a_line_has_the_name_the_project_and_the_state_in_columns_and_fits():
+    for width in (160, 120, 70, 40, 24):
+        plain = wall_layout.one_line(Text(), "Remember-me box", "shop", Text("finished 38m"), width)
+        lead = wall_layout.one_line(Text("◆"), "Everything Falls, area 1 (Rules and the rest of a long name)",
+                                    "A project with a long name too", Text("coordinator · read 3h"), width)
+        assert plain.cell_len == width and plain.plain.rstrip().endswith("  finished 38m"), width
+        assert lead.plain.startswith("◆ ") and lead.plain.rstrip().endswith("  coordinator · read 3h"), width
+        assert ("shop" in plain.plain) == (width >= 70), width
+        if width >= 70:
+            assert lead.cell_len == width and plain.plain.index("finished") == lead.plain.index("coordinator"), width
 
 
 # On the wall ------------------------------------------------------------------------------------------
@@ -183,9 +187,9 @@ def test_a_session_you_opened_goes_to_a_line_and_opens_there(projects, tmp_path,
         app._focus_key(sessions[0].key)
         await until(pilot, lambda: it.region.height == 1)
         await until(pilot, lambda: "Moved the docs. Nothing links to the old place." in shown(app))  # wrapped again, for its room
-        assert "Added the box. It stays signed in" in shown(app) and it.has_class("fold")
-        [line] = [x for x in shown(app).splitlines() if "Added the box." in x]
-        assert "add the box · repo" in line and " read " in line  # no longer your turn
+        assert "Added the box." not in shown(app) and it.has_class("fold")  # what it said waits until it's opened
+        line = it.query_one(".headline").content.plain
+        assert line.split()[:4] == ["add", "the", "box", "repo"] and " read " in line  # no longer your turn
         await pilot.press("down", "down")
         await until(pilot, lambda: app.focused is it and it.size.height > 5)
         assert it.query_one(".composer-input").display and "add the box" in shown(app)
@@ -196,6 +200,29 @@ def test_a_session_you_opened_goes_to_a_line_and_opens_there(projects, tmp_path,
         await sessions[1].send("fix the parser")  # at work again: back in the grid, in its place
         await until(pilot, lambda: not it.has_class("fold") and it.size.height > 5)
         assert [p.session_id for p in app._visible_panes()] == [d.key for d in sessions]
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_a_goals_lead_on_a_line_has_no_border_and_says_its_state(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        goal = Goal("g1", str(tmp_path), "Ship the box", "default", title="Ship it", tasks=[Task(1, "Docs", "", [])])
+        roles = {sessions[1].key: (goal, None), sessions[2].key: (goal, goal.tasks[0])}
+        monkeypatch.setattr(app, "goal_role", roles.get)
+        monkeypatch.setattr(app, "goal_label", lambda key: "in a goal" if key in roles else "")
+        for d in sessions[1:]:
+            read(app, d)
+        app._focus_key(sessions[0].key)
+        await until(pilot, lambda: all(pane(app, d).region.height == 1 for d in sessions[1:]))
+        for p in app.query(SessionPane):
+            p.paint()
+        await pilot.pause(0.2)
+        rows = shown(app).splitlines()
+        [lead] = [x for x in rows if "Ship it" in x]
+        [task] = [x for x in rows if "write the guide" in x]
+        assert "◆ Ship it " in lead and "coordinator · read" in lead and lead.count("Ship it") == 1
+        assert "◆ write the guide " in task and "task · read" in task and not set("═╔╗") & set(lead + task)
+        assert pane(app, sessions[1]).has_class("lead") and pane(app, sessions[1]).size.height == 1
 
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
 
