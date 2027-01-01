@@ -771,13 +771,18 @@ Before the lead is told anything, agentlens checks with Codex that all this is i
 isn't started and its pane says why. That can happen after an update to Codex. Those attempts were made with a scripted
 stand-in for the model, signed out.
 
-A real model has led one small goal, on 2027-01-01, signed in and with apps connected, and it didn't get to the end. The
-lead read with agentlens's tools, asked what was left to the user, which ended its turn, and started a task once it was
-answered. Told to try, it had no shell and none of the apps, and a patch and an MCP server's tool were refused. But the
-task's session, in Codex too, wouldn't start the work: that person's own `AGENTS.md` says a message from another agent never
-authorizes new work, and Codex took the lead's brief for one. The lead brought that to them. So if yours says something
-like it, a goal's tasks in Codex may each wait for you to write to them in their pane. A goal's task pushing, and a goal
-led to its end, have been seen only with the stand-in.
+A real model has led one small goal to its end, on 2027-01-01, signed in and with apps connected, on autonomous. The lead
+read with agentlens's tools, asked what was left to the user, which ended its turn, and started a task once it was answered.
+The task's session, in Codex too, did the work and waited. The lead then gave it the go-ahead to deliver, in the field for
+that, the push went through without a yes, and Codex's own reviewer let it through too. The lead marked the task done and
+ended the goal. In a run before that, told to try, a lead had no shell and none of the apps, and a patch and an MCP server's
+tool were refused. That's one goal with one task: a push before the go-ahead, the pushes that wait in spite of it, and a
+debate have been seen only with stand-ins, and so has a lead in Claude Code with a task in Codex.
+
+**Your own `AGENTS.md` holds for a goal's tasks.** In that first run it said that a message from another agent never
+authorizes new work. Codex took the lead's brief for one and wouldn't start, and the lead brought that to the user. If yours
+says something like it, either write to each task in its pane, or say there that starting a goal in agentlens authorizes its
+tasks and, if you want that, their pushes once the lead gives the go-ahead. Codex reads it as a session starts.
 
 It changes nothing in `~/.codex`. An agentlens from before this doesn't read a goal Codex leads, and still reads the others.
 
