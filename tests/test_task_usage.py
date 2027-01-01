@@ -358,6 +358,10 @@ def test_one_programs_window_says_nothing_of_anothers(lens, tmp_path, monkeypatc
     lens.handoffs.submit(brief(tmp_path, "split-parser", runtime="codex"))
     lens.handoffs.submit(brief(tmp_path, "split-lexer", runtime="claude"))
     assert lens.handoffs.dispatch("split-parser").state == RUNNING
+    lens.others_used = 0.9  # Codex's own holds up what Codex is to do, and only that
+    lens.handoffs.submit(brief(tmp_path, "split-docs", runtime="codex"))
+    assert "90% of Codex's five-hour window is used" in lens.handoffs.dispatch("split-docs").why
+    lens.others_used = None
     lexer = lens.handoffs.dispatch("split-lexer")
     assert lexer.state == QUEUED and "95% of the five-hour window is used" in lexer.why
     lens.used = None  # not known: it starts, as it always has

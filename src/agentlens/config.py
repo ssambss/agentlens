@@ -76,6 +76,8 @@ HEADER = """\
 # exchanges: a session agentlens runs can hand work to another program agentlens runs, or talk something through with it,
 #   when you ask it to (agentlens.exchange). Experimental. exchange_projects: the folders it's allowed in, each with
 #   what's in it; none, and it's allowed nowhere. This PC's alone, as handoffs are.
+# goal_programs: with the coordinator on, the programs a goal's tasks can run in besides Claude Code, for those you want
+#   there: [codex], with Codex in `drive`. None unless you pick one. This PC's alone, as handoffs are. Experimental.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # journey: the sessions agentlens runs say how their work changes the project, in blocks that J gathers for a session:
@@ -330,6 +332,9 @@ class Config:
     # program's session tells another goes to that one's company, so it's for you to turn on here.
     exchanges: bool = False
     exchange_projects: list[str] = field(default_factory=list)  # the folders it's allowed in; none: nowhere
+    # Experimental, with the coordinator on: the programs a goal's tasks can run in besides Claude Code. Not in PORTABLE:
+    # what the lead writes for one goes to that one's company, so it's for you to turn on here.
+    goal_programs: list[str] = field(default_factory=list)
     # Experimental, with the coordinator on: a goal's tasks show as lines on its lead's pane, a task's own pane only
     # while it needs you, and the goal ends with a summary card (agentlens.goal_wall).
     goals_not_sessions: bool = False
@@ -512,6 +517,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         handoff_turns=_days(data.get("handoff_turns"), defaults.handoff_turns),
         exchanges=bool(data.get("exchanges", defaults.exchanges)),
         exchange_projects=folders(data.get("exchange_projects")),
+        goal_programs=providers.drives(data.get("goal_programs")),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         journey=bool(data.get("journey", defaults.journey)),

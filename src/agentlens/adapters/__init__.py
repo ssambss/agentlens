@@ -49,6 +49,10 @@ class Reader:
         """Your plan's limits, and what else the provider says of your plan."""
         raise NotImplementedError
 
+    def models(self) -> list[str]:
+        """The models the provider offers you, by the names its sessions take. None: it doesn't say."""
+        return []
+
     def close(self) -> None:
         """agentlens is done with it: stop whatever it runs."""
 

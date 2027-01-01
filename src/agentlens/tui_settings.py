@@ -13,6 +13,7 @@ file; the screen has buttons that open it. Export and Import take the settings t
 
 from __future__ import annotations
 
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +332,11 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                          "window. With tasks as lines, a task has a pane only while it needs you, the lead "
                                          f"asks you only for real decisions, and its summary comes in Decisions "
                                          f"({keys_mod.name('decisions')}).", new=True))
+                    where = row("Goal tasks in", Select(self._goal_programs(), value=",".join(cfg.goal_programs),
+                                                        allow_blank=False, compact=True, id="set-goal-programs"),
+                                id="set-goal-programs-row", about=note("set-goal-programs-note", "Goal tasks in", new=True))
+                    where.display = cfg.coordinator
+                    yield where
 
                 with Page(id="page-questions"):
                     yield row("Questions", Checkbox("Decision cards", cfg.decision_cards, compact=True,
@@ -511,6 +517,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_batch()
         self._show_handoffs()
         self._show_exchanges()
+        self._show_goal_programs()
         self._show_findings_topic()
         self.open_topic(self._app.settings_topic)
 
@@ -582,6 +589,34 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         for name, value in (("coordinator", event.value != "off"), ("goals_not_sessions", event.value == "lines")):
             if value != getattr(self._app.config, name):
                 self._set(name, value)
+        self._show_goal_programs()
+
+    def _goal_programs(self) -> list[tuple[str, str]]:
+        """Where a goal's tasks can run: Claude Code alone, as it is unless you pick another, or others too."""
+        drivable = providers.drivable()
+        picks = [pick for n in range(len(drivable) + 1) for pick in combinations(drivable, n)]
+        return [("Claude Code" + (f", or {' or '.join(providers.get(p).name for p in pick)} when you ask for it"
+                                  if pick else " only"), ",".join(pick)) for pick in picks]
+
+    @on(Select.Changed, "#set-goal-programs")
+    def _goal_programs_picked(self, event: Select.Changed) -> None:
+        picked = [p for p in providers.drivable() if p in str(event.value).split(",")]
+        if picked != self._app.config.goal_programs:
+            self._set("goal_programs", picked)
+            self._show_goal_programs()
+
+    def _show_goal_programs(self) -> None:
+        cfg = self._app.config
+        self.query_one("#set-goal-programs-row").display = cfg.coordinator
+        note = ("Claude Code does a goal's tasks. With another program here too, tell the lead which tasks you want in it, and "
+                "on which of its models if you mind. A task never moves to another by itself, and none start past "
+                f"{coordinator_mod.USAGE_STOP:.0%} of the five-hour window of the program it's for. What the lead writes for "
+                "such a task goes to that program's company, and the lead gets only what the task's session writes to it. Each "
+                "push, merge or pull request there waits for you. Leads are told when Claude Code next starts for them. Export "
+                "leaves this out.")
+        if cfg.coordinator and (why := " ".join(filter(None, map(self._cannot, cfg.goal_programs)))):
+            note = f"{why} " + note
+        self.query_one("#set-goal-programs-note", Static).update(Text(note))
 
     def _set(self, name: str, value: object) -> None:
         self._app.change_setting(name, value)
@@ -890,6 +925,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_worker()
         self._show_handoffs()
         self._show_exchanges()
+        self._show_goal_programs()
 
     def _show_worker(self) -> None:
         """The program of the project picked beside it."""

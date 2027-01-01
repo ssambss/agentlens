@@ -16,6 +16,10 @@ it answers its sessions' questions that can easily be undone itself, as autopilo
 (LEAD_DECIDES and answer_yourself), asks you only for real decisions, as cards, and ends the
 goal with a summary in parts: GOALS_NOT_SESSIONS, and goal_done's.
 
+A task runs in Claude Code, or in another program you let goals use (`programs`), when you want it there. It stays with
+the program it was to start in, unless you've written to the lead since. The limit on usage is then that program's own.
+The lead's model never reads another program's session: it gets what that session writes to it (TELL), not its replies.
+
 Its messages to the sessions are ordinary messages, with a note saying it sent them, as
 autopilot's are. The goals are kept in ~/.agentlens/goals.json.
 """
@@ -31,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import autopilot, decisions, exchange, goal_wall, keys as keys_mod
+from agentlens import autopilot, decisions, exchange, goal_wall, keys as keys_mod, providers
 from agentlens.preferences import home, write_whole
 from agentlens.report import counted
 from agentlens.session_tools import SERVER, Tool, Toolset, said as _text
@@ -93,6 +97,15 @@ HANDED_OVER = ("From now on the lead directs the goal's sessions. If one of them
 
 PLANNED, RUNNING, DONE = "planned", "running", "done"
 
+# The tool a task's session has to write to its lead, or to those it debates, where they run in another program.
+TELL = "tell_goal"
+TELL_ABOUT = ("Write to the goal this session works on: its coordinator or, in a debate, the sessions you debate with. "
+              "They run in another program and don't see this conversation, so only what you write here reaches them, as "
+              "your turn ends.")
+TELL_IN_DEBATES = " Use it only in a debate that asks for it: otherwise your replies reach the coordinator by themselves."
+TOLD_NOTHING = "(It wrote you nothing. You don't see its replies, as it runs in {program}: ask it with message_task.)"
+SAID_NOTHING = "(It ended its turn without writing anything for the others.)"
+
 
 def said_by_it(text: str) -> tuple[str, str] | None:
     """A message in a transcript as the coordinator or agentlens sent it: (its tag, the message without
@@ -121,6 +134,14 @@ class Task:
     rounds_left: int = 0  # of that debate, after the round under way
     held: str = ""  # its reply in the round under way, held until the others' are in
     agreed: bool = False  # it said another side convinced it: out of the arguing, its reply kept for the lead
+    # The program it runs in (agentlens.providers), once it was to start in one while another could be picked. Empty:
+    # Claude Code. And when that was: moving it to another is the user's, in a message to the lead since.
+    runtime: str = ""
+    settled: str = ""
+
+    @property
+    def program(self) -> str:
+        return self.runtime or providers.CLAUDE
 
 
 @dataclass
@@ -174,7 +195,18 @@ def load(file: Path | None = None) -> dict[str, Goal]:
 def save(goals: dict[str, Goal], file: Path | None = None) -> None:
     file = file or path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    write_whole(file, json.dumps([asdict(g) for g in goals.values()], indent=1))
+    write_whole(file, json.dumps([_row(g) for g in goals.values()], indent=1))
+
+
+def _row(goal: Goal) -> dict:
+    """A goal as the file has it. Without the fields for other programs where they're empty: an agentlens from before them
+    skips a goal that has one it doesn't know."""
+    row = asdict(goal)
+    for task in row["tasks"]:
+        for name in ("runtime", "settled"):
+            if not task[name]:
+                del task[name]
+    return row
 
 
 def _now() -> str:
@@ -360,10 +392,39 @@ SHORT_REPORT = ("What came of it, in a few words, under 30 characters, for its l
                 "commit hashes or clean-up")
 
 
-def lead_instructions(goals: bool) -> list[str]:
+def lead_instructions(goals: bool, programs: list[str] | None = None) -> list[str]:
     """What a goal's lead is told on top of INSTRUCTIONS with goals, not sessions on: to handle the details itself,
-    and what it brings the user and how it ends the goal. Nothing with it off."""
-    return [LEAD_DECIDES, GOALS_NOT_SESSIONS] if goals else []
+    and what it brings the user and how it ends the goal. And with other `programs` for its tasks, how those go. Nothing
+    with both off."""
+    return [*([LEAD_DECIDES, GOALS_NOT_SESSIONS] if goals else []), *([other_programs(programs)] if programs else [])]
+
+
+def other_programs(programs: list[str]) -> str:
+    names = _listed([providers.get(p).name for p in programs])
+    return f"""The user lets a goal's tasks run in {names} too, with start_task's program. Claude Code is the default: \
+give another only for a task the user wants there, by name or by a rule they gave you.
+
+- A task stays with the program it was to start in. If that one can't take it (it isn't installed, or the user's usage \
+of it is past the limit), don't start it in another: tell the user with ask_you. Only they can move it.
+- Its model is one of that program's own, and only when the user wants the task on one.
+- You don't see the replies of a session in another program, only what it writes to you as its turn ends. It gets its \
+brief and your messages, which that program's company reads: leave out what it doesn't need.
+- Each push, merge or pull request in such a session waits for the user to allow it, at every autopilot level, even \
+with your go-ahead. It needs no ask_you from you."""
+
+
+def task_instructions(lead: str) -> str:
+    """What the session of a goal's task is told as it starts, where it runs in another program than `lead`, its lead's."""
+    return f"""You're doing one task of a goal that agentlens's coordinator runs for the user. The coordinator runs in \
+{providers.get(lead).name}, so it doesn't see this conversation: your replies stay here, and only what you write with \
+{TELL} reaches it, when your turn ends.
+
+- End every turn with {TELL}: what you did and how you checked it, or what you need to go on. Write it for someone who \
+hasn't seen this conversation, and leave out anything private it doesn't need. The answer comes as your next message.
+- Other sessions work in this repository at the same time: keep your changes apart from theirs, the way it does that.
+- Don't push, merge or open a pull request unless your brief or a later message asks for it. agentlens stops each one \
+for the user to allow, whatever their rules allow. If they say no, leave it and say so.
+- Do the task in this session: don't hand it on to another session or program."""
 
 
 def answer_yourself(goals: bool, level: str, task: Task) -> str:
@@ -378,26 +439,28 @@ def answer_yourself(goals: bool, level: str, task: Task) -> str:
 
 class Coordinator:
     """The goals and their boards, and the lead's tools. The app gives it what it needs from the
-    panes: `open_task` starts a task's session, on a model or Claude Code's default (None), and gives
-    its key, `models` gives the models Claude Code offers as /model names them (none if it hasn't
-    said), `send` sends a session a message and says whether it could, `alive` says whether a
+    panes: `open_task` starts a task's session in the task's program, on a model or that program's default
+    (None), and gives its key, `models` gives the models a program offers, by the names it takes (none if it
+    hasn't said), `send` sends a session a message and says whether it could, `alive` says whether a
     session is still open, `yours_since` whether
-    you've messaged one since a time, `level` your autopilot setting, `usage` how much of your
-    five-hour window is used (None if it isn't known), `close` closes a session that has served its
+    you've messaged one since a time, `level` your autopilot setting, `usage` how much of a program's
+    five-hour window you've used (None if it isn't known), `close` closes a session that has served its
     purpose (its task is done, or its goal), saying why, and says False if it keeps it open instead (you've
     written to it, so it's yours)."""
 
     def __init__(self, *, open_task: Callable[[Goal, Task, str, str | None], str | None],
                  send: Callable[[str, str, str, str], bool], alive: Callable[[str], bool],
                  yours_since: Callable[[str, str], bool], level: Callable[[], str],
-                 usage: Callable[[], float | None],
+                 usage: Callable[[str], float | None],
                  close: Callable[[str, str], bool | None] = lambda key, why: None,
                  at_work: Callable[[str], bool] | None = None,
                  call_you: Callable[[str, str], None] = lambda key, why: None, file: Path | None = None,
-                 models: Callable[[], list[str]] = lambda: [], cards: Callable[[], bool] = lambda: False,
+                 models: Callable[[str], list[str]] = lambda program: [], cards: Callable[[], bool] = lambda: False,
                  goals_not_sessions: Callable[[], bool] = lambda: False,
                  names: Callable[[str], list[str]] = lambda key: [],
-                 paused_tools: Callable[[str], list] = lambda goal_id: []) -> None:
+                 paused_tools: Callable[[str], list] = lambda goal_id: [],
+                 programs: Callable[[], list[str]] = lambda: [],
+                 cannot: Callable[[str], str] = lambda program: "") -> None:
         """`at_work`: whether an open session is running Claude Code, not paused (as alive, if not given).
         `call_you`: has the session at `key` call you, saying why, if it waits quietly or is paused: one
         mid-turn is left as it is, as that turn's end says what it says. `cards`: whether decision cards are
@@ -405,12 +468,14 @@ class Coordinator:
         whether goals, not sessions is on, so a lead answers what can easily be undone itself (answer_yourself), and its
         goal_done takes a summary in parts (agentlens.goal_wall), from when its Claude Code next starts. `names`: what
         SendMessage can call the session at `key`. `paused_tools`: a goal's lead's tools for your sessions paused here
-        (agentlens.paused.tools)."""
+        (agentlens.paused.tools). `programs`: those a task can run in besides Claude Code, as your settings let it, and
+        `cannot` why one of them can't take a task now, empty if it can (agentlens.workers)."""
         self.open_task, self.send, self.alive, self.yours_since = open_task, send, alive, yours_since
         self.level, self.usage, self.close, self.file = level, usage, close, file
         self.at_work, self.call_you, self.models, self.cards = at_work or alive, call_you, models, cards
         self.goals_not_sessions = goals_not_sessions
         self.names, self.paused_tools = names, paused_tools
+        self.programs, self.cannot = programs, cannot
         self.goals = load(file)
         self.keys: dict[str, tuple[str, int | None]] = {}  # pane key -> (goal, task); no task: the lead
         self.lead_keys: dict[str, str] = {}  # goal -> its lead's pane key
@@ -424,6 +489,8 @@ class Coordinator:
         # (goal, task): those whose last turn was yours, as you wrote to it or stopped it. They wait on you, not
         # at work for the goal, until the lead writes to them or a turn of theirs reaches it.
         self._yours: set[tuple[str, int]] = set()
+        # What each session with TELL has written to its goal in the turn under way, by its pane's key.
+        self._told: dict[str, list[str]] = {}
 
     def save(self) -> None:
         save(self.goals, self.file)
@@ -533,6 +600,79 @@ class Coordinator:
             return f"{len(running)} running, {done} of {len(goal.tasks)} done"
         return f"{done} of {len(goal.tasks)} done"
 
+    # Tasks in another program than the lead's ------------------------------------------------------
+
+    def lead_program(self, goal: Goal) -> str:
+        return providers.CLAUDE
+
+    def apart(self, goal: Goal, task: Task) -> bool:
+        """Whether its session runs in another program than the goal's lead, whose model doesn't read its replies then."""
+        return task.program != self.lead_program(goal)
+
+    def mixed(self, tasks: list[Task]) -> bool:
+        return len({t.program for t in tasks}) > 1
+
+    def tell_tool(self, key: str) -> Tool:
+        """What the session at `key` writes to its goal with, in place of its replies, where those aren't to be read."""
+        found = self.role(key)
+        about = TELL_ABOUT + ("" if found and found[1] and self.apart(found[0], found[1]) else TELL_IN_DEBATES)
+        self._told.setdefault(key, [])
+
+        async def handler(args: dict) -> dict:
+            message = str(args.get("message") or "").strip()
+            if not message:
+                return _text("Say what to write.", error=True)
+            told = self._told.setdefault(key, [])
+            if sum(map(len, told)) + len(message) > REPLY_CHARS:
+                return _text(f"That's too long: {REPLY_CHARS:,} characters a turn is the most. Say it shorter.", error=True)
+            told.append(message)
+            return _text("It goes as your turn ends. The answer, if there is one, comes as your next message.")
+
+        return Tool(TELL, about, {"type": "object", "required": ["message"], "properties": {
+            "message": {"type": "string", "description": "All they need, for someone who hasn't seen this conversation"}}},
+            handler)
+
+    def _heard(self, goal: Goal, task: Task, reply: str) -> str:
+        """What its goal reads of a turn: its reply, or only what it wrote to the goal, where another program reads it."""
+        key = self.key_of(goal, task)
+        told = self._told.get(key)
+        if told is not None:
+            self._told[key] = []
+        debating = bool(task.debate) and not task.agreed
+        if not self.apart(goal, task) and not (debating and self.mixed(self.sides(goal, task))):
+            return reply
+        return "\n\n".join(told or []) or (SAID_NOTHING if debating else
+                                           TOLD_NOTHING.format(program=providers.get(task.program).name))
+
+    def never_started(self, key: str, why: str) -> None:
+        """The program of the task's session at `key` couldn't start, or stopped before there was a conversation. The task
+        is planned again, for the same program, and the lead hears why. The pane says it too, and is no task's now."""
+        found = self.role(key)
+        if found is None or found[1] is None or found[1].status != RUNNING:
+            return
+        goal, task = found
+        self.keys.pop(key, None)
+        self._told.pop(key, None)
+        given, task.status, task.session_id = bool(task.session_id), PLANNED, ""
+        task.waiting_on_lead = False
+        name = providers.get(task.program).name
+        self.save()
+        text = (f"{task.title} (task {task.id}) didn't start in {name}: {why.rstrip('.')}. " +
+                ("It may have begun on its brief, so see what it left before it's started again. " if given else
+                 "It was told nothing, so nothing was done. ") +
+                f"It's planned again, for {name}. start_task tries again once what's in the way is gone; only the user can "
+                f"move it to another program. The user's autopilot level: {self.level()}.")
+        self.send(self.lead_keys.get(goal.id, ""), text, BOARD_NOTE, BOARD)
+
+    def _used_up(self, programs: list[str]) -> str:
+        """Which of these programs' five-hour windows is used past the limit, in words; empty if none is known to be."""
+        for program in dict.fromkeys(programs):
+            used = self.usage(program)
+            if used is not None and used >= USAGE_STOP:
+                whose = "" if program == providers.CLAUDE else f"{providers.get(program).name} "
+                return f"{used:.0%} of their {whose}five-hour window"
+        return ""
+
     # When a turn ends: (quiet, the line under its title), or None as without it ---------------
 
     def turn_ended(self, key: str, yours: bool, reply: str, failed: str = "", interrupted: bool = False,
@@ -640,6 +780,7 @@ class Coordinator:
 
     def _task_turn_ended(self, goal: Goal, task: Task, yours: bool, reply: str, failed: str,
                          cut_off: bool = False) -> tuple[bool, str] | None:
+        reply = self._heard(goal, task, reply)
         if yours:
             task.in_a_row = 0  # you spoke to it: its reply is for you, and the lead counts again from here
             task.waiting_on_lead = False
@@ -710,15 +851,15 @@ class Coordinator:
         still = [t for t in arguing if not t.agreed]
         agreed = [t for t in arguing if t.agreed]
         closed = [t for t in still if not self.alive(self.key_of(goal, t))]
-        used = self.usage()
+        used = self._used_up([t.program for t in arguing])
         why = ""
         if len(still) < 2:
             why = (f"{_tasks(agreed)} agreed, so only task {still[0].id} is left arguing" if still else
                    "every side agreed")
         elif task.rounds_left <= 0:
             why = "every side has given its last reply"
-        elif used is not None and used >= USAGE_STOP:
-            why = f"the user has used {used:.0%} of their five-hour window, so agentlens stopped it"
+        elif used:
+            why = f"the user has used {used}, so agentlens stopped it"
         elif closed:
             why = f"{_tasks(closed)}'s session is closed"
         if why:
@@ -808,6 +949,11 @@ class Coordinator:
             if t.in_a_row >= cap:
                 return _text(f"You've answered task {t.id} {cap} times in a row: bring it to the user with ask_you.",
                              error=True)
+        mixed = self.mixed(sides)
+        for t in sides if mixed else ():
+            if self.key_of(goal, t) not in self._told:
+                return _text(f"Task {t.id} can't debate with another program's session: it started before the user let "
+                             "goals use one, so it has no way to write to it.", error=True)
         try:
             rounds = int(rounds)
         except (TypeError, ValueError):
@@ -817,10 +963,8 @@ class Coordinator:
         question = str(question or "").strip()
         if not question:
             return _text("Say what they're to debate.", error=True)
-        used = self.usage()
-        if used is not None and used >= USAGE_STOP:
-            return _text(f"The user has used {used:.0%} of their five-hour window: no debate now. Tell them with "
-                         "ask_you.", error=True)
+        if used := self._used_up([t.program for t in sides]):
+            return _text(f"The user has used {used}: no debate now. Tell them with ask_you.", error=True)
         number = max(t.debate for t in goal.tasks) + 1
         for t in sides:
             others = [o for o in sides if o is not t]
@@ -834,6 +978,9 @@ class Coordinator:
                      "repository, and change nothing in it while you debate. "
                      f"Answer {'its' if one else 'their'} points, and keep to them. If {'it' if one else 'one of them'} convinces you, start your reply with "
                      "\"Agreed:\" and say what changed your mind: that takes you out of the debate.")
+            if mixed or self.apart(goal, t):
+                brief += (f"\n\nNot all who read this debate run in your program, so what's passed on is what you write with "
+                          f"{TELL}, not your replies: write each turn's answer with it, \"Agreed:\" first if you are.")
             if not self.send(self.key_of(goal, t), brief, NOTE, COORDINATOR):
                 told = [o for o in sides if o.debate == number]
                 for o in told:
@@ -854,7 +1001,8 @@ class Coordinator:
 
     def board(self, goal: Goal) -> str:
         lines = [f"Limits: {AT_ONCE} sessions at once, {PER_GOAL} per goal ({goal.started} started so far), "
-                 f"none started past {USAGE_STOP:.0%} of the user's five-hour usage. "
+                 f"none started past {USAGE_STOP:.0%} of the user's five-hour usage"
+                 f"{', of the program a task runs in' if self.programs() else ''}. "
                  f"The user's autopilot level: {self.level()}."]
         running = {t.id for t in self.running(goal)}
         for t in goal.tasks:
@@ -869,6 +1017,7 @@ class Coordinator:
                           if t.agreed else f"running, debating {others}: {counted(t.rounds_left, 'round')} left "
                           "after this one, and its replies go to them")
             after = f", after {', '.join(map(str, t.after))}" if t.after else ""
+            after += f", in {providers.get(t.program).name}" if self.apart(goal, t) else ""
             lines.append(f"{t.id}. {t.title} [{status}{after}]" + (f" Done: {t.report}" if t.report else ""))
         if not goal.tasks:
             lines.append("No tasks yet.")
@@ -902,8 +1051,26 @@ class Coordinator:
         self.goal_closed.pop(goal.id, None)
         return True
 
-    def start_task(self, goal: Goal, task_id: Any, model: Any = None) -> dict:
-        """`model`: the one its session starts on, as /model names it; none, Claude Code's default."""
+    def _program(self, goal: Goal, task: Task, asked: Any) -> tuple[str, str]:
+        """The program a task is to start in, and why it can't be that one, if it can't: the one asked for, else the one
+        it's settled on, else Claude Code. Another than it's settled on only once you've written to the lead since."""
+        others = self.programs()
+        can = [providers.CLAUDE, *others]
+        asked = " ".join(str(asked or "").split())
+        program = exchange.named(asked, can) if asked else task.program
+        if program is None or program not in can:
+            name = asked if program is None else providers.get(program).name
+            return "", (f"The user's settings don't let a goal's tasks run in {name}, only in "
+                        f"{_listed([providers.get(p).name for p in can])}. Don't start it in another by yourself: tell them "
+                        "with ask_you.")
+        if task.settled and program != task.program and not self.yours_since(self.lead_keys.get(goal.id, ""), task.settled):
+            return "", (f"Task {task.id} was to start in {providers.get(task.program).name}, and only the user can move it to "
+                        "another program: ask them with ask_you.")
+        return program, ""
+
+    def start_task(self, goal: Goal, task_id: Any, model: Any = None, program: Any = None) -> dict:
+        """`model`: the one its session starts on, as its program names it; none, that program's default. `program`: the
+        one it runs in; none, the one it was to start in before, else Claude Code."""
         task = goal.task(task_id)
         if task is None:
             return _text(f"There's no task {task_id}.", error=True)
@@ -912,13 +1079,17 @@ class Coordinator:
         waiting = [a for a in task.after if (goal.task(a) or task).status != DONE]
         if waiting:
             return _text(f"Task {task.id} waits for {', '.join(map(str, waiting))}: finish those first.", error=True)
+        runtime, why = self._program(goal, task, program)
+        if why:
+            return _text(why, error=True)
+        name = providers.get(runtime).name
         model = "".join(str(model or "").split())
-        if offered := self.models():
+        if offered := self.models(runtime):
             # One Claude Code doesn't offer would fail the session's first turn, with no way to start it again.
             found = next((m for m in offered if m.lower() == model.lower()), None) if model else ""
             if found is None:
                 names = _listed([m for m in offered if m != DEFAULT_MODEL])
-                return _text(f"Claude Code offers no model called {model}. It offers {names}: give one of those, "
+                return _text(f"{name} offers no model called {model}. It offers {names}: give one of those, "
                              "or leave it out for its default.", error=True)
             model = found
         model = "" if model == DEFAULT_MODEL else model
@@ -932,9 +1103,15 @@ class Coordinator:
         if goal.started >= PER_GOAL:
             return _text(f"{PER_GOAL} sessions have been started for this goal, the most there can be. Ask the "
                          "user with ask_you how to go on.", error=True)
-        used = self.usage()
-        if used is not None and used >= USAGE_STOP:
-            return _text(f"The user has used {used:.0%} of their five-hour window: start no more sessions now, "
+        if self.programs() or runtime != providers.CLAUDE:
+            # From here on it's that program's: what's in its way is no reason to start it in another.
+            if runtime != task.program or not task.settled:
+                task.runtime, task.settled = runtime, _now()
+                self.save()
+        if runtime != providers.CLAUDE and (why := self.cannot(runtime)):
+            return _text(f"{why} Tell the user with ask_you: only they can move the task to another program.", error=True)
+        if used := self._used_up([runtime]):
+            return _text(f"The user has used {used}: start no more sessions {'there ' if self.programs() else ''}now, "
                          "and tell them with ask_you.", error=True)
         first = (f"{task.brief}\n\nThis is one task of a goal that agentlens's coordinator runs for the user, "
                  f"with other sessions working on the rest at the same time: keep your changes apart from theirs, "
@@ -947,7 +1124,7 @@ class Coordinator:
         self._passed_on[goal.id] = _now()
         again = " The goal is open again: call goal_done once it's done too." if self._reopen(goal) else ""
         self.save()
-        on = f", on {model}" if model else ""
+        on = (f", in {name}" if self.apart(goal, task) else "") + (f", on {model}" if model else "")
         return _text(f"Started task {task.id}, {task.title}{on}. Its replies come to you as it ends its turns.{again}")
 
     def message_task(self, goal: Goal, task_id: Any, message: str) -> dict:
@@ -1041,6 +1218,10 @@ class Coordinator:
         # with these. Goals, not sessions has it ask with cards whatever that setting says.
         goals = self.goals_not_sessions()
         cards = self.cards() or goals
+        others = self.programs()
+        where = {"program": {"type": "string", "enum": [providers.CLAUDE, *others], "description":
+                             "The program its session runs in, only when the user wants that task in one. Left out: "
+                             "Claude Code, or the one it was to start in before"}} if others else {}
         tools = [
             bound("board", "The goal's tasks, what each is doing, and the limits.", {"type": "object", "properties": {}},
                   lambda g, a: _text(self.board(g))),
@@ -1060,8 +1241,10 @@ class Coordinator:
                                "model": {"type": "string",
                                          "description": "The model its session starts on, as /model names it "
                                                         "(such as fable, opus or sonnet), only when the user wants "
-                                                        "that task on one. Left out: Claude Code's default"}}},
-                  lambda g, a: self.start_task(g, a.get("task"), a.get("model"))),
+                                                        "that task on one. Left out: Claude Code's default"
+                                                        + (". In another program, one of that program's own"
+                                                           if others else "")}, **where}},
+                  lambda g, a: self.start_task(g, a.get("task"), a.get("model"), a.get("program"))),
             bound("message_task", "Send one of the goal's sessions a message, as the user would.", {
                 "type": "object", "required": ["task", "message"],
                 "properties": {"task": task_id, "message": {"type": "string"}}},

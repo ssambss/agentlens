@@ -185,9 +185,9 @@ it. Whatever you do yourself to have it go on counts as that too: your answer to
 it again or having it carry on, typing in its pane. A turn its session starts by itself, as work it left going in the
 background finishes, isn't stopped: it's counted.
 
-**A plan's window is its own program's.** The coordinator's limit of 80% of your five-hour window is Claude Code's,
-so it holds up only a task that Claude Code does. agentlens doesn't read another program's window, so that doesn't
-hold one up.
+**A plan's window is its own program's.** The coordinator's limit of 80% goes by the five-hour window of the program
+that does the task: Claude Code's holds up only Claude Code's tasks, and Codex's only Codex's. One agentlens doesn't know
+holds up nothing.
 
 ## With Claude Code alone
 
@@ -334,8 +334,8 @@ it's context for the task, not a conversation.
 - **The program that does it** is settled as it first starts, and kept apart from what the brief asked for.
 - **Its session's id is kept before it starts**, and Claude Code starts under that id. Codex gives its session an id of
   its own, which is kept before the brief is sent. So whatever stops in between, it goes on in that session. A new one is only started for a task that failed.
-- **The limits are the coordinator's**: three sessions at once, and none past 80% of your five-hour window, for a
-  task that Claude Code does. One that isn't accepted yet counts, as its session is open. A task over a limit starts
+- **The limits are the coordinator's**: three sessions at once, and none past 80% of the five-hour window of the
+  program that does it. One that isn't accepted yet counts, as its session is open. A task over a limit starts
   once there's room, while agentlens stays open. After a restart it's yours to start. With [Without
   you](#what-it-uses-and-how-far-it-goes-without-you) set, there's that too.
 - **After a restart** its session is back in its pane, paused, as all of yours are. You have it carry on in Decisions,

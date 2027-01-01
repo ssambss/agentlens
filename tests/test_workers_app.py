@@ -538,12 +538,12 @@ def test_the_next_one_starts_once_theres_room(trying):
     at = trying([DONE_IT])
 
     async def steps():
-        at.app.coordinator.usage = lambda: 0.95
+        at.app.coordinator.usage = lambda program: 0.95
         said = (await at.ask("submit"))["task"]
         assert said["state"] == QUEUED and said["waiting_on"] == "" and not at.cards()
         at.app._tick_tasks()
         assert not at.fakes
-        at.app.coordinator.usage = lambda: None
+        at.app.coordinator.usage = lambda program: None
         at.app.action_refresh()  # as it does by itself now and then
         await at.until(lambda: at.task.state == REVIEW)
 
@@ -560,12 +560,12 @@ def test_turned_off_nothing_starts_or_is_tried_again_and_whats_there_stays(tryin
         await at.ask("submit")
         await at.until(lambda: at.worker is not None and at.worker.state == PERMISSION)
         worker, record = at.worker, at.app.handoffs
-        at.app.coordinator.usage = lambda: 0.95
+        at.app.coordinator.usage = lambda program: 0.95
         await at.ask("submit", brief=brief(repo, "next"))
         assert record.held == {"next"}
         before = (isolated_home / "handoffs.json").read_bytes()
         at.app.change_setting("handoffs", False)
-        at.app.coordinator.usage = lambda: None
+        at.app.coordinator.usage = lambda program: None
         at.app._tick_tasks()
         assert at.cards() == [] and not at.app.decisions_on()
         assert list(at.app.driven.values()) == [worker] and worker.state == PERMISSION  # still yours to answer

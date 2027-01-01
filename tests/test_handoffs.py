@@ -39,6 +39,7 @@ class Agentlens:
 
     def __init__(self, folder, can=("claude",), used=None):
         self.folder, self.can, self.used = folder, set(can), used
+        self.others_used = None  # of the other programs' windows
         self.panes: dict[str, str] = {}  # the open ones: key -> session
         self.paused: set[str] = set()
         self.launched, self.sent, self.stopped, self.closed = [], [], [], []
@@ -48,7 +49,7 @@ class Agentlens:
         self.opens = True
         self.board = Coordinator(
             open_task=lambda *a: None, send=lambda *a: False, alive=lambda key: key in self.panes,
-            yours_since=lambda *a: False, level=lambda: "off", usage=lambda: self.used,
+            yours_since=lambda *a: False, level=lambda: "off", usage=lambda program: self.used if program == "claude" else self.others_used,
             close=lambda key, why: self.closed.append(self.panes.pop(key)),
             at_work=lambda key: key in self.panes and key not in self.paused, file=folder / "goals.json")
         self.handoffs = Handoffs(
@@ -436,7 +437,7 @@ def test_goals_from_before_load_and_stay_as_they_were(tmp_path):
                "started": 1, "planned_at": "2026-10-20T09:00:00+00:00", "done": False, "asking": "Which?"}]
     file = tmp_path / "goals.json"
     file.write_text(json.dumps(before), encoding="utf-8")
-    whole = [asdict(goal) for goal in coordinator_mod.load(file).values()]
+    whole = [coordinator_mod._row(goal) for goal in coordinator_mod.load(file).values()]
     lens = Agentlens(tmp_path)
     lens.handoffs.settle()
     assert json.loads(file.read_text(encoding="utf-8")) == before  # not even written

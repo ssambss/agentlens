@@ -414,8 +414,8 @@ class Handoffs:
 
     What it uses and how far it goes: `turn_limit()` is the turns a task has without you, by your settings (0: no
     limit). `quota(runtime)` is how much of that program's own plan window is used, None if that isn't known: by
-    default the coordinator's reading of Claude Code's five-hour window for Claude Code, and nothing for any other, as
-    one program's quota says nothing of another's. `used(runtime, sessions)` is what those sessions of that program
+    default the coordinator's reading of its five-hour window, as one program's quota says nothing of another's.
+    `used(runtime, sessions)` is what those sessions of that program
     reported their replies used (agentlens.metrics), None if that isn't known. `names_it(runtime)`: that program gives a
     session its id itself: it's kept as `began` is told it, before the session is told anything."""
 
@@ -432,7 +432,7 @@ class Handoffs:
         self.cannot, self.default, self.project, self.checkout = cannot, default, project, checkout
         self.mode, self.waits, self.file = mode, waits, file
         self.turn_limit, self.used, self.names_it = turn_limit, used, names_it
-        self.quota = quota or (lambda runtime: coordinator.usage() if runtime == providers.CLAUDE else None)
+        self.quota = quota or (lambda runtime: coordinator.usage(runtime))
         self.held: set[str] = set()  # tasks that were to start and had no room: they start once there is (tick)
         self._seen: tuple[Any, list[Handoff]] | None = None  # the file as `listed` last read it, and which that was
         self._lock = threading.Lock()
@@ -638,7 +638,8 @@ class Handoffs:
                     "It can start once one of them is done.")
         used = self.quota(runtime)
         if used is not None and used >= coordinator_mod.USAGE_STOP:
-            return (f"{used:.0%} of the five-hour window is used, and none start past "
+            whose = "the" if runtime == providers.CLAUDE else f"{providers.get(runtime).name}'s"
+            return (f"{used:.0%} of {whose} five-hour window is used, and none start past "
                     f"{coordinator_mod.USAGE_STOP:.0%}. It can start once that's down.")
         return ""
 

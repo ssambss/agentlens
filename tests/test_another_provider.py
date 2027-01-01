@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 from codex_records import FakeServer, conversation
+from test_coordinator import said as says, tasks
+from test_driver import FakeClaude, done, text
 from test_handoffs import brief
 from test_session_tools import run
 from test_tui import entry, make_projects, run_app, until
@@ -19,6 +21,7 @@ from agentlens import autopilot, learned, noticing, providers, workers
 from agentlens import config as config_mod
 from agentlens.adapters import Conversation, Reader
 from agentlens.adapters.codex import Codex, CodexError
+from agentlens.coordinator import DONE, TELL
 from agentlens.driver import PERMISSION, WAITING
 from agentlens.engines import Engine
 from agentlens.handoffs import BLOCKED, NOT_YET
@@ -328,6 +331,41 @@ def test_one_that_cant_stop_a_push_isnt_given_a_task(projects, tmp_path, monkeyp
         provider = providers.PROVIDERS[OTHER]  # nor if it says so itself
         monkeypatch.setitem(providers.PROVIDERS, OTHER, replace(provider, runs=provider.runs - {STOP}))
         assert app._cannot_do_tasks(OTHER).startswith("Other can't do a task here.")
+
+    run_app(app, steps)
+
+
+def test_it_does_a_goals_task_with_the_same_stop_its_own_window_and_only_what_it_writes_to_the_lead(projects, tmp_path):
+    app = app_with(projects, ["claude", OTHER], drive=[OTHER], goal_programs=[OTHER], coordinator=True,
+                   autopilot="autonomous")
+    fakes = []
+    app.client_factory = lambda options: fakes.append(FakeClaude(options, {"Split the parser": [text("Planned."), done()]})) or fakes[-1]
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: app.link is not None)
+        lead = app.start_goal(str(tmp_path), "Split the parser", "default", "")
+        await until(pilot, lambda: lead.state == WAITING)
+
+        async def tool(name, **given):
+            return says(await next(t for t in lead.toolset.tools if t.name == name).handler(given))
+
+        await tool("add_tasks", tasks=tasks("Parser"))
+        app._rate_limit_seen([Window("five_hour", 0.9)], OTHER)
+        assert "90% of their Other five-hour window" in await tool("start_task", task=1, program="Other")
+        app._rate_limit_seen([Window("five_hour", 0.1)], OTHER)
+        assert "in Other, on o-1" in await tool("start_task", task=1, model="o-1")  # Other's still, with no word of yours
+        await until(pilot, lambda: any(d.state == PERMISSION for d in app.driven.values()))
+        (driven,) = [d for d in app.driven.values() if d.provider == OTHER]
+        assert driven.pending.always_yours == workers.DELIVERS and driven.model == "o-1"
+        await run(servers[-1], {"id": 1, "method": "tools/call", "params": {
+            "name": TELL, "arguments": {"message": "Split it, for the lead."}}})
+        driven.allow()
+        await until(pilot, lambda: any("Split it, for the lead." in sent for sent in fakes[0].sent))
+        assert ran == [{"may_run": True, "why": ""}] and driven.events[-1].text.startswith("Heard: ")
+        assert not any("Heard: " in sent for sent in fakes[0].sent)
+        await tool("finish_task", task=1, report="split")
+        (goal,) = app.coordinator.goals.values()
+        assert (goal.task(1).status, goal.task(1).program) == (DONE, OTHER)
 
     run_app(app, steps)
 

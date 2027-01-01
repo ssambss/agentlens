@@ -38,7 +38,7 @@ GOAL = "a1b2c3d4"
 # and the attention log.
 PRIOR_WRITES = {"link.json", "durations.json", "usage.json", "attention.jsonl"}
 NEW = {"wall": "full", "handoff_projects": [], "handoff_worker": "claude", "handoff_workers": {}, "handoff_turns": 0,
-       "exchanges": False, "exchange_projects": [], "drive": [], "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
+       "exchanges": False, "exchange_projects": [], "goal_programs": [], "drive": [], "journey": False, "notice": False, "quiet_alerts": False, "program_paths": {},
        "usage_provider": "claude"}  # and nothing else: the wall's meter stays Claude Code's
 GONE = {"new_offers_goal"}  # n offers goals whenever they're on, as it did unless you turned that off
 
@@ -188,13 +188,13 @@ def test_upgrading_changes_nothing_for_someone_who_doesnt_turn_tasks_on_and_turn
         assert keys_of(at.app) == keys and watched.looked == [] and watched.codex == []
         await at.ask("submit", brief={**_brief(checkout), "task_id": "split-parser"})
         await at.until(lambda: at.app.handoffs.get("split-parser").state == BLOCKED and at.waits())
-        at.app.coordinator.usage = lambda: 0.95  # the next one waits for room
+        at.app.coordinator.usage = lambda program: 0.95  # the next one waits for room
         await at.ask("submit", brief={**_brief(checkout), "task_id": "next"})
         assert at.app.handoffs.get("next").state == QUEUED and at.app.handoffs.held == {"next"}
         assert at.app.coordinator.label(panes[LEAD].key) == "coordinator · 1 running · 0/2 done"  # her goal as it was
         kept["worker"] = at.task.session_id
         at.app.change_setting("handoffs", False)  # and she turns it off again
-        at.app.coordinator.usage = lambda: None
+        at.app.coordinator.usage = lambda program: None
         at.app._tick_tasks()
         assert len(at.fakes) == 1 and keys_of(at.app) == keys
         await at.until(lambda: len(config_mod.load().driven_sessions) == 4)

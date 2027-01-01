@@ -43,6 +43,10 @@ contact OpenAI by itself. It does when the usage meter checks, every few minutes
 your plan's limits is used, with nothing of your sessions and no turn started. A Codex session
 agentlens runs is Codex's own: what you type into it goes to Codex, which sends it to OpenAI as it does from its own app. Off unless you turn it on.
 
+[A goal's tasks in Codex](guide.md#a-goals-tasks-in-codex), if you let them run there: the brief and the messages the
+goal's lead writes for such a task go to OpenAI, through your own `codex`, and what the task's session writes to the lead
+goes to Claude. Neither gets the other's conversation. Off unless you turn it on.
+
 [Sessions asking another program](guide.md#sessions-asking-another-program): what a session writes to another program's
 session goes to that program's company, as what you type into it does, and the reply goes back to the first one's. Only
 those messages, only in the projects you list. The session brought in runs in the same folder and reads what it needs there.

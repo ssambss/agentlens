@@ -47,8 +47,8 @@ class Panes:
         c = Coordinator(open_task=self.open_task, send=self.send, alive=lambda key: bool(key) and key not in self.closed,
                         yours_since=lambda key, when: key in self.yours and (
                             not when or self.yours[key] > datetime.fromisoformat(when)),
-                        level=lambda: self.level, usage=lambda: self.used, close=self.close,
-                        file=tmp_path / "goals.json", models=lambda: self.models)
+                        level=lambda: self.level, usage=lambda program: self.used, close=self.close,
+                        file=tmp_path / "goals.json", models=lambda program: self.models)
         goal = c.new_goal("D:/work/demo", "demo", "acceptEdits", "Split the parser")
         c.link("lead", goal)
         return c, goal

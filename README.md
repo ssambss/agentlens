@@ -100,6 +100,7 @@ Ctrl+P finds any command by name.
 | Start, continue and answer sessions here | Yes | Yes, with *Run here too* |
 | Autopilot, the journey, adaptations | Yes | Yes, with *Run here too* |
 | Do a task another program hands over | Yes | Yes, with *Run here too* |
+| Do a task of a goal split between sessions | Yes | Yes, with *Run here too* |
 | Lead a goal split between sessions (`G`) | Yes | No |
 | Sessions from your other computers, over SSH | Yes | No |
 

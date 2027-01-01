@@ -568,7 +568,8 @@ starts a lead Claude in a pane of its own, in the space you're in:
    on a branch, is up to the repo and your own skills. A session starts on Claude Code's
    default model, unless you tell the lead to put a task on another ("do this one on
    Fable"). For only part of a task, the lead tells the session in its brief, and the session
-   does that part in a subagent on that model.
+   does that part in a subagent on that model. A task can run in Codex too
+   ([a goal's tasks in Codex](#a-goals-tasks-in-codex)).
 3. When one of those sessions ends a turn, agentlens sends its reply to the lead, and the
    session waits without ringing ("the coordinator is reading this"). The lead answers it,
    marks it done, or brings it to you. What you tell the lead about a task it passes on in
@@ -655,7 +656,7 @@ that again whenever the plan changes.
 The limits are agentlens's, not the lead's to choose:
 
 - 3 sessions at once and 10 per goal
-- none started once 80% of your five-hour window is used
+- none started once 80% of your five-hour window is used, of the program the task is for
 - the same number of answers in a row to one session as autopilot gives
 
 You can still type into any of its sessions. That reply comes to you, not the lead, and a
@@ -664,6 +665,36 @@ deploys, publishing, force-pushes, approving or submitting a change that needs r
 deletes you can't get back are always yours. Goals are
 kept in `~/.agentlens/goals.json`, so a restart brings the lead and its sessions back as they
 were.
+
+#### A goal's tasks in Codex
+
+The lead runs in Claude Code. Its tasks do too, unless you let them run in Codex as well: *Goal tasks in*, in the
+settings under Autopilot and goals, off until you pick it. agentlens has to run Codex's sessions
+([Codex's sessions](#codexs-sessions), *Run here too*). Then tell the lead what you want there: "do the docs task in
+Codex", "in Codex, on gpt-6-luna". A goal can have both at once.
+
+- **Claude Code stays the default.** The lead is told to pick Codex only for a task you want in it. That's an
+  instruction: agentlens can't check that you asked. Each task's pane shows which program it runs in.
+- **A task never moves by itself.** It stays with the program it was to start in, even if that one is used up, isn't
+  installed or doesn't start. agentlens refuses to start it in another until you've written to the lead again.
+- **Each program's own window.** Past 80% of Codex's five-hour window no task starts in Codex, and Claude Code's holds up
+  only Claude Code's. A window agentlens doesn't know, as when your Codex plan has none of five hours, holds up
+  nothing.
+- **Its models are its own.** A model Codex doesn't offer is turned down, with those it does. With none given it's your
+  Codex's default.
+- **What goes where.** Codex gets the lead's brief and messages, so OpenAI does. Claude gets only what the Codex
+  session writes to the lead, with a tool it has for that, never its replies or the rest of its conversation. If it
+  writes nothing, the lead is told so and can ask. In a debate between the two, each side also gets only what the other
+  wrote for it.
+- **A push waits for you.** Each push, merge or pull request in a goal's Codex session stops for you to allow, on
+  autonomous too, whatever your Codex's approvals and rules allow, as in [a task handed
+  over](handoffs.md#when-codex-does-it). If agentlens can't make sure of that, the session isn't started, and the
+  lead hears why. What gets past it there gets past it here. A goal's Claude Code sessions follow your permission mode,
+  as before.
+- **Its permissions are your Codex's.** The mode you start a goal in is Claude Code's alone.
+
+Turning it off starts no more there. Those under way go on, with the stop. The setting is this PC's: Export leaves it
+out. A goal that has had a task started with the setting on isn't read by an agentlens from before it.
 
 ### Decision cards
 
@@ -1224,7 +1255,8 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 
 - **Starting one.** `n` has *Runs in Claude Code* and *Runs in Codex*. A Codex session takes a
   folder and a first message: its model, approvals and sandbox are your Codex's own, as you set
-  them up for it, so the dialog has no mode or model for one. A goal (`G`) runs in Claude Code.
+  them up for it, so the dialog has no mode or model for one. A goal's lead (`G`) runs in
+  Claude Code; [its tasks can run in Codex](#a-goals-tasks-in-codex).
 - **Continuing one.** Type into its pane, on the wall or zoomed in: your message continues it here,
   in the same pane, with the conversation so far. Until you send one, agentlens only reads it and
   Codex keeps it. `o` continues one without a message, and in History an older one. Those

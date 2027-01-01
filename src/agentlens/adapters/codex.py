@@ -310,6 +310,11 @@ class Codex(Reader):
         your own sign-in, which agentlens never sees; no session and no turn is needed for it."""
         return plan_limits(self._call("account/rateLimits/read", None))
 
+    def models(self) -> list[str]:
+        """Those Codex's own picker has for you, its default first. No session and no turn is needed for it."""
+        rows = [m for m in self._pages("model/list", {}) if m.get("model") and not m.get("hidden")]
+        return [str(m["model"]) for m in sorted(rows, key=lambda m: not m.get("isDefault"))]
+
     def _call(self, method: str, params: dict | None) -> dict:
         with self._starting:
             if self._closed:

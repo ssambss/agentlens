@@ -2645,8 +2645,10 @@ class AgentlensApp(App):
             yours_since=self._yours_since, level=lambda: self.config.autopilot, usage=self._five_hour_used,
             close=self._close_task, call_you=self._call_you_if_quiet,
             at_work=lambda key: key in self.driven and self.driven[key].state not in (PAUSED, FAILED, ENDED),
-            models=lambda: [m.value for m in self.catalog.models], cards=lambda: self.config.decision_cards,
-            goals_not_sessions=self.goal_mode, names=self._names_of, paused_tools=self._paused_tools_for_lead)
+            models=self._models_of, cards=lambda: self.config.decision_cards,
+            goals_not_sessions=self.goal_mode, names=self._names_of, paused_tools=self._paused_tools_for_lead,
+            programs=self.goal_programs, cannot=self._cannot_do_tasks)
+        self._program_models: dict[str, list[str]] = {}  # those a program besides Claude Code offers, once it has said
         # Experimental: sessions of different programs handing each other work, or talking, when you ask.
         self.exchanges = exchange_mod.Exchanges(
             others=self._can_ask, open=self._open_partner, call_you=self._call_you_if_quiet,
@@ -2966,6 +2968,8 @@ class AgentlensApp(App):
         self._sync_machines()  # and the machines whose sessions show here
         if "handoffs" in names:
             self._handoffs_changed()
+        if "goal_programs" in names:
+            self._goal_mode_changed()
         if any(name.startswith("handoff") for name in names):
             self.cards_changed()
         self._use_keys()
@@ -3068,7 +3072,8 @@ class AgentlensApp(App):
             self.cards_changed()
         elif name in ("handoff_projects", "handoff_worker", "handoff_workers"):
             self.cards_changed()  # who would do a task that hasn't started, and whether it could
-        if name in ("coordinator", "goals_not_sessions"):
+        if name in ("coordinator", "goals_not_sessions", "goal_programs") or (
+                name in ("drive", "providers") and self.config.goal_programs):
             self._goal_mode_changed()
 
     def change_setup(self, settings: dict[str, object]) -> None:
@@ -3543,7 +3548,7 @@ class AgentlensApp(App):
         sessions paused here. Part of no goal, when you ask, Claude can hand the work planned in it to the coordinator,
         whose lead runs in Claude Code: another program's session can't yet, as what's said in it isn't Claude's to
         read. One that does a task handed over has its tools to ask and report, and asks you before each push, merge
-        or pull request."""
+        or pull request. So does a goal's task in another program than Claude Code, which writes to its lead with a tool."""
         provider = self.provider_of(driven.provider)
         claude = driven.provider == providers.CLAUDE
         driven.tools_server = lambda: self._tools_server(driven)
@@ -3554,7 +3559,9 @@ class AgentlensApp(App):
                      if role is None and self.config.coordinator and claude else None)
         task_id = self._handed_over(driven.key)
         more = workers_mod.tools(lambda: self.handoffs, task_id, lambda: driven.listed_as or "") if task_id else []
-        if task_id:
+        if self._goal_task(driven.key) and (not claude or self.goal_programs()):
+            more = [self.coordinator.tell_tool(driven.key)]
+        if task_id or self._goal_task(driven.key) and not claude:
             driven.always_yours = workers_mod.delivery
         driven.toolset = paused_mod.toolset(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
@@ -3784,6 +3791,9 @@ class AgentlensApp(App):
             self.call_later(self.exchanges.left, driven.key, "couldn't start")
         if driven.state == FAILED and self._handed_over(driven.key):
             self.call_later(self._task_never_started, driven)
+        elif driven.state == FAILED and driven.provider != providers.CLAUDE and self._goal_task(driven.key):
+            self.call_later(self.coordinator.never_started, driven.key,
+                            driven.error or f"{driven.engine.name} couldn't start")
 
     def _mark_dirty(self, key: str) -> None:
         """Show a change to a session agentlens runs: on the next frame if nothing was shown just
@@ -4619,6 +4629,7 @@ class AgentlensApp(App):
         # Its title is its goal's or its task's, not one Claude Code makes up: what your other sessions find it by too.
         driven.titled = bool(driven.title)
         if task is None:
+            self._learn_models()
             self._use_lead_tools(driven, goal)
         driven.on_turn_end = self._goal_turn_ended
         driven.on_stop = self._claude_code_stopped
@@ -4711,12 +4722,46 @@ class AgentlensApp(App):
     def _open_task(self, goal: coordinator_mod.Goal, task: coordinator_mod.Task, first: str,
                    model: str | None = None) -> str | None:
         """A session for one of a goal's tasks, beside its lead, with `first` as the lead's first message to it,
-        on `model` (None: Claude Code's default)."""
+        in the task's program, on `model` (None: that program's default)."""
+        def prepare(driven: DrivenSession) -> None:
+            self._coordinate(driven, goal, task)
+            if task.program != providers.CLAUDE:
+                # Known before it gets its brief, so that what's said of one that stops right then is right.
+                driven.before_first = lambda d: self.coordinator.got_id(d.key, d.listed_as or "")
+
         driven = self.open_driven(goal.cwd, prompt=first, mode=goal.mode, model=model, title=task.title, focus=False,
                                   in_space=goal.space, first_note=coordinator_mod.NOTE,
-                                  first_by=coordinator_mod.COORDINATOR,
-                                  prepare=lambda d: self._coordinate(d, goal, task))
+                                  first_by=coordinator_mod.COORDINATOR, prepare=prepare, provider=task.program)
         return driven.key if driven is not None else None
+
+    def goal_programs(self) -> list[str]:
+        """The programs a goal's tasks can run in besides Claude Code: those you picked, of those agentlens runs."""
+        return [p for p in self.config.goal_programs if self.config.drives(p)] if self.config.coordinator else []
+
+    def _goal_task(self, key: str) -> bool:
+        """Whether the session at `key` does one of a goal's tasks, for its lead: not one handed over."""
+        found = self.coordinator.role(key)
+        return found is not None and found[1] is not None and not self._handed_over(key)
+
+    def _models_of(self, program: str) -> list[str]:
+        """The models a program offers, as far as it has said."""
+        if program == providers.CLAUDE:
+            return [m.value for m in self.catalog.models]
+        return self._program_models.get(program, [])
+
+    def _learn_models(self) -> None:
+        """Ask the programs a goal's tasks can run in for their models, for a lead to pick from."""
+        for program in self.goal_programs():
+            self.run_worker(partial(self._read_models, program, self._reader(program)), thread=True, exclusive=True,
+                            group=f"models-{program}")
+
+    def _read_models(self, program: str, reader: Reader) -> None:
+        try:
+            models = reader.models()
+        except RuntimeError:
+            return  # as last known: a name is passed on as it's given until then
+        if self.is_running and not get_current_worker().is_cancelled:
+            self.call_from_thread(self._program_models.__setitem__, program, models)
 
     # Tasks handed over (experimental) -------------------------------------------------------
 
@@ -4831,7 +4876,12 @@ class AgentlensApp(App):
         return self._send_from(key, text, *self._from(by))
 
     def _task_instructions(self, driven: DrivenSession) -> list[str]:
-        return [workers_mod.INSTRUCTIONS] if self._handed_over(driven.key) else []
+        if self._handed_over(driven.key):
+            return [workers_mod.INSTRUCTIONS]
+        found = self.coordinator.role(driven.key)
+        if found is None or found[1] is None or not self.coordinator.apart(*found):
+            return []
+        return [coordinator_mod.task_instructions(self.coordinator.lead_program(found[0]))]
 
     def _task_waits(self, key: str) -> str:
         """What a task's session waits on you for, for the program that asks how the task stands: not the command or the
@@ -4988,9 +5038,12 @@ class AgentlensApp(App):
             return False
         return not when or driven.last_yours > datetime.fromisoformat(when)
 
-    def _five_hour_used(self) -> float | None:
-        window = self.usage.windows.get("five_hour")
-        return window.used if window is not None else None
+    def _five_hour_used(self, program: str = providers.CLAUDE) -> float | None:
+        """How much of a program's own five-hour window is used; None if it isn't known."""
+        window = self.usages[program].windows.get("five_hour")
+        if window is None or program != providers.CLAUDE and window.expired(datetime.now(timezone.utc)):
+            return None
+        return window.used
 
     def _new_session_folder(self) -> str:
         """Where a new session works unless you change it: the folder of the session you're on, if
@@ -6476,7 +6529,8 @@ class AgentlensApp(App):
     def _rate_limit_seen(self, windows: list[usage_mod.Window], provider: str = providers.CLAUDE) -> None:
         """A session agentlens runs heard from its provider how much of a limit is used: that provider's alone."""
         if provider != providers.CLAUDE:
-            if self.usage_on(provider) and self.usages[provider].merge(windows):
+            # Kept with the meter off too: a goal's limit goes by it.
+            if self.config.shows(provider) and self.usages[provider].merge(windows) and self.usage_on(provider):
                 self._paint_usage()
         elif self.usage.merge(windows):
             self._usage_at = datetime.now(timezone.utc)
@@ -6640,6 +6694,8 @@ class AgentlensApp(App):
         if self._handed_over(driven.key) or self.exchanges.asker(driven.key):
             return []
         found = self.coordinator.role(driven.key)
+        if found is not None and found[1] is not None and self.coordinator.apart(*found):
+            return []  # its lead reads what it writes with its tool, not a card
         lead = found is not None and found[1] is None
         if not (self.config.decision_cards or lead and self.goal_mode()):
             return []
@@ -6862,10 +6918,12 @@ class AgentlensApp(App):
     def _goal_instructions(self, driven: DrivenSession) -> list[str]:
         """What a goal's lead is told on top of Claude Code's system prompt and its own instructions, as its Claude
         Code starts, with goals, not sessions on: to handle the details itself, to ask only for real decisions, and to
-        end with a summary in parts (coordinator.lead_instructions). Nothing for any other session."""
+        end with a summary in parts (coordinator.lead_instructions). And how its tasks go in another program, where you
+        let them run in one. Nothing for any other session."""
         found = self.coordinator.role(driven.key)
-        lead = found is not None and found[1] is None
-        return coordinator_mod.lead_instructions(lead and self.goal_mode())
+        if found is None or found[1] is not None:
+            return []
+        return coordinator_mod.lead_instructions(self.goal_mode(), self.goal_programs())
 
     def decisions_on(self) -> bool:
         """Whether the decisions screen (b) is on: a setting that gives it cards is."""
@@ -6878,6 +6936,8 @@ class AgentlensApp(App):
             found = self.coordinator.role(driven.key)
             if found is not None and found[1] is None:
                 self._use_lead_tools(driven, found[0])
+        if any(found is not None and found[1] is None for found in map(self.coordinator.role, self.driven)):
+            self._learn_models()
         self._update_sidebar()
         self._apply_visibility()
         for pane in self.query(DrivenPane):

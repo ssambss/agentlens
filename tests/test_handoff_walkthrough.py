@@ -563,14 +563,14 @@ def test_three_at_once_and_the_window_hold_the_next_back_and_after_a_restart_its
         await idle(back)
         assert not back.fakes and of(back, "four").state == QUEUED  # started again, it waits for you
         assert (await back.ask("status", task_id="four"))["task"]["waiting_on"] == "user"
-        back.app.coordinator.usage = lambda: 0.95
+        back.app.coordinator.usage = lambda program: 0.95
         (card,) = [card for card in back.cards() if card.title == "four"]
         assert card.question == "Start four?"
         back.app.answer_card(card, number=1)
         assert of(back, "four").state == QUEUED and "of the five-hour window is used" in of(back, "four").why
         await idle(back)
         assert not back.fakes
-        back.app.coordinator.usage = lambda: None  # the window is down again
+        back.app.coordinator.usage = lambda program: None  # the window is down again
         await idle(back)
         await back.until(lambda: len(back.fakes) == 1)
         await back.until(lambda: of(back, "four").state == REVIEW)

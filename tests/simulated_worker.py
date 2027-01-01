@@ -36,7 +36,7 @@ class Worker:
         self.stopped: list[str] = []
         board = Coordinator(
             open_task=lambda *a: None, send=lambda *a: False, alive=lambda key: key in self.panes,
-            yours_since=lambda *a: False, level=lambda: "off", usage=lambda: None,
+            yours_since=lambda *a: False, level=lambda: "off", usage=lambda program: None,
             close=lambda key, why: self.panes.pop(key, None), file=folder / "goals.json")
         self.board = board
         self.handoffs = Handoffs(
