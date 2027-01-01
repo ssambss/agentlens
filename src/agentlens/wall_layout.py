@@ -10,8 +10,9 @@ tried without a wall. `arrange` puts a plan on the wall's grid.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -29,7 +30,7 @@ NAMES = {
     "quieter": ("Quieter", "The same grid, with each thing said once: what's as usual is left out, and only the session "
                 "you're on has a box, so each shows more of its conversation."),
     "lines": ("Read ones on a line", "Like Quieter, and a session you've opened since it stopped takes one line at the bottom, "
-              "so the rest get its room. Going to its line opens it there, and leaving folds it again."),
+              "the latest first, so the rest get its room. Going to its line opens it there, and leaving folds it again."),
     "large": ("One large", "Like Quieter, with one session filling most of the wall and the others in a column beside it. "
               "The arrows go to the column and along it, and Enter makes the one you're on the large one."),
 }
@@ -72,10 +73,12 @@ class Plan:
 
 
 def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was: frozenset[str] = frozenset(),
-         columns: int | None = None, height: int = 0, large: str | None = None) -> Plan:
+         columns: int | None = None, height: int = 0, large: str | None = None,
+         since: Mapping[str, datetime] | None = None) -> Plan:
     """Where the panes `keys`, in wall order, go. `resting`: those read and not at work. `on`: the one you're on.
     `was`: the ones that had a line until now, so that going to one opens it where it is. `height`: the wall's.
-    `large`: the one picked as the large one; while that isn't showing, it's the one you're on."""
+    `large`: the one picked as the large one; while that isn't showing, it's the one you're on.
+    `since`: when each stopped, for the lines: the latest is on top."""
     keys = tuple(keys)
     if wall == WALL_LARGE and len(keys) > 1:
         large = next((k for k in (large, on) if k in keys), keys[0])
@@ -90,6 +93,8 @@ def plan(wall: str, keys: Sequence[str], resting: set[str], on: str | None, was:
             rows += ("1fr",)  # none beside it takes the room that's left, so an empty row does, for the large one
         return Plan(2, rows, (large, *beside), large=large, brief=frozenset(brief), thin=thin)
     lines = [k for k in keys if k in resting and (k != on or k in was)] if wall == WALL_LINES and len(keys) > 1 else []
+    if since:  # what you worked on last is nearest; any without a time keep wall order, at the end
+        lines.sort(key=lambda k: since[k].timestamp() if k in since else 0.0, reverse=True)
     grid = [k for k in keys if k not in lines]
     across = columns or usual_columns(len(grid))
     if lines:

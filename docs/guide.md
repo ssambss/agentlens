@@ -216,7 +216,8 @@ still change, and are off until you turn them on, by themselves or with a setup.
   on has a box, and one you've begun a message in keeps its.
 - **Read ones on a line**: quieter, and a session that isn't at work and that you've opened since it
   stopped takes one line at the bottom: its name, its project and its state, with a `◆` for a goal's
-  coordinator and its tasks. The rest get its room. `↓` past the grid
+  coordinator and its tasks. The one that stopped last is the top line, so what you worked on lately is
+  nearest. The rest get its room. `↓` past the grid
   reaches the lines: the one you're on opens where it is, and folds again as you leave. It's back in the
   grid once it's at work or needs you.
 - **One large**: quieter, with one session filling most of the wall and the others in a column beside

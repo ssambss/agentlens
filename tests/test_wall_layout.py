@@ -1,7 +1,7 @@
 """The ways the wall lays your sessions out (agentlens.wall_layout)."""
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
@@ -48,6 +48,14 @@ def test_one_you_read_stays_in_the_grid_until_you_leave_it_and_its_line_opens_wh
     assert back.order == left.order and back.rows == ("1fr",) * 3
     at_work = plan("lines", KEYS[:4], set(), "a", back.lines)  # you've written to it
     assert at_work.order == tuple("abcd") and not at_work.lines
+
+
+def test_the_lines_go_by_when_each_stopped_the_latest_on_top():
+    stopped = {k: datetime(2026, 12, day, tzinfo=timezone.utc) for k, day in zip("abde", (30, 3, 9, 5))}
+    at = plan("lines", KEYS, {"b", "d", "e", "f"}, "a", since=stopped)
+    assert at.order == tuple("acgdebf")  # the grid keeps its order, and f, without a time, is last
+    there = plan("lines", KEYS, {"b", "d", "e", "f"}, "e", at.lines, since=stopped)
+    assert there.order == at.order  # going to a line moves none
 
 
 def test_all_read_are_all_lines_and_one_alone_never_is():
@@ -210,6 +218,21 @@ def test_a_session_you_opened_goes_to_a_line_and_opens_there(projects, tmp_path,
         await sessions[1].send("fix the parser")  # at work again: back in the grid, in its place
         await until(pilot, lambda: not it.has_class("fold") and it.size.height > 5)
         assert [p.session_id for p in app._visible_panes()] == [d.key for d in sessions]
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_the_one_that_stopped_last_is_the_top_line(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        for d, hours in zip(sessions[1:], (5, 1, 3)):
+            d.since -= timedelta(hours=hours)
+            d.on_change(d)
+            await until(pilot, lambda d=d: app.sessions[d.key].since == d.since)
+            read(app, d)
+        app._focus_key(sessions[0].key)
+        lines = [pane(app, sessions[i]) for i in (2, 3, 1)]  # an hour ago, three, five
+        await until(pilot, lambda: all(p.region.height == 1 for p in lines))
+        await until(pilot, lambda: [p.region.y for p in lines] == sorted(p.region.y for p in lines))
 
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
 

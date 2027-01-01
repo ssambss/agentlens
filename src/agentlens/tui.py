@@ -6236,7 +6236,8 @@ class AgentlensApp(App):
         resting = set() if wall == config_mod.WALL_FULL else {p.session_id for p in panes if self._at_rest(p)}
         plan = wall_layout.plan(wall, self._wall_keys(panes), resting, on,
                                 self._wall_plan.lines if self._wall_plan is not None else frozenset(),
-                                self.config.columns, grid.size.height, self._large)
+                                self.config.columns, grid.size.height, self._large,
+                                {k: s.since for k in showing if (s := self.sessions.get(k)) is not None and s.since})
         if plan.large is None:
             self._large = None
         elif on is not None:  # not while the wall fills up, before you're on any
