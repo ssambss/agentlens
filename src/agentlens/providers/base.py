@@ -27,6 +27,7 @@ START = "start"
 MESSAGE = "message"
 APPROVE = "approve"
 STOP = "stop"
+LEAD = "lead"
 BACKGROUND = "background"
 TERMINAL = "terminal"
 MACHINES = "machines"
@@ -43,6 +44,7 @@ CAPABILITIES = {
     MESSAGE: "Type into it, stop its turn",
     APPROVE: "Answer its questions, permission prompts and plans",
     STOP: "Stop a task's push for you, whatever your rules allow",
+    LEAD: "Lead a goal, reading and asking only",
     BACKGROUND: "Hand it to the background and back",
     TERMINAL: "Open it in its own program, in this terminal",
     MACHINES: "Sessions from your other machines",

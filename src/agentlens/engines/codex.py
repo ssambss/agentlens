@@ -33,8 +33,8 @@ from typing import TYPE_CHECKING, Any
 from agentlens import providers, session_tools
 from agentlens.adapters.claude_transcripts import DETAIL_CHARS, question_event, short_path
 from agentlens.adapters import codex as adapter, codex_programs
-from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool
-from agentlens.engines import Answer, ConversationGone, Engine, codex_stop
+from agentlens.adapters.codex import CodexError, Refused, _failed, _line, _said, _tool, asked_you
+from agentlens.engines import Answer, ConversationGone, Engine, codex_reads, codex_stop
 from agentlens.model import Event
 
 if TYPE_CHECKING:
@@ -65,6 +65,9 @@ AGAIN_SECONDS = 2.0  # how often it's asked for again
 CONTINUED = ("Continued here. If the Codex app has this chat open, it shows what happens here only once you open the "
              "chat there again. Use one at a time.")
 DENIED = "You didn't allow it"
+# Codex records a turn stopped after a tool that ends it as one the user interrupted, and that tool as cut short.
+ENDED_BY = ("agentlens ended that turn, not the user, as {tool} does: it had gone through, whatever its result says here. "
+            "Don't call it again for that.")
 # Before what a session is told anew when it's continued. A session's log is searched for it: keep its words.
 TOLD_NOW = ("These instructions from agentlens replace the ones it gave you earlier in this conversation. Where they "
             "differ, go by these, whatever your earlier replies looked like.\n\n")
@@ -273,6 +276,11 @@ class CodexEngine(Engine):
         self._told_continued = False
         self._allowed: set[str] = set()  # the calls you've allowed at the stop, by id, for Codex's own asking after
         self._stops: dict[asyncio.Task, str] = {}  # the calls stopped for you now, each with its turn's id
+        # Your messages and agentlens's that Codex hasn't said it read, each with its turn's id once that's known: a turn
+        # stopped after a tool that ends it loses them, so they go again.
+        self._unread: list[list] = []
+        self._ended_by = ""  # the tool that ends the turn under way, called: what it says after that isn't shown
+        self._ending: asyncio.Task | None = None  # stopping a turn so, or what follows
         self._waits: asyncio.Event | None = None  # while it waits for another Codex to let go: set, it gives up
 
     # Its program ---------------------------------------------------------------------------
@@ -284,30 +292,36 @@ class CodexEngine(Engine):
         return self.client_factory([program, "app-server"], session.cwd, session._on_stderr)
 
     async def _start_with_stop(self, s: DrivenSession, client: Any, server: dict | None) -> None:
-        """Start it with what stops a push for you (codex_stop), and make sure that's in force. A run of its own says the
-        hook's hash first, as Codex takes what it trusts only as it starts: a tenth of a second."""
+        """Start it with what stops a push for you (codex_stop), or holds it to reading (codex_reads), and make sure
+        that's in force. A run of its own says the hook's hash first, as Codex takes what it trusts only as it starts: a
+        tenth of a second."""
+        not_sure = codex_reads.NOT_SURE if s.reads_only else codex_stop.NOT_SURE
         if server is None:
-            raise CodexError(codex_stop.NOT_SURE.format(why=codex_stop.NOT_LISTENING))
+            raise CodexError(not_sure.format(why=codex_stop.NOT_LISTENING))
         first = self.make(s)
         for one in (first, client):
             one.env = {**one.env, **server["env"]}
             one.command = [*one.command, *codex_stop.flags()]
         try:
             await first.start()
-            hook = await codex_stop.find(first, s.cwd)
+            hook = await codex_stop.find(first, s.cwd, not_sure)
+            if s.reads_only:
+                client.command += await codex_reads.flags(first)
         finally:
             await first.close()
         client.command += codex_stop.trust(hook)
         await client.start()
-        await codex_stop.check(client, {"cwds": [s.cwd]})
+        await codex_stop.check(client, {"cwds": [s.cwd]}, not_sure, commands=not s.reads_only)
+        if s.reads_only:
+            await codex_reads.check(client, s.cwd)
 
     async def connect(self, s: DrivenSession, client: Any) -> None:
         server = await s.tools_server()
-        if s.always_yours is not None:
+        if s.always_yours is not None or s.reads_only:
             await self._start_with_stop(s, client, server)
         else:
             await client.start()
-        params: dict = {"cwd": s.cwd}
+        params: dict = {"cwd": s.cwd, **(codex_reads.HOW if s.reads_only else {})}
         if s.model:
             params["model"] = s.model
         if told := "\n\n".join(text for text in s.instructions() if text):
@@ -330,6 +344,9 @@ class CodexEngine(Engine):
             raise CodexError("Codex didn't say which session it started.")
         if s.always_yours is not None:  # before anything is asked of it
             await codex_stop.check(client, {"threadId": client.thread_id})
+        if s.reads_only:
+            codex_reads.check_thread(result)
+            await codex_stop.check(client, {"threadId": client.thread_id}, codex_reads.NOT_SURE, commands=False)
         key = providers.key(providers.CODEX, client.thread_id)
         if s.resume:
             await self._tell_again(client, told, str(thread.get("path") or ""))
@@ -418,7 +435,40 @@ class CodexEngine(Engine):
         if text:
             content.append({"type": "text", "text": text, "text_elements": []})
         # With a turn under way, this goes into it, as typing while Codex works does in its own window.
-        await client.request("turn/start", {"threadId": client.thread_id, "input": content})
+        await self._give(client, content)
+
+    async def _give(self, client: Any, content: list[dict]) -> None:
+        unread = ["", content]
+        self._unread.append(unread)
+        try:
+            result = await client.request("turn/start", {"threadId": client.thread_id, "input": content})
+        except BaseException:
+            self._unread = [one for one in self._unread if one is not unread]
+            raise
+        turn = result.get("turn") if isinstance(result.get("turn"), dict) else {}
+        unread[0] = str(turn.get("id") or "")
+
+    async def _end_turn(self, s: DrivenSession, client: Any) -> None:
+        """Stop the turn there, after a tool that ends it. Codex has no way for a tool to say so itself: a hook's "don't
+        continue" only changes what the model reads of it (seen with 0.180.0-alpha.5.1)."""
+        try:
+            await self.interrupt(client)
+        except CodexError as e:
+            s._note(f"Codex didn't end its turn there: {e}", kind="error")
+
+    async def _after_end(self, s: DrivenSession, client: Any, tool: str, lost: list[list[dict]]) -> None:
+        """Say in the conversation what ended that turn, and send again what Codex hadn't read."""
+        try:
+            try:
+                await client.request("thread/inject_items", {"threadId": client.thread_id, "items": [
+                    {"type": "message", "role": "developer",
+                     "content": [{"type": "input_text", "text": ENDED_BY.format(tool=tool)}]}]})
+            except Refused:
+                pass  # a Codex without it: the lead's instructions say so too
+            for content in lost:
+                await self._give(client, content)
+        except CodexError as e:
+            s._note(f"Codex couldn't be told what came as its turn ended: {e}", kind="error")
 
     async def interrupt(self, client: Any) -> None:
         if self._waits is not None:
@@ -455,9 +505,12 @@ class CodexEngine(Engine):
             said.client.turn_id = str(turn.get("id") or "")
             if s.session_id is None and said.client.thread_id:
                 s.session_id = providers.key(providers.CODEX, said.client.thread_id)  # saved: there's one to continue
-            self._output_before = None
+            self._output_before, self._ended_by = None, ""
             s.turn_began()
             s.on_change(s)
+        elif self._ended_by and (method == "item/agentMessage/delta" or
+                                 isinstance(params.get("item"), dict) and params["item"].get("type") == "agentMessage"):
+            return  # begun before the turn could be stopped: what it asked you is the last it says
         elif method == "item/started":
             self._started(s, params.get("item") if isinstance(params.get("item"), dict) else {}, now)
         elif method == "item/agentMessage/delta":
@@ -465,7 +518,17 @@ class CodexEngine(Engine):
             s.reply_grew(None, len(delta))
             s.writing(delta)
         elif method == "item/completed":
-            self._completed(s, params.get("item") if isinstance(params.get("item"), dict) else {}, now)
+            item = params.get("item") if isinstance(params.get("item"), dict) else {}
+            self._completed(s, item, now)
+            if item.get("type") == "userMessage":
+                read = _said(item.get("content"))
+                at = next((i for i, (_, content) in enumerate(self._unread) if _said(content) == read), None)
+                if at is not None:
+                    del self._unread[at]
+            elif (item.get("type") == "mcpToolCall" and item.get("server") == session_tools.OUTSIDE
+                    and item.get("tool") in s.ends_turn and not _failed(item) and not self._ended_by):
+                self._ended_by = str(item["tool"])
+                self._ending = asyncio.ensure_future(self._end_turn(s, said.client))
         elif method == "turn/completed":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             said.client.turn_id = ""
@@ -473,6 +536,9 @@ class CodexEngine(Engine):
                 if turn_id == turn.get("id"):
                     stop.cancel()  # the turn was stopped while it waited on you: Codex runs nothing of it
             self._allowed.clear()
+            ended_by, self._ended_by = self._ended_by, ""
+            lost = [content for turn_id, content in self._unread if turn_id == turn.get("id")] if ended_by else []
+            self._unread = [one for one in self._unread if one[0] != turn.get("id")]
             s.result_id = str(turn.get("id") or "")
             if s.partial.strip():  # a reply cut off, as when you stop it: what it had written stays
                 s.events.append(Event(now, "claude", _line(s.partial), s.partial))
@@ -481,6 +547,8 @@ class CodexEngine(Engine):
                 error = turn.get("error") if isinstance(turn.get("error"), dict) else {}
                 errors = [str(error.get("message") or "the turn failed")]
             s.turn_ended(errors)
+            if ended_by:
+                self._ending = asyncio.ensure_future(self._after_end(s, said.client, ended_by, lost))
         elif method == "thread/name/updated" and params.get("threadName"):
             s.retitled(str(params["threadName"]))
             s.known_as = s.title  # Codex's own name for it, which it keeps
@@ -525,6 +593,9 @@ class CodexEngine(Engine):
             s.on_change(s)
         elif kind == "sleep":  # its clock.sleep tool: waiting, as for a build, or for your answer to what it asked
             s.doing(f"waiting {_how_long(item.get('durationMs'))}")
+        elif (question := asked_you(item, now)) is not None:
+            s.events.append(question)
+            s.on_change(s)
         elif (tool := _tool(item, s.cwd)) is not None:
             name, what = tool
             if item.get("type") == "commandExecution":  # a commit or a push it makes goes in the attention log
@@ -585,8 +656,11 @@ class CodexEngine(Engine):
 
     async def may_run(self, s: DrivenSession, call: dict) -> str:
         """agentlens's hook asks, before each tool of a session with always_yours, those of its subagents too. One that's
-        yours waits here for your answer. `call`: as Codex gives it to a hook."""
+        yours waits here for your answer. One that only reads runs agentlens's tools alone. `call`: as Codex gives it to a
+        hook."""
         name, given = str(call.get("tool_name") or ""), call.get("tool_input")
+        if s.reads_only:
+            return codex_reads.may_run(s.toolset, name)
         if name == "apply_patch":
             return ""  # its `command` is the patch: what's written in a file isn't run
         try:

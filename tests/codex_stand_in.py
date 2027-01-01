@@ -9,6 +9,8 @@ The script says what it has and does:
   hook: what hooks/list says of the hook it was given, over what it would
   hooks: others it lists
   features: {name: on} over those it has
+  sandbox: the one it starts a session in, whatever it was asked for
+  config: {name: value} of its config, over what it was started with
   last_turn: the newest turn thread/turns/list gives of a session to continue ({} or none: it has none)
   effort: the thinking effort it has for the session (none: it doesn't say)
   held: a file: while it's there, another Codex has the session open, and it can't be resumed
@@ -43,7 +45,8 @@ thread_id = script.get("thread", "thr-new")
 if thread_id == "own":
     thread_id = f"thr-{os.getpid()}"
 given = dict(flag.split("=", 1) for flag in sys.argv[4::2])  # what it was started with, by name
-features = {"hooks": True, "unified_exec_tty": given.get("features.unified_exec_tty") != "false", **script.get("features", {})}
+features = {"hooks": True, **{name: given.get(f"features.{name}") != "false" for name in ("unified_exec_tty", "shell_tool", "apps")},
+            **script.get("features", {})}
 hook: dict = {}
 if "hooks.PreToolUse" in given:
     (only,) = tomllib.loads(f"x={given['hooks.PreToolUse']}")["x"][0]["hooks"]
@@ -213,6 +216,14 @@ def answered(step: dict, result: dict) -> None:
         item_completed({**step["item"], "status": "completed" if ok else "declined"})
 
 
+def held_to(params: dict) -> dict:
+    """The sandbox and approvals a thread was asked to have, as Codex gives them back."""
+    if "sandbox" not in params:
+        return {}
+    kind = {"read-only": "readOnly"}.get(script.get("sandbox", params["sandbox"]), "dangerFullAccess")
+    return {"sandbox": {"type": kind, "networkAccess": False}, "approvalPolicy": params.get("approvalPolicy")}
+
+
 def thread(**more) -> dict:
     return {"id": thread_id, "preview": "", "name": None, "cwd": "D:\\work\\demo", "status": {"type": "idle"},
             "createdAt": 1, "updatedAt": 2, "turns": [], **more}
@@ -243,7 +254,7 @@ for line in sys.stdin:
         what = "no rollout found for thread id" if method == "thread/resume" else "thread not loaded:"
         say({"id": ident, "error": {"code": -32600, "message": f"{what} {params['threadId']}"}})
     elif method == "thread/start":
-        say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in",
+        say({"id": ident, "result": {"thread": thread(cwd=params.get("cwd")), "model": "gpt-stand-in", **held_to(params),
                                      "reasoningEffort": script.get("effort")}})
     elif method == "thread/resume":
         if script.get("held") and os.path.exists(script["held"]):
@@ -251,7 +262,7 @@ for line in sys.stdin:
                                         f"thread {params['threadId']} already has an active writer"}})
             continue
         thread_id = params["threadId"]
-        say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in",
+        say({"id": ident, "result": {"thread": thread(), "model": "gpt-stand-in", **held_to(params),
                                      "reasoningEffort": script.get("effort")}})
     elif method == "thread/turns/list":
         last = script.get("last_turn") or {}
@@ -267,6 +278,11 @@ for line in sys.stdin:
         tell("turn/started", turn={"id": turn_id, "status": "inProgress", "items": []})
         steps = list(script.get("turns", {}).get(text, [{"say": f"You said: {text}"}]))
         play()
+    elif method == "config/read":
+        config = {"web_search": json.loads(given["web_search"])} if "web_search" in given else {}
+        say({"id": ident, "result": {"config": {**config, **script.get("config", {})}, "origins": {}}})
+    elif method == "thread/inject_items":
+        say({"id": ident, "result": {}})
     elif method == "turn/interrupt":
         say({"id": ident, "result": {}})
         if turn_id and params.get("turnId") == turn_id:

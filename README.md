@@ -101,7 +101,7 @@ Ctrl+P finds any command by name.
 | Autopilot, the journey, adaptations | Yes | Yes, with *Run here too* |
 | Do a task another program hands over | Yes | Yes, with *Run here too* |
 | Do a task of a goal split between sessions | Yes | Yes, with *Run here too* |
-| Lead a goal split between sessions (`G`) | Yes | No |
+| Lead a goal split between sessions (`G`) | Yes | Yes, with *Run here too* |
 | Sessions from your other computers, over SSH | Yes | No |
 
 Codex support is newer and still experimental. The guide has [the full comparison](docs/guide.md#codexs-sessions).

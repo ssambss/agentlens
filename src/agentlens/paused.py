@@ -6,8 +6,9 @@ without Claude Code running for them until you type into one, so another session
 find one unless you named it with @. With these it can find them itself: list them, read what one
 said without starting it, and start one, under its name, so it can message it.
 
-Another program's session (`Program`) finds and reads that program's own paused ones, never another's: what was said in
-a session goes to its own program's model alone. Your sessions can't be messaged from it, so it has no tool to start one.
+Another program's session (`Program`) has these for that program's own, never another's: what was said in a session goes
+to its own program's model alone. Its program has no ListAgents and SendMessage of its own, so agentlens gives it the
+same (`Talk`): a list of those running here, and a message to one, which says whom it's from (agentlens.peers).
 """
 
 from __future__ import annotations
@@ -18,12 +19,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from agentlens import coordinator, exchange, session_tools
+from agentlens import coordinator, exchange, peers, providers, session_tools
 from agentlens.model import APPROVED, AUTOPILOT, DECLINED, PROGRAM, SENT_BACK, Event
 from agentlens.session_tools import Tool, Toolset, said as _text
 
 SERVER = session_tools.SERVER  # one agentlens server for a session: these tools, and the delegate tool beside them
 LIST, READ, START = "paused_sessions", "read_paused_session", "start_paused_session"
+OPEN, MESSAGE = "open_sessions", peers.MESSAGE  # for a program without its own
 TOOL_NAMES = [f"mcp__{SERVER}__{name}" for name in (LIST, READ, START)]
 MESSAGES = 10  # of a paused session's conversation that read_paused_session gives, unless Claude asks for more
 MOST_MESSAGES = 40
@@ -47,10 +49,18 @@ START_ABOUT = ("Start a paused session, without a message, so you can message it
                "memory while it runs: if what you need is what it said or decided, read it instead.")
 # The same, for a session of another program's.
 OTHER_INSTRUCTIONS = (
-    "The user runs this session in agentlens, beside their other {name} sessions. Those agentlens has paused (it "
-    "pauses every session when it reopens) aren't running. When the user refers to another session, look for it with "
-    f"{LIST}. For what it did, said or decided, {READ} reads its conversation without starting it. You can't message "
-    "one.")
+    "The user runs this session in agentlens, beside their other {name} sessions. When the user refers to another session, "
+    f"look for it with {OPEN}, which lists those running, and {LIST}, those agentlens has paused (it pauses every session "
+    f"when it reopens). For what a paused one did, said or decided, {READ} reads its conversation without starting it. "
+    f"{MESSAGE} messages one that's running. Only to ask a paused one something or tell it something, {START} starts it so "
+    "you can message it. An answer comes as a message later: end your turn rather than wait for it. Message one only when "
+    "the user asks you to, or when it knows or is changing something your work depends on, and give it no go-ahead for the "
+    "user.")
+OPEN_ABOUT = ("The user's other {name} sessions running in agentlens: each one's title, folder, and whether it's at work. "
+              f"{MESSAGE} can message these.")
+MESSAGE_ABOUT = ("Send one of the user's other {name} sessions a message: one that's running in agentlens. It's told which "
+                 "session it's from. Its answer, if it gives one, comes to you as a message later.")
+OTHER_START_ABOUT = START_ABOUT.replace("SendMessage", MESSAGE)
 OTHER_LIST_ABOUT = ("The user's {name} sessions that agentlens has paused: each one's title, folder, and when it was last "
                     "at work.")
 SESSION = {"type": "string",
@@ -63,7 +73,8 @@ FROM = {AUTOPILOT: "agentlens's autopilot, for the user", PROGRAM: "a program ru
         coordinator.DEBATE: "the sessions it debated, passed on by agentlens",
         coordinator.HANDOFF: "whoever handed the task over, passed on by agentlens",
         coordinator.YOUR_ANSWER: "The user, answering in agentlens",
-        exchange.TAG: "another program's session, passed on by agentlens"}
+        exchange.TAG: "another program's session, passed on by agentlens",
+        peers.TAG: "another of the user's sessions"}
 SAID = {"claude": "Claude", "question": "Claude asked", "plan": "Claude's plan"}
 ANSWERED = {APPROVED: "The user approved the plan", SENT_BACK: "The user sent the plan back",
             DECLINED: "The user didn't answer"}
@@ -75,7 +86,8 @@ class Program:
 
     name: str  # "Claude Code"
     speaker: str  # who replies in them: "Claude"
-    messages: bool = False  # it can message your other sessions, once they run: Claude Code's ListAgents and SendMessage
+    messages: bool = False  # by its own ListAgents and SendMessage it can message your other sessions, once they run
+    id: str = providers.CLAUDE
 
     def said(self, text: str) -> str:
         return text if self.messages else text.replace("Claude", self.speaker)
@@ -94,6 +106,16 @@ class Paused:
     cwd: str
     worktree: str = ""
     last: datetime | None = None  # when it was last at work
+    doing: str = ""  # for one that's running: "at work", say
+
+
+@dataclass(frozen=True)
+class Talk:
+    """How a session whose program has no way of its own messages your others of that program."""
+
+    running: Callable[[], list[Paused]]  # those it can message now
+    send: Callable[[str, str], str]  # to the one at this key, this message: why it couldn't, empty if it could
+    refused: Callable[[str], str] = lambda key: ""  # why that one isn't to be messaged so, a goal's own task say
 
 
 def when(at: datetime) -> str:
@@ -125,6 +147,15 @@ def _called(s: Paused, shared: set[str]) -> str:
     return f'"{s.title}" (id {s.key})' if _plain(s.title) in shared else f'"{s.title}"'
 
 
+def running(sessions: Sequence[Paused], by: Program) -> str:
+    """Those running, for a program that has no list of its own."""
+    if not sessions:
+        return f"No other {by.name} session of the user's is running in agentlens now. {LIST} lists those paused."
+    shared = _shared(sessions)
+    return "\n".join([f"The user's other {by.name} sessions running in agentlens. Give {MESSAGE} one's title as it's written "
+                      "here.", *(f"- {_called(s, shared)}: {s.cwd}; {s.doing}" for s in sessions)])
+
+
 def listing(sessions: Sequence[Paused], by: Program = CLAUDE) -> str:
     """The paused sessions, the last at work first."""
     if not sessions and not by.messages:
@@ -134,7 +165,7 @@ def listing(sessions: Sequence[Paused], by: Program = CLAUDE) -> str:
                 "you can message.")
     shared = _shared(sessions)
     lines = [f"The user's sessions paused in agentlens, the last at work first. Give "
-             f"{f'{READ} or {START}' if by.messages else READ} one's title as it's written here."]
+             f"{READ} or {START} one's title as it's written here."]
     for s in sorted(sessions, key=lambda s: s.last.timestamp() if s.last else 0.0, reverse=True):
         about = [s.cwd + (f", worktree {s.worktree}" if s.worktree else "")]
         if by.messages and s.name != s.title:
@@ -184,29 +215,31 @@ def conversation(session: Paused, events: Sequence[Event], messages: Any = None,
     return "\n\n".join([head, *reversed(blocks)])
 
 
-def _one(sessions: Sequence[Paused], wanted: Any, by: Program = CLAUDE) -> Paused | dict:
-    """The session `wanted` names, or what to tell the model when it names none, or more than one."""
+def _one(sessions: Sequence[Paused], wanted: Any, by: Program = CLAUDE, state: str = "paused") -> Paused | dict:
+    """The session `wanted` names, or what to tell the model when it names none, or more than one. `state`: what those
+    are, paused or running."""
     found = matching(sessions, wanted)
     if len(found) == 1:
         return found[0]
     if not found:
         paused = ", ".join(_called(s, _shared(sessions)) for s in sessions)
-        return _text(f'No session paused in agentlens goes by "{" ".join(str(wanted or "").split())}". '
-                     + (f"Paused now: {paused}. " if paused else "None is paused now. ")
-                     + ("One that's running is in ListAgents." if by.messages else "One that's running isn't listed."),
+        return _text(f'No session {state} in agentlens goes by "{" ".join(str(wanted or "").split())}". '
+                     + (f"{state.capitalize()} now: {paused}. " if paused else f"None is {state} now. ")
+                     + (f"{LIST} lists those paused." if state != "paused" else
+                        f"One that's running is in {'ListAgents' if by.messages else OPEN}."),
                      error=True)
     shared = _shared(found)
-    return _text("More than one paused session goes by that: "
+    return _text(f"More than one {state} session goes by that: "
                  + "; ".join(f"{_called(s, shared)}, in {s.cwd}" for s in found)
                  + ". Give one's whole title" + (", or its id" if shared else "") + ".", error=True)
 
 
 def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
-          start: Callable[[str], Awaitable[tuple[bool, str]]], by: Program = CLAUDE) -> list[Tool]:
+          start: Callable[[str], Awaitable[tuple[bool, str]]], by: Program = CLAUDE, talk: Talk | None = None) -> list[Tool]:
     """The tools, for the session the app gives these for. `paused()`: your other sessions paused now.
     `conversation_of(key)`: one's conversation, as its pane has it. `start(key)` starts one, and says whether
     it could: with the name it runs under, or why not. `by`: the program the session with these tools runs in, whose own
-    sessions `paused` gives."""
+    sessions `paused` gives. `talk`: how it messages those running, if its program can't by itself."""
     async def list_them(args: dict) -> dict:
         return _text(listing(paused(), by))
 
@@ -217,14 +250,30 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
         return _text(conversation(found, conversation_of(found.key), args.get("messages"), by))
 
     async def start_it(args: dict) -> dict:
-        found = _one(paused(), args.get("session"))
+        found = _one(paused(), args.get("session"), by)
         if isinstance(found, dict):
             return found
         ok, said = await start(found.key)
         if not ok:
             return _text(f'agentlens couldn\'t start "{found.title}": {said}', error=True)
         return _text(f'"{found.title}" is running now, with nothing to do until it hears from you: message it with '
-                     f'SendMessage, to "{said}".')
+                     f'{"SendMessage" if by.messages else MESSAGE}, to "{said}".')
+
+    async def list_running(args: dict) -> dict:
+        return _text(running(talk.running(), by))
+
+    async def message(args: dict) -> dict:
+        found = _one(talk.running(), args.get("session"), by, "running")
+        if isinstance(found, dict):
+            return found
+        text = str(args.get("message") or "").strip()
+        if not text:
+            return _text("Say what to send it.", error=True)
+        if len(text) > peers.CHARS:
+            return _text(f"That's too long: {peers.CHARS:,} characters is the most.", error=True)
+        if why := talk.refused(found.key) or talk.send(found.key, text):
+            return _text(why, error=True)
+        return _text(f'Sent to "{found.title}". If it answers, that comes to you as a message: don\'t wait for it.')
 
     messages = {"type": "integer", "minimum": 1, "maximum": MOST_MESSAGES,
                 "description": f"How many of its last messages to read (default {MESSAGES})"}
@@ -233,22 +282,30 @@ def tools(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], S
              {"type": "object", "properties": {}}, list_them),
         Tool(READ, by.said(READ_ABOUT), {"type": "object", "required": ["session"],
                                          "properties": {"session": SESSION, "messages": messages}}, read)]
-    if by.messages:
-        made.append(Tool(START, START_ABOUT, {"type": "object", "required": ["session"],
-                                              "properties": {"session": SESSION}}, start_it))
+    if by.messages or talk is not None:
+        made.append(Tool(START, START_ABOUT if by.messages else OTHER_START_ABOUT, {
+            "type": "object", "required": ["session"], "properties": {"session": SESSION}}, start_it))
+    if talk is not None:
+        made += [Tool(OPEN, OPEN_ABOUT.format(name=by.name), {"type": "object", "properties": {}}, list_running),
+                 Tool(MESSAGE, MESSAGE_ABOUT.format(name=by.name), {
+                     "type": "object", "required": ["session", "message"],
+                     "properties": {"session": {"type": "string", "description":
+                                                f"The session's title as {OPEN} lists it, or its id where it gives one"},
+                                    "message": {"type": "string", "description":
+                                                "For a session that hasn't seen this conversation"}}}, message)]
     return made
 
 
 def toolset(paused: Callable[[], list[Paused]], conversation_of: Callable[[str], Sequence[Event]],
             start: Callable[[str], Awaitable[tuple[bool, str]]],
             hand_over: Callable[[str, str], tuple[bool, str]] | None = None, more: Sequence[Tool] = (),
-            by: Program = CLAUDE) -> Toolset:
+            by: Program = CLAUDE, talk: Talk | None = None) -> Toolset:
     """What a session agentlens runs gets on top of its program's own: these tools, and with `hand_over`, the
     coordinator's delegate tool beside them (see coordinator.delegate_tool). `more`: others of its own, as a task
     handed over has (agentlens.workers)."""
-    made = tools(paused, conversation_of, start, by)
+    made = tools(paused, conversation_of, start, by, talk)
     if hand_over is not None:
-        made.append(coordinator.delegate_tool(hand_over))
+        made.append(coordinator.delegate_tool(hand_over, by.id))
     return Toolset((*made, *more), INSTRUCTIONS if by.messages else OTHER_INSTRUCTIONS.format(name=by.name))
 
 

@@ -24,6 +24,8 @@ driver.py   sessions agentlens runs itself, whichever program runs them
 engines/    what runs one: the same few steps for each program
             claude.py   Claude Code, through its Agent SDK
             codex.py    Codex, through its own app-server (experimental)
+            codex_stop.py   the hook Codex asks agentlens by before each tool, and the check that it's in force
+            codex_reads.py  what holds a goal's lead in Codex to reading
 autopilot.py  a model answering a turn that has ended for you, or leaving it to you (experimental)
 asking.py     one question to the program a session runs in, which alone may read what was said there
 coordinator.py  a goal's board, its lead's tools and limits, and its sessions' turns going to the lead (experimental)
@@ -34,6 +36,8 @@ handoff_cards.py  the cards in Decisions for such tasks: to start, answer, accep
 tasks.py    how another program on this computer hands one over and asks after it: the app's answers, and `agentlens task`
 tasks_mcp.py  the same as tools for such a program, Codex say: `agentlens task mcp`, an MCP server
 paused.py   the tools a session agentlens runs has for your sessions paused here: list, read and start them
+peers.py    a message from one of your sessions to another, for programs whose sessions can't by themselves (Codex's)
+reading.py  the tools a goal's lead reads the repository with, where its program has none that only read (Codex)
 session_tools.py  the tools agentlens gives a session it runs (the board's, paused.py's, workers.py's), described
             once: in this process for Claude Code, and for any other program through an MCP server it starts,
             session_tools_stdio.py, which reaches the agentlens running here by that session's own token

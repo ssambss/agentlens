@@ -716,17 +716,17 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
     which at the top (Ctrl+G switches), starting on `goal`. `models`: the ones Claude Code offers.
     `machine`: another of yours, whose agentlens starts the session in a folder there: a session only,
     and its folder isn't looked for here. `runs`: the programs it can run a session in (agentlens.providers), the
-    first to begin with; with more than one, you pick."""
+    first to begin with; with more than one, you pick. `leads`: the same, for a goal's lead."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel"),
                 Binding("ctrl+g", "switch_kind", "Session or goal", show=False, priority=True)]
 
     def __init__(self, folder: str, mode: str, space: Callable[[str, str, bool], str] | None = None,
                  goal: bool = False, both: bool = False, models: list[Choice] | None = None,
-                 machine: str = "", runs: list[str] | None = None) -> None:
+                 machine: str = "", runs: list[str] | None = None, leads: list[str] | None = None) -> None:
         super().__init__()
         self.runs = [providers.CLAUDE] if machine or not runs else list(runs)
-        self.provider = self.runs[0]
+        self.leads = list(leads or [providers.CLAUDE])
         self.folder, self.mode = folder, mode if mode in PERMISSION_MODES else "default"
         self.models = model_options(models or [])
         self.machine = machine
@@ -735,6 +735,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         self.images: list = []  # pasted into the first message's box, to go with it
         # A goal for the coordinator: its first message is the goal, and the mode its sessions'. Its lead runs here.
         self.goal = goal and not machine
+        self.provider = self._programs[0]
         self.both = both and not machine  # it starts either, and says which at the top
 
     def compose(self) -> ComposeResult:
@@ -744,10 +745,9 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             if self.both:
                 yield Select([("A session", "session"), ("A goal, for the coordinator", "goal")],
                              value="goal" if self.goal else "session", allow_blank=False, id="new-kind")
-            if len(self.runs) > 1:
-                runs = Select([(f"Runs in {providers.get(p).name}", p) for p in self.runs], value=self.provider,
-                              allow_blank=False, id="new-runs")
-                runs.display = not self.goal  # a goal's lead and its sessions are Claude Code's
+            if max(len(self.runs), len(self.leads)) > 1:
+                runs = Select(self._program_options(), value=self.provider, allow_blank=False, id="new-runs")
+                runs.display = len(self._programs) > 1
                 yield runs
             with Horizontal(id="new-folder-row"):
                 yield TextInput(self.folder, placeholder=f"Folder on {self.machine}" if self.machine
@@ -783,12 +783,20 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         return Text("New goal" if self.goal else "New session", style="bold")
 
     @property
+    def _programs(self) -> list[str]:
+        return self.leads if self.goal else self.runs
+
+    def _program_options(self) -> list[tuple[str, str]]:
+        return [(f"{'Led by' if self.goal else 'Runs in'} {providers.get(p).name}", p) for p in self._programs]
+
+    @property
     def _claude_code(self) -> bool:
-        return self.goal or self.provider == providers.CLAUDE
+        return self.provider == providers.CLAUDE
 
     def _about(self) -> Text:
         if self.goal:
-            about = ("A lead Claude plans it in this folder, starts a session for each part and keeps them going. "
+            about = (f"A lead {providers.get(self.provider).speaker} plans it in this folder, starts a session for each part and "
+                     "keeps them going. "
                      "It reads the repository but changes nothing itself. Experimental.")
         elif self.machine:
             about = (f"agentlens on {self.machine} runs your own Claude Code there, in this folder of that machine's, "
@@ -803,6 +811,9 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         return Text(about, style="dim")
 
     def _note(self, folder: str) -> Text:
+        if self.goal and not self._claude_code:
+            return Text("Its sessions' approvals and sandbox are as you've set them up in "
+                        f"{providers.get(self.provider).name}. Each push in one waits for you.", style="dim")
         if self.machine or not self._claude_code:
             return Text("")  # what this machine's Claude Code trusts says nothing of that one's, or of Codex
         return Text("The mode is for the sessions it starts.", style="dim") if self.goal else folder_note(folder)
@@ -821,8 +832,13 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
         if (event.value == "goal") == self.goal:
             return
         self.goal = event.value == "goal"
-        for runs in self.query("#new-runs"):
-            runs.display = not self.goal
+        if self.provider not in self._programs:
+            self.provider = self._programs[0]
+        for runs in self.query("#new-runs").results(Select):
+            with runs.prevent(Select.Changed):
+                runs.set_options(self._program_options())
+                runs.value = self.provider
+            runs.display = len(self._programs) > 1
         self._show_program()
         self.query_one("#new-prompt", MessageBox).placeholder = self._placeholder()
         self.query_one("#new-error", Static).update("")
@@ -922,7 +938,7 @@ class NewSessionScreen(PacedScreen, ModalScreen[dict | None]):
             # None: its program's own. Another program's is as you've set that program up.
             "model": None if self.goal or model == DEFAULT_MODEL or not self._claude_code else model,
             "goal": self.goal,
-            "provider": providers.CLAUDE if self.goal else self.provider,
+            "provider": self.provider,
         })
 
     def action_cancel(self) -> None:

@@ -332,11 +332,23 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                                          "window. With tasks as lines, a task has a pane only while it needs you, the lead "
                                          f"asks you only for real decisions, and its summary comes in Decisions "
                                          f"({keys_mod.name('decisions')}).", new=True))
-                    where = row("Goal tasks in", Select(self._goal_programs(), value=",".join(cfg.goal_programs),
+                    where = row("Goal tasks in", Select(self._goal_programs(), value=",".join(p for p in cfg.goal_programs if p != providers.CLAUDE),
                                                         allow_blank=False, compact=True, id="set-goal-programs"),
                                 id="set-goal-programs-row", about=note("set-goal-programs-note", "Goal tasks in", new=True))
                     where.display = cfg.coordinator
                     yield where
+                    led = row("Led by another", Select([("Tasks in the lead's program only", ""), (
+                        "Or in Claude Code, when you ask for it", providers.CLAUDE)],
+                        value=providers.CLAUDE if providers.CLAUDE in cfg.goal_programs else "", allow_blank=False,
+                        compact=True, id="set-goal-claude"), id="set-goal-claude-row",
+                        about=note("set-goal-claude-note", "Led by another", "A goal another program leads, Codex say, as "
+                                   f"{keys_mod.name('new-goal')} offers while agentlens runs that program's sessions, has its "
+                                   "tasks there. With Claude Code here too, tell the lead which you want in it: what the lead "
+                                   "writes for such a task goes to Anthropic then, and the lead gets only what the task's "
+                                   "session writes to it. Each push, merge or pull request there waits for you. Export leaves "
+                                   "this out.", new=True))
+                    led.display = self._leads_elsewhere()
+                    yield led
 
                 with Page(id="page-questions"):
                     yield row("Questions", Checkbox("Decision cards", cfg.decision_cards, compact=True,
@@ -600,13 +612,26 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
 
     @on(Select.Changed, "#set-goal-programs")
     def _goal_programs_picked(self, event: Select.Changed) -> None:
-        picked = [p for p in providers.drivable() if p in str(event.value).split(",")]
+        picked = [p for p in providers.PROVIDERS if p in str(event.value).split(",")
+                  or p == providers.CLAUDE and p in self._app.config.goal_programs]
         if picked != self._app.config.goal_programs:
             self._set("goal_programs", picked)
             self._show_goal_programs()
 
+    @on(Select.Changed, "#set-goal-claude")
+    def _goal_claude_picked(self, event: Select.Changed) -> None:
+        listed = self._app.config.goal_programs
+        picked = [p for p in providers.PROVIDERS if (event.value == p if p == providers.CLAUDE else p in listed)]
+        if picked != listed:
+            self._set("goal_programs", picked)
+
+    def _leads_elsewhere(self) -> bool:
+        """Whether a program besides Claude Code can lead a goal here, with the coordinator on."""
+        return self._app.config.coordinator and any(p != providers.CLAUDE for p in self._app._leads())
+
     def _show_goal_programs(self) -> None:
         cfg = self._app.config
+        self.query_one("#set-goal-claude-row").display = self._leads_elsewhere()
         self.query_one("#set-goal-programs-row").display = cfg.coordinator
         note = ("Claude Code does a goal's tasks. With another program here too, tell the lead which tasks you want in it, and "
                 "on which of its models if you mind. A task never moves to another by itself, and none start past "
@@ -614,7 +639,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
                 "such a task goes to that program's company, and the lead gets only what the task's session writes to it. Each "
                 "push, merge or pull request there waits for you. Leads are told when Claude Code next starts for them. Export "
                 "leaves this out.")
-        if cfg.coordinator and (why := " ".join(filter(None, map(self._cannot, cfg.goal_programs)))):
+        if cfg.coordinator and (why := " ".join(filter(None, (
+                self._cannot(p) for p in cfg.goal_programs if p != providers.CLAUDE)))):
             note = f"{why} " + note
         self.query_one("#set-goal-programs-note", Static).update(Text(note))
 

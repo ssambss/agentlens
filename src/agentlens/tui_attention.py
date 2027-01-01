@@ -31,6 +31,7 @@ from agentlens.exchange import TAG as EXCHANGE
 from agentlens.frames import PacedScreen
 from agentlens.keys import binding as bind
 from agentlens.model import AUTOPILOT
+from agentlens.peers import TAG as PEER
 
 TOPIC = 14  # the width of the summary's topics
 LABEL = 26  # the width of the measures' names, in the table
@@ -43,7 +44,7 @@ BEFORE = "the 7 days before"
 WHO = {"you": "You", AUTOPILOT: "Autopilot", COORDINATOR: "The coordinator",
        BOARD: "A session's report to its goal's lead", HANDOVER: "A goal's handover", DEBATE: "A debate",
        HANDOFF: "Whoever handed the task over", YOUR_ANSWER: "You",
-       EXCHANGE: "Another program's session"}
+       EXCHANGE: "Another program's session", PEER: "Another of your sessions"}
 # What they did, after who: "You approved a plan".
 DID = {attention.PLAN: "approved a plan", attention.DECISION: "picked an option on a decision card",
        attention.DELIVER: "gave the go-ahead to deliver"}

@@ -936,6 +936,8 @@ def _palette():
 
 def test_a_codex_session_has_agentlenss_tools_new_and_resumed_for_codexs_own_paused_sessions(projects, tmp_path):
     """Through the server it starts for them, with a token of its own: a Claude Code session isn't for it to read."""
+    its_tools = ("paused_sessions, read_paused_session, start_paused_session, open_sessions, message_session, "
+                 "delegate_to_coordinator")
     make_projects(projects)
     folder = tmp_path / "demo"
     folder.mkdir()
@@ -946,7 +948,7 @@ def test_a_codex_session_has_agentlenss_tools_new_and_resumed_for_codexs_own_pau
 
     async def steps(app, pilot):
         new = app.open_driven(str(folder), prompt="which tools?", provider=providers.CODEX)
-        await until(pilot, lambda: replied(new, "paused_sessions, read_paused_session"), steps=500)
+        await until(pilot, lambda: replied(new, its_tools), steps=500)
         for provider, title in ((providers.CODEX, "Parser"), (providers.CLAUDE, "Secret plan")):
             other = DrivenSession(str(folder), cli_path="claude", engine=CodexEngine(program="codex", client_factory=stand_in)
                                   if provider == providers.CODEX else None)
@@ -962,7 +964,7 @@ def test_a_codex_session_has_agentlenss_tools_new_and_resumed_for_codexs_own_pau
         before, key = new.tools_token, new.session_id
         await app._end_driven(new)
         back = app.open_driven(str(folder), resume=key, prompt="which tools?", provider=providers.CODEX)
-        await until(pilot, lambda: replied(back, "paused_sessions, read_paused_session"), steps=500)
+        await until(pilot, lambda: replied(back, its_tools), steps=500)
         assert before and back.tools_token not in ("", before)
         assert app._tools_for(before) is None and app._tools_for("") is None
         assert app._tools_for(back.tools_token) is back.toolset

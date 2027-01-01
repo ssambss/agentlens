@@ -23,7 +23,7 @@ from itertools import combinations
 
 from agentlens.providers import claude, codex
 from agentlens.providers.base import (  # noqa: F401 (what others take from here)
-    APPROVE, BACKGROUND, CAPABILITIES, CHANGES, CLAUDE, CONTEXT, HISTORY, LIVE_STATE, MACHINES, MESSAGE,
+    APPROVE, BACKGROUND, CAPABILITIES, CHANGES, CLAUDE, CONTEXT, HISTORY, LEAD, LIVE_STATE, MACHINES, MESSAGE,
     MODEL_AND_EFFORT, Provider, RUN_IT, START, STOP, SUBAGENTS, TERMINAL, USAGE, WALL,
 )
 from agentlens.providers.codex import CODEX
@@ -60,14 +60,18 @@ def get(provider: str, runs: bool = False) -> Provider:
 
 def drives(value: object) -> list[str]:
     """The providers the settings file says agentlens runs the sessions of, besides Claude Code: those it can."""
-    listed = {str(v).strip().lower() for v in (value if isinstance(value, list) else [value])}
-    return [p for p in drivable() if p in listed]
+    return [p for p in listed(value) if p in drivable()]
+
+
+def listed(value: object) -> list[str]:
+    """The providers a setting lists, in agentlens's order: those it knows."""
+    given = {str(v).strip().lower() for v in (value if isinstance(value, list) else [value])}
+    return [p for p in PROVIDERS if p in given]
 
 
 def picked(value: object) -> list[str]:
     """The providers the settings file lists, in agentlens's order. None it knows: Claude Code."""
-    listed = {str(v).strip().lower() for v in (value if isinstance(value, list) else [value])}
-    return [p for p in PROVIDERS if p in listed] or [CLAUDE]
+    return listed(value) or [CLAUDE]
 
 
 def key(provider: str, native_id: str) -> str:

@@ -64,7 +64,7 @@ from agentlens import wall_layout
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
-from agentlens import exchange as exchange_mod, session_tools, setups
+from agentlens import exchange as exchange_mod, peers as peers_mod, session_tools, setups
 from agentlens import journey as journey_mod, link as link_mod, providers, remote as remote_mod, tasks as tasks_mod
 from agentlens.clipboard import PastedImage
 from agentlens.remote import RemoteDriven
@@ -3545,10 +3545,11 @@ class AgentlensApp(App):
     def _use_tools(self, driven: DrivenSession) -> None:
         """What a session's program starts with on top of its own, whichever it is (agentlens.session_tools). Not a
         goal's lead's, which come with the board's (_paused_tools_for_lead): any other can find its own program's
-        sessions paused here. Part of no goal, when you ask, Claude can hand the work planned in it to the coordinator,
-        whose lead runs in Claude Code: another program's session can't yet, as what's said in it isn't Claude's to
-        read. One that does a task handed over has its tools to ask and report, and asks you before each push, merge
-        or pull request. So does a goal's task in another program than Claude Code, which writes to its lead with a tool."""
+        sessions paused here, and message them (_talk). Part of no goal, when you ask, it can hand the work planned in it
+        to the coordinator, whose lead then runs in the same program: what's said in it is no other's to read. One that
+        does a task handed over has its tools to ask and report, and asks you before each push, merge or pull request. So
+        does a goal's task in another program than Claude Code or its lead's. Where its lead or those it may debate run in
+        another program, it writes to them with a tool."""
         provider = self.provider_of(driven.provider)
         claude = driven.provider == providers.CLAUDE
         driven.tools_server = lambda: self._tools_server(driven)
@@ -3556,21 +3557,58 @@ class AgentlensApp(App):
         if role is not None and role[1] is None:
             return
         hand_over = ((lambda goal, plan: self._hand_over(driven, goal, plan))
-                     if role is None and self.config.coordinator and claude else None)
+                     if role is None and self.config.coordinator and driven.provider in self._leads() else None)
         task_id = self._handed_over(driven.key)
         more = workers_mod.tools(lambda: self.handoffs, task_id, lambda: driven.listed_as or "") if task_id else []
-        if self._goal_task(driven.key) and (not claude or self.goal_programs()):
+        apart = self._goal_task(driven.key) and self.coordinator.apart(*role)
+        if self._goal_task(driven.key) and (apart or self.coordinator.others(role[0])):
             more = [self.coordinator.tell_tool(driven.key)]
-        if task_id or self._goal_task(driven.key) and not claude:
+        if task_id or self._goal_task(driven.key) and (apart or not claude):
             driven.always_yours = workers_mod.delivery
         driven.toolset = paused_mod.toolset(
             lambda: self._paused_for_claude(driven.key), self._conversation_of,
             lambda key: self._start_for(driven, key), hand_over=hand_over, more=more,
-            by=paused_mod.CLAUDE if claude else paused_mod.Program(provider.name, provider.speaker))
+            by=self._program_of(provider.id), talk=self._talk(lambda: driven.key, provider.id))
+
+    @staticmethod
+    def _program_of(provider: str) -> paused_mod.Program:
+        found = providers.get(provider)
+        return paused_mod.CLAUDE if provider == providers.CLAUDE else paused_mod.Program(found.name, found.speaker, id=provider)
+
+    def _talk(self, key: Callable[[], str], provider: str, goal_id: str = "") -> paused_mod.Talk | None:
+        """How the session at `key` messages your others of its program that agentlens runs; None for Claude Code's, which
+        do by themselves. `goal_id`: the goal it leads, whose own sessions it messages with message_task."""
+        if provider == providers.CLAUDE:
+            return None
+
+        def running() -> list[paused_mod.Paused]:
+            return [paused_mod.Paused(d.key, d.known_as or d.title, d.title, d.cwd, d.worktree, doing=
+                                      "at work" if d.state in BUSY else "waiting")
+                    for d in self.driven.values() if d.provider == provider and d.key != key() and d.connected and d.title
+                    and d.session_id not in self.config.hidden_sessions]
+
+        def send(to: str, text: str) -> str:
+            sender = self.driven.get(key())
+            if sender is None:
+                return "This session was closed."
+            note = peers_mod.note(sender.engine.name, sender.title or "a session")
+            return "" if self._send_from(to, text, note, peers_mod.TAG) else "That session has closed."
+
+        def refused(to: str) -> str:
+            role = self.coordinator.role(to)
+            own = goal_id and role is not None and role[0].id == goal_id and role[1] is not None
+            return f"That's task {role[1].id}, one of your own: use message_task." if own else ""
+
+        return paused_mod.Talk(running, send, refused)
 
     def _use_lead_tools(self, driven: DrivenSession, goal: coordinator_mod.Goal) -> None:
-        """What a goal's lead's program starts with: the board's tools, and what Claude Code is told and held to."""
-        driven.toolset, driven.options_extra = self.coordinator.lead_tools(goal), self.coordinator.lead_options(goal)
+        """What a goal's lead's program starts with: the board's tools, and what it's held to. Claude Code's options say
+        that; another program's engine sees to it."""
+        driven.toolset = self.coordinator.lead_tools(goal)
+        if driven.provider == providers.CLAUDE:
+            driven.options_extra = self.coordinator.lead_options(goal)
+        else:
+            driven.reads_only, driven.ends_turn = True, frozenset({coordinator_mod.ASK_YOU})
 
     async def _tools_server(self, driven: DrivenSession) -> dict | None:
         """The MCP server that a session's program starts for the tools agentlens gives it, with a token for this run
@@ -3614,7 +3652,10 @@ class AgentlensApp(App):
             by = self.driven.get(lead())
             return await self._start_for(by, key) if by is not None else (False, "this goal's lead was closed")
 
-        return paused_mod.tools(paused, self._conversation_of, start)
+        goal = self.coordinator.goals.get(goal_id)
+        program = goal.program if goal is not None else providers.CLAUDE
+        return paused_mod.tools(paused, self._conversation_of, start, self._program_of(program),
+                                self._talk(lead, program, goal_id))
 
     def _engine(self, provider: str) -> Any:
         """What runs a session of a program besides Claude Code (agentlens.engines)."""
@@ -4118,14 +4159,14 @@ class AgentlensApp(App):
         return list(driven.events) if driven is not None else []
 
     async def _start_for(self, by: DrivenSession, key: str) -> tuple[bool, str]:
-        """Start a paused session for `by`'s Claude, which asked to message it, as a message naming it does:
+        """Start a paused session for `by`, whose model asked to message it, as a message naming it does:
         whether it could, with the name it runs under, or why not."""
         driven = self.driven.get(key)
         if driven is None:
             return False, "it was closed"
         await self._wake([driven], by)
         if not driven.connected:
-            return False, driven.detail or "Claude Code didn't start for it"
+            return False, driven.detail or f"{driven.engine.name} didn't start for it"
         return True, driven.known_as or driven.title
 
     def mentionable(self, key: str) -> list[Mention]:
@@ -4495,6 +4536,11 @@ class AgentlensApp(App):
         """The programs besides Claude Code whose sessions agentlens runs, as your settings have it."""
         return [p for p in self.config.others() if self.config.drives(p)]
 
+    def _leads(self) -> list[str]:
+        """The programs a goal's lead can run in, as your settings have it: Claude Code first, the one it is unless you
+        pick another."""
+        return [p for p in providers.PROVIDERS if self.config.drives(p) and not self.provider_of(p).missing(providers.LEAD)]
+
     def _viewed_machine(self) -> str:
         """The other machine whose space you're in, by name; empty in any other space, This PC's too."""
         return self.current_space.removeprefix(MACHINE_VIEW) if self.current_space.startswith(MACHINE_VIEW) else ""
@@ -4549,16 +4595,18 @@ class AgentlensApp(App):
                 return
             self.config.default_mode = result["mode"]
             if result["goal"]:
-                self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made))
+                self._keep_space_of(self.start_goal(result["cwd"], result["prompt"], result["mode"], made,
+                                                    program=result.get("provider") or providers.CLAUDE))
             else:
                 self._keep_space_of(self.open_driven(result["cwd"], prompt=result["prompt"], images=result["images"],
                                                      mode=result["mode"], model=result["model"],
                                                      provider=result.get("provider") or providers.CLAUDE))
 
-        both = self.config.coordinator and self.config.shows(providers.CLAUDE)
+        leads = self._leads()
+        both = self.config.coordinator and bool(leads)
         runs = [*([providers.CLAUDE] if self.config.shows(providers.CLAUDE) else []), *self._runs_others()]
         self.push_screen(NewSessionScreen(self._new_session_folder(), self.config.default_mode, space, goal=goal,
-                                          both=both, models=self.catalog.models, runs=runs), chosen)
+                                          both=both, models=self.catalog.models, runs=runs, leads=leads), chosen)
         self._check_claude_code()  # offered while the dialog is open, if it has a new model
 
     def _keep_space_of(self, driven: DrivenSession | None) -> None:
@@ -4578,21 +4626,22 @@ class AgentlensApp(App):
         if (name := self._viewed_machine()):
             self.notify("A goal's lead runs on this PC: pick This PC or a space, then start it.",
                         title=f"Not on {name}", timeout=6)
-        elif not self._needs_claude_code():
+        elif self._leads() or not self._needs_claude_code():
             self._new_dialog(goal=True)
 
     def start_goal(self, cwd: str, text: str, mode: str, space: str, *, title: str = "", note: str = "",
-                   by: str = "", focus: bool = True) -> DrivenSession | None:
+                   by: str = "", focus: bool = True, program: str = providers.CLAUDE) -> DrivenSession | None:
         """Start a goal's lead in a pane of its own, with your goal as its first message. `mode`: the
         permission mode its sessions start in; it changes nothing itself. `title`: what names the goal,
-        if not the text's first words. `note`, `by`: as send's, for a first message you didn't type."""
-        goal = self.coordinator.new_goal(cwd, space, mode, title or text)
-        return self.open_driven(cwd, prompt=text, mode="default", in_space=space, first_note=note, first_by=by,
+        if not the text's first words. `note`, `by`: as send's, for a first message you didn't type. `program`: what
+        the lead runs in, and its tasks unless you have one run in another."""
+        goal = self.coordinator.new_goal(cwd, space, mode, title or text, program)
+        return self.open_driven(cwd, prompt=text, mode="default", provider=program, in_space=space, first_note=note, first_by=by,
                                 focus=focus, title=goal.title, prepare=lambda driven: self._coordinate(driven, goal))
 
     def _hand_over(self, driven: DrivenSession, goal: str, plan: str) -> tuple[bool, str]:
         """A session agentlens runs hands the work planned in it to the coordinator, as you asked it to:
-        a goal, whose lead starts in a pane of its own as with G, with the plan as its first message.
+        a goal, whose lead starts in a pane of its own as with G, in the same program, with the plan as its first message.
         The session stays as it is. Whether it could, and what to tell its Claude."""
         if not goal or not plan:
             return False, "Give the goal in a line, and the plan."
@@ -4602,9 +4651,9 @@ class AgentlensApp(App):
         name = driven.title or "a session"
         space = self.space_of.get(driven.key, "")
         made = space in {s.name for s in self.config.spaces} and not self._named_after_a_repository(space)
-        lead = self.start_goal(driven.cwd, coordinator_mod.handover(goal, plan, name), driven.permission_mode,
-                               space if made else "", title=goal, note=coordinator_mod.HANDOVER_NOTE,
-                               by=coordinator_mod.HANDOVER, focus=False)
+        lead = self.start_goal(driven.cwd, coordinator_mod.handover(goal, plan, name, driven.engine.speaker), driven.permission_mode,
+                               space if made else "", title=goal, note=coordinator_mod.handover_note(driven.provider),
+                               by=coordinator_mod.HANDOVER, focus=False, program=driven.provider)
         if lead is None:
             return False, "agentlens couldn't start the coordinator's lead in this folder."
         called = coordinator_mod.short(goal)
@@ -4735,7 +4784,8 @@ class AgentlensApp(App):
         return driven.key if driven is not None else None
 
     def goal_programs(self) -> list[str]:
-        """The programs a goal's tasks can run in besides Claude Code: those you picked, of those agentlens runs."""
+        """The programs a goal's tasks can run in besides its lead's (Coordinator.others): those you picked, of those
+        agentlens runs."""
         return [p for p in self.config.goal_programs if self.config.drives(p)] if self.config.coordinator else []
 
     def _goal_task(self, key: str) -> bool:
@@ -4751,7 +4801,9 @@ class AgentlensApp(App):
 
     def _learn_models(self) -> None:
         """Ask the programs a goal's tasks can run in for their models, for a lead to pick from."""
-        for program in self.goal_programs():
+        led = [goal.program for goal_id, goal in self.coordinator.goals.items() if goal_id in self.coordinator.lead_keys]
+        for program in dict.fromkeys(p for p in (*self.goal_programs(), *led)
+                                     if p != providers.CLAUDE and self.config.drives(p)):
             self.run_worker(partial(self._read_models, program, self._reader(program)), thread=True, exclusive=True,
                             group=f"models-{program}")
 
@@ -6923,7 +6975,9 @@ class AgentlensApp(App):
         found = self.coordinator.role(driven.key)
         if found is None or found[1] is not None:
             return []
-        return coordinator_mod.lead_instructions(self.goal_mode(), self.goal_programs())
+        goal = found[0]
+        return [*([coordinator_mod.instructions(goal.program)] if goal.runtime else []),
+                *coordinator_mod.lead_instructions(self.goal_mode(), self.coordinator.others(goal), goal.program)]
 
     def decisions_on(self) -> bool:
         """Whether the decisions screen (b) is on: a setting that gives it cards is."""
@@ -7050,7 +7104,7 @@ class AgentlensApp(App):
             if lead is not None:
                 self.run_worker(lead.send(said), group="driven", exclusive=False)
             elif goal.lead_session_id:
-                lead = self.open_driven(goal.cwd, resume=goal.lead_session_id, prompt=said, focus=False)
+                lead = self.open_driven(goal.cwd, resume=goal.lead_session_id, prompt=said, focus=False, provider=goal.program)
             if lead is None:
                 self.notify(f"Its lead isn't open here, and couldn't be continued: History ({keys_mod.name('history')}) "
                             "has it.", title="Couldn't send that", timeout=6)

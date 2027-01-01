@@ -95,7 +95,8 @@ class Engine:
 
     async def may_run(self, session: DrivenSession, call: dict) -> str:
         """For a program that asks agentlens before each tool call through the link (agentlens.link, role "stop"), in a
-        session with always_yours: why it may not run, or empty if it may. One that's yours waits for your answer."""
+        session with always_yours or reads_only: why it may not run, or empty if it may. One that's yours waits for your
+        answer."""
         raise NotImplementedError
 
     async def interrupt(self, client: Any) -> None:

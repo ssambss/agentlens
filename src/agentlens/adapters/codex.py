@@ -30,9 +30,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agentlens import providers
+from agentlens import autopilot, coordinator, providers, session_tools
 from agentlens.adapters import Conversation, Reader, codex_programs
-from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, image_marks, short_path
+from agentlens.adapters.claude_transcripts import DETAIL_CHARS, EVENT_LIMIT, ask_you_event, image_marks, short_path
 from agentlens.model import (
     AWAY,
     MODEL,
@@ -499,7 +499,14 @@ def _take(item: dict, at: datetime, session: Session, feed: list[Event]) -> None
     if kind == "userMessage":
         body = _said(item.get("content"))
         session.human_prompts.append(at)
-        feed.append(Event(at, "you", _line(body), body))
+        # One agentlens sent there, which the conversation keeps with its note: whose it was, as in the pane.
+        if (piloted := autopilot.said_by_it(body)) is not None:
+            tag, body = AUTOPILOT, piloted
+        else:
+            tag, body = coordinator.said_by_it(body) or ("", body)
+        feed.append(Event(at, "you", _line(body), body, tag=tag))
+    elif (question := asked_you(item, at)) is not None:
+        feed.append(question)
     elif kind in ("agentMessage", "plan"):
         body = str(item.get("text") or "")
         if body.strip():
@@ -521,6 +528,19 @@ def _take(item: dict, at: datetime, session: Session, feed: list[Event]) -> None
         feed.append(Event(at, "tool", f"{name}: {what}" if what else name))
         if failed := _failed(item):
             feed.append(Event(at, "error", _line(failed), failed[:DETAIL_CHARS]))
+
+
+def asked_you(item: dict, at: datetime) -> Event | None:
+    """What a goal's lead asked you with its ask_you tool, as its question; None for anything else."""
+    if (item.get("type"), item.get("server"), item.get("tool")) != ("mcpToolCall", session_tools.OUTSIDE, coordinator.ASK_YOU):
+        return None
+    given = item.get("arguments")
+    if isinstance(given, str):
+        try:
+            given = json.loads(given)
+        except ValueError:
+            return None
+    return ask_you_event(at, given) if isinstance(given, dict) else None
 
 
 def _tool(item: dict, cwd: str) -> tuple[str, str] | None:

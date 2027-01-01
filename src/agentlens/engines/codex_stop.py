@@ -1,5 +1,6 @@
 """What has Codex stop for you before each push and the like, in a session that does a task handed over
-(DrivenSession.always_yours): a hook of agentlens's own that Codex runs before every tool, and a look at whether it's in
+(DrivenSession.always_yours), and what holds a goal's lead to agentlens's own tools (codex_reads): a hook of agentlens's
+own that Codex runs before every tool, and a look at whether it's in
 force. What's seen of Codex here was seen with 0.180.0-alpha.5.1 (tests/test_codex_hook.py, tests/test_codex_tasks.py).
 
 The hook asks the agentlens that runs the session (agentlens.link, "role": "stop"), which answers at once, or once you have.
@@ -75,32 +76,33 @@ async def _listed(client: Any, where: dict) -> list[dict]:
     return [hook for row in data or [] if isinstance(row, dict) for hook in row.get("hooks") or [] if isinstance(hook, dict)]
 
 
-def _ours(hooks: list[dict]) -> dict:
+def _ours(hooks: list[dict], not_sure: str) -> dict:
     """agentlens's own hook among those Codex lists: that very command, given as it started, for every tool."""
     found = [h for h in hooks if h.get("source") == "sessionFlags" and h.get("command") == command()
              and h.get("eventName") == "preToolUse" and not h.get("matcher") and not h.get("async")]
     if len(found) != 1 or not found[0].get("key") or not found[0].get("currentHash"):
-        raise CodexError(NOT_SURE.format(why="Codex doesn't list agentlens's hook."))
+        raise CodexError(not_sure.format(why="Codex doesn't list agentlens's hook."))
     return found[0]
 
 
-async def find(client: Any, cwd: str) -> dict:
+async def find(client: Any, cwd: str, not_sure: str = NOT_SURE) -> dict:
     """The hook as Codex lists it: its key and its hash."""
-    return _ours(await _listed(client, {"cwds": [cwd]}))
+    return _ours(await _listed(client, {"cwds": [cwd]}), not_sure)
 
 
-async def check(client: Any, where: dict) -> None:
+async def check(client: Any, where: dict, not_sure: str = NOT_SURE, commands: bool = True) -> None:
     """Raises, saying why, unless Codex says that the hook will run and nothing gets past it. `where`: what hooks/list takes,
-    the folder before there's a thread, or the thread."""
+    the folder before there's a thread, or the thread. `not_sure`: how that's said. `commands`: what it may run goes by
+    what a command says, which another hook can change, not by which tool it is."""
     hooks = await _listed(client, where)
-    ours = _ours(hooks)
+    ours = _ours(hooks, not_sure)
     if ours.get("trustStatus") != "trusted" or ours.get("enabled") is not True:
-        raise CodexError(NOT_SURE.format(why="Codex lists agentlens's hook, and wouldn't run it "
+        raise CodexError(not_sure.format(why="Codex lists agentlens's hook, and wouldn't run it "
                                              f"({ours.get('trustStatus')}, {'on' if ours.get('enabled') else 'off'})."))
     # Another that runs before a tool can change the command, and agentlens's is given it as it was.
     others = [h for h in hooks if h is not ours and h.get("eventName") == "preToolUse" and h.get("enabled") is not False
               and h.get("trustStatus") not in ("untrusted", "modified")]
-    if others:
+    if others and commands:
         named = ", ".join(dict.fromkeys(str(h.get("sourcePath") or h.get("source") or "somewhere") for h in others))
         raise CodexError(NOT_SURE.format(why=f"Codex has another hook that runs before its tools ({named}), and one can "
                                              "change a command after agentlens has looked at it. Turn it off in Codex, or "
@@ -108,4 +110,4 @@ async def check(client: Any, where: dict) -> None:
     features = (await client.request("experimentalFeature/list", {"limit": 500})).get("data") or []
     on = {f.get("name"): f.get("enabled") for f in features if isinstance(f, dict)}
     if on.get("hooks") is not True or on.get("unified_exec_tty") is not False:
-        raise CodexError(NOT_SURE.format(why="Codex doesn't say that its hooks are on and its terminals off."))
+        raise CodexError(not_sure.format(why="Codex doesn't say that its hooks are on and its terminals off."))

@@ -27,7 +27,7 @@ from typing import Any
 
 from agentlens import attention as attention_mod, autopilot as autopilot_mod
 from agentlens import decisions as decisions_mod
-from agentlens import engines, providers, usage
+from agentlens import engines, peers, providers, usage
 from agentlens.adapters.claude_transcripts import KEEP_PLANNING, image_marks
 from agentlens.background import BackgroundWork
 from agentlens.clipboard import PastedImage
@@ -273,6 +273,10 @@ class DrivenSession:
         # For one that does a task handed over (agentlens.workers): what a tool call would do that's yours to allow each
         # time, in words, empty for any other. Claude Code asks you then, whatever your permission rules allow.
         self.always_yours: Callable[[str, Any], str] | None = None
+        # For a goal's lead in another program than Claude Code (whose options_extra say it): held to agentlens's own tools,
+        # which only read and ask, or it isn't started. And those of them that end its turn.
+        self.reads_only = False
+        self.ends_turn: frozenset[str] = frozenset()
         # What it's told on top of Claude Code's system prompt (and the lead's instructions), each on its own: the
         # instructions of agentlens's settings that are on, such as decision cards. Read each time Claude Code
         # starts for it, so a setting changed meanwhile reaches it then.
@@ -435,7 +439,8 @@ class DrivenSession:
         shown = f"{image_marks(len(images))} {text}".strip()
         tag = by or ("queued" if busy else "")
         self.events.append(Event(now, "you", shown.splitlines()[0][:240], shown, tag=tag))
-        self._sent = self._in_turn = True
+        self._in_turn = True
+        self._sent = self._sent or by != peers.TAG  # another session's isn't ours: autopilot leaves that turn to you
         if not self.title and text and not text.startswith("/") and not by:
             self.title = text.splitlines()[0][:TITLE_CHARS]
         if self._client is None or starting:

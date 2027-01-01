@@ -47,6 +47,11 @@ agentlens runs is Codex's own: what you type into it goes to Codex, which sends 
 goal's lead writes for such a task go to OpenAI, through your own `codex`, and what the task's session writes to the lead
 goes to Claude. Neither gets the other's conversation. Off unless you turn it on.
 
+[A goal Codex leads](guide.md#a-goal-codex-leads): what the lead reads in your repository and what its tasks' sessions reply
+go to OpenAI, through your own `codex`, and nothing of it to Claude, unless you let it have tasks in Claude Code. Then what the
+lead writes for such a task goes to Anthropic, and what that task's session writes to the lead goes to OpenAI. Your Codex
+sessions can message each other, which stays with Codex.
+
 [Sessions asking another program](guide.md#sessions-asking-another-program): what a session writes to another program's
 session goes to that program's company, as what you type into it does, and the reply goes back to the first one's. Only
 those messages, only in the projects you list. The session brought in runs in the same folder and reads what it needs there.

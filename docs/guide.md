@@ -97,7 +97,7 @@ never shows a time.
 | `M` | [measures](#measures): whether agentlens takes work off you, the last 7 days next to the 7 before |
 | `b` | what your sessions wait on you to decide, as [decision cards](#decision-cards) to answer from the list, experimental |
 | `J` | the session's [journey](#journey): how its work changed the project and what its discussions came to, experimental |
-| `G` | start a goal that a lead Claude runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
+| `G` | start a goal that a lead Claude, or a lead Codex, runs across sessions: the [coordinator](#coordinator), experimental. `n` can start one too |
 
 Drag to select text and Ctrl+C copies it, over SSH too. Links open on click: web pages in
 your browser, file links like `[app.py:42](src/app.py#L42)` in your editor at that line.
@@ -558,7 +558,8 @@ autopilot's checks are as they were and nothing is learned; the rules stay in th
 
 Autopilot answers one session. The coordinator runs a goal across several. Turn it on in the
 settings, under Autopilot and goals. Then `G` asks for a folder and the goal, like `n` does, and
-starts a lead Claude in a pane of its own, in the space you're in:
+starts a lead Claude in a pane of its own, in the space you're in. [Codex can lead one
+too](#a-goal-codex-leads).
 
 1. The lead reads the repository and breaks the goal into tasks. Each task has a brief that a
    fresh session can act on, and says which tasks it waits for. The brief says what's wanted,
@@ -603,7 +604,8 @@ does when one knows or is changing something the goal depends on. It finds those
 paused here, reads what a paused one said, and starts it only to message it. The answer comes back
 to it as a message. It gives those sessions no work or go-aheads, since they aren't its own, and
 takes none from them. A goal's lead and its sessions go by the names the wall shows, for your
-other sessions to find them by. Codex sessions aren't among those it can message.
+other sessions to find them by. Codex sessions aren't among those it can message: a lead in Codex
+has those.
 
 Its pane rings when it asks you something, answers you, or the goal is done. When it passes
 what you said on to its sessions, starting one or messaging one, it waits on them instead, as
@@ -668,7 +670,7 @@ were.
 
 #### A goal's tasks in Codex
 
-The lead runs in Claude Code. Its tasks do too, unless you let them run in Codex as well: *Goal tasks in*, in the
+Where the lead runs in Claude Code, its tasks do too, unless you let them run in Codex as well: *Goal tasks in*, in the
 settings under Autopilot and goals, off until you pick it. agentlens has to run Codex's sessions
 ([Codex's sessions](#codexs-sessions), *Run here too*). Then tell the lead what you want there: "do the docs task in
 Codex", "in Codex, on gpt-6-luna". A goal can have both at once.
@@ -695,6 +697,42 @@ Codex", "in Codex, on gpt-6-luna". A goal can have both at once.
 
 Turning it off starts no more there. Those under way go on, with the stop. The setting is this PC's: Export leaves it
 out. A goal that has had a task started with the setting on isn't read by an agentlens from before it.
+
+#### A goal Codex leads
+
+While agentlens runs Codex's sessions ([Codex's sessions](#codexs-sessions), *Run here too*), `G` has *Led by Claude Code*
+and *Led by Codex*. It's Claude Code unless you pick, or Codex if you use only that. A Codex session you planned the work in
+can hand it to a coordinator too, as a Claude Code one can, and the lead is then Codex.
+
+The lead has the same board, limits and autopilot levels, and the goal looks the same on the wall. What differs:
+
+- **Its tasks run in Codex.** To let it have some in Claude Code, pick *Or in Claude Code, when you ask for it* beside *Led
+  by another* in the settings, under Autopilot and goals, and tell the lead which. The lead's messages to such a task go to
+  Anthropic then, and the lead gets only what the task's session writes to it. Each push, merge or pull request in any task
+  of this goal waits for you, in either program, on autonomous too.
+- **It can only read and ask.** It gets no shell and no way to change a file. It reads with tools of agentlens's own:
+  one reads a file, one searches and one lists files, in the goal's folder, its repository and that repository's worktrees,
+  and nowhere else. Your MCP servers, apps, Codex's web search and its subagents aren't there for it either, which a lead
+  Claude doesn't have to begin with.
+- **It messages your other Codex sessions**, not your Claude Code ones.
+- **Asking you ends its turn**, as it does a lead Claude's. Codex has no way for a tool to do that, so agentlens stops the turn
+  there. Codex's own record may say that you interrupted it; the lead is told that you didn't. What came for the lead at
+  that moment is sent again.
+
+What holds it to reading is agentlens, not Codex's read-only sandbox alone. Tried with the real Codex (0.180 alpha, in
+Windows), that sandbox let a push through: a rule of yours that allows a command has it run outside the sandbox. It doesn't
+hold MCP servers' and apps' tools either. So agentlens starts the lead's Codex with those parts switched off, over what your
+config says, and with a hook that refuses every tool but agentlens's own for that session. The sandbox is on as well. With a
+config and rules that allow everything, the lead's attempts to write a file, push and reach a web server all failed: by a
+shell, a patch, an MCP server's tool, a subagent, and a script, which is how the newest models call their tools. The same
+attempts by a Codex session without this got through.
+
+Before the lead is told anything, agentlens checks with Codex that all this is in force. If Codex doesn't say so, the lead
+isn't started and its pane says why. That can happen after an update to Codex. The checks were made with a scripted
+stand-in for the model and signed out, not with a real model on a plan. Signed out, Codex has none of your real apps, so
+those were seen to be switched off and refused, not tried one by one.
+
+It changes nothing in `~/.codex`. An agentlens from before this doesn't read a goal Codex leads, and still reads the others.
 
 ### Decision cards
 
@@ -1193,6 +1231,7 @@ runs](#codex-sessions-agentlens-runs)).
 | Type into it, stop its turn | Yes | No | Yes |
 | Answer its questions, permission prompts and plans | Yes | No | Yes |
 | Stop a task's push for you, whatever your rules allow | Yes | No | Yes |
+| Lead a goal, reading and asking only | Yes | No | Yes |
 | Hand it to the background and back | Yes | No | No |
 | Open it in its own program, in this terminal | Yes | No | No |
 | Sessions from your other machines | Yes | No | No |
@@ -1235,8 +1274,9 @@ the session here or answer it for you.
   apart: a model's name doesn't say which program has the session. Two sessions with the same id
   in the two programs stay two.
 - **Codex only** asks nothing of Claude Code: it needn't be installed. `n` starts a Codex session
-  while agentlens runs Codex's, and waits until you pick Claude Code again otherwise. `G` and the
-  Claude Code sessions agentlens ran last time wait until you pick it again.
+  while agentlens runs Codex's, and waits until you pick Claude Code again otherwise. So does `G`, whose
+  lead is then [Codex](#a-goal-codex-leads). The Claude Code sessions agentlens ran last time wait until
+  you pick it again.
 
 agentlens gets them from Codex's own program, through the interface it has for other programs
 (`codex app-server`), which Codex calls experimental. agentlens runs one of those in the background
@@ -1255,8 +1295,8 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
 
 - **Starting one.** `n` has *Runs in Claude Code* and *Runs in Codex*. A Codex session takes a
   folder and a first message: its model, approvals and sandbox are your Codex's own, as you set
-  them up for it, so the dialog has no mode or model for one. A goal's lead (`G`) runs in
-  Claude Code; [its tasks can run in Codex](#a-goals-tasks-in-codex).
+  them up for it, so the dialog has no mode or model for one. [A goal's lead](#a-goal-codex-leads)
+  (`G`) can run in Codex, and so can [its tasks](#a-goals-tasks-in-codex).
 - **Continuing one.** Type into its pane, on the wall or zoomed in: your message continues it here,
   in the same pane, with the conversation so far. Until you send one, agentlens only reads it and
   Codex keeps it. `o` continues one without a message, and in History an older one. Those
@@ -1274,9 +1314,12 @@ into it, `x` stops its turn, and what it asks you is answered in the pane.
   turn has no end saved, while a Codex that could be running it is open. Once agentlens continues
   it, the pane says once that the Codex app shows what happens here only once you open the chat
   there again: use one at a time.
-- **Your paused Codex sessions.** It can list those paused here and read the end of one's conversation, when you
-  refer to one, as Claude does [Claude Code's](#sessions-you-start-here). Never a Claude Code one's: that isn't
-  for Codex to read. Its tools for it come from a server Codex starts for that session alone, `agentlens_session`,
+- **Your other Codex sessions.** It can list those paused here, read the end of one's conversation, when you
+  refer to one, and start one to message it, as Claude does [Claude Code's](#sessions-you-start-here). Codex's
+  sessions can't message each other by themselves, so agentlens gives them that too: a session sees the others
+  running here and can message one, when you ask or when that one knows something its work depends on. The message
+  shows in the other's pane as from that session, not you, and autopilot leaves the turn it starts to you. Never a
+  Claude Code one: what's said there isn't for Codex to read. Its tools for it come from a server Codex starts for that session alone, `agentlens_session`,
   and your `~/.codex` stays as it is.
 - **Tasks.** With [tasks from other programs](handoffs.md) on, Codex can do them, as Claude Code does, if you
   pick it. Each push, merge or pull request in one waits for you, whatever your Codex's approvals and rules

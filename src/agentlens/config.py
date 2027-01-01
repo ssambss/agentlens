@@ -77,7 +77,8 @@ HEADER = """\
 #   when you ask it to (agentlens.exchange). Experimental. exchange_projects: the folders it's allowed in, each with
 #   what's in it; none, and it's allowed nowhere. This PC's alone, as handoffs are.
 # goal_programs: with the coordinator on, the programs a goal's tasks can run in besides Claude Code, for those you want
-#   there: [codex], with Codex in `drive`. None unless you pick one. This PC's alone, as handoffs are. Experimental.
+#   there: [codex], with Codex in `drive`. claude in it: a goal that Codex leads can have tasks in Claude Code too, which
+#   it can't otherwise. None unless you pick one. This PC's alone, as handoffs are. Experimental.
 # decision_cards: the sessions agentlens runs put each question to you as a card, which b lists to
 #   answer without opening the session. Experimental.
 # journey: the sessions agentlens runs say how their work changes the project, in blocks that J gathers for a session:
@@ -320,7 +321,7 @@ class Config:
     findings_and_advice: bool = False  # experimental: Report, Profile, Rules and Advice
     autopilot: str = "off"  # experimental: one of autopilot.LEVELS, for sessions without their own
     autopilot_learns: bool = False  # experimental: rules from the answers you mark wrong (agentlens.learned)
-    coordinator: bool = False  # experimental: G starts a goal that a lead Claude runs across sessions
+    coordinator: bool = False  # experimental: G starts a goal that a lead runs across sessions
     # Experimental: tasks handed over as briefs (agentlens.handoffs). Not in PORTABLE: taking tasks from other programs
     # is for you to turn on here, not for a file from somebody else.
     handoffs: bool = False
@@ -517,7 +518,7 @@ def parse(data: dict, path: Path | None = None) -> Config:
         handoff_turns=_days(data.get("handoff_turns"), defaults.handoff_turns),
         exchanges=bool(data.get("exchanges", defaults.exchanges)),
         exchange_projects=folders(data.get("exchange_projects")),
-        goal_programs=providers.drives(data.get("goal_programs")),
+        goal_programs=providers.listed(data.get("goal_programs")),
         goals_not_sessions=bool(data.get("goals_not_sessions", defaults.goals_not_sessions)),
         decision_cards=bool(data.get("decision_cards", defaults.decision_cards)),
         journey=bool(data.get("journey", defaults.journey)),
