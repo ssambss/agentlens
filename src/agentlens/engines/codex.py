@@ -286,7 +286,7 @@ class CodexEngine(Engine):
             params["developerInstructions"] = told
         if server := await s.tools_server():
             # For this session alone, beside the servers of your own config, on a new one and on one resumed (seen with
-            # 0.179). Its tools are agentlens's own, so none asks you first, as in Claude Code: unsaid, Codex asks for
+            # 0.180.0-alpha.5.1). Its tools are agentlens's own, so none asks you first, as in Claude Code: unsaid, Codex asks for
             # each call, or refuses it where your approvals are "never".
             params["config"] = {"mcp_servers": {session_tools.OUTSIDE: {
                 **server, "default_tools_approval_mode": "approve", "startup_timeout_sec": TOOLS_START_SECONDS,
