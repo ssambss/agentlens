@@ -58,7 +58,9 @@ yet shows the one Claude Code started it on. The effort is the one its newest re
 the one `/effort` set since. It's left out while Claude Code hasn't said it: before the first
 reply, after `/model`, `/clear` or `/effort auto` until the next one, and in sessions from
 versions that don't record it. agentlens never fills it in from your settings. Subagents
-have their own context windows, not counted here.
+have their own context windows, not counted here. Another program's sessions show the
+window that program reports. If it gives only the tokens in use, you see those and no
+percentage (`42K context`).
 
 When a session starts needing you, you get a notification and a terminal bell. Its Open
 button, or `j` from anywhere, takes you there; `j` again goes to the next one.

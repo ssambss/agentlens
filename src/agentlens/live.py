@@ -129,7 +129,7 @@ class LiveSession:
     job_id: str = ""  # the short id `claude agents` lists for a background session; stop and attach take it
     changes: list[FileChange] = field(default_factory=list)  # files it changed, most recent first
     context_tokens: int | None = None  # how full its context window is, when a model call has said
-    context_window: int = 0  # how many tokens that window holds
+    context_window: int = 0  # how many tokens that window holds; 0: not known
     model: str = ""  # the model it runs on: the one that gave its newest reply, as Claude Code names it
     effort: str = ""  # its thinking effort, as its program reports it ("xhigh"); empty: not known
     effort_at: datetime | None = None  # when it was reported
@@ -156,9 +156,16 @@ class LiveSession:
             return None
         return min(1.0, self.context_tokens / self.context_window)
 
+    @property
+    def context_said(self) -> str:
+        """That in a word: "42%", or the tokens in it, "42K", where its program doesn't say how many it holds."""
+        if (fill := self.context_fill) is not None:
+            return f"{fill:.0%}"
+        return "" if self.context_tokens is None else token_count(self.context_tokens)
+
 
 def context_window(model: str, tokens: int = 0) -> int:
-    """How many tokens a model's context window holds. A context already past 200K is in a 1M one,
+    """How many tokens a Claude model's context window holds, in Claude Code. A context already past 200K is in a 1M one,
     whatever the name says."""
     if "[1m]" in model.lower() or tokens > SMALL_WINDOW:
         return LARGE_WINDOW
@@ -377,7 +384,9 @@ def set_context(live: LiveSession, session: Session | None) -> None:
     run = session.main if session else None
     if run is not None and run.context_tokens is not None:
         live.context_tokens = run.context_tokens
-        live.context_window = run.context_window or context_window(run.context_model, run.context_tokens)
+        live.context_window = run.context_window
+        if not run.context_window and live.provider == providers.CLAUDE:  # it doesn't say; another's isn't guessed
+            live.context_window = context_window(run.context_model, run.context_tokens)
     if run is not None and not live.model:  # one agentlens runs knows its own, newer than the transcript's
         live.model = run.last_model
     # One agentlens runs hears only some changes of effort itself, so the newest report counts, whoever has it.
@@ -458,7 +467,6 @@ def render(sessions: list[LiveSession], now: datetime, shown: Sequence[str] = (p
     table.add_column("now", no_wrap=True)
     table.add_column("context", justify="right", no_wrap=True)
     for s in sessions:
-        fill = s.context_fill
         table.add_row(
             Text(f" {s.state} ", style=STATE_STYLE[s.state]),
             ago(now - s.since) if s.since else "",
@@ -467,7 +475,7 @@ def render(sessions: list[LiveSession], now: datetime, shown: Sequence[str] = (p
             s.project,
             s.title,
             s.detail,
-            "" if fill is None else f"{fill:.0%}",
+            s.context_said,
         )
         for sub in s.subagents:
             last = f"last {sub.last_tool} " if sub.last_tool else "active "

@@ -546,10 +546,10 @@ class SessionPane(Vertical, can_focus=True):
         elif driven is not None and (pilot := pilot_label(driven)):
             subtitle.append(" · ")
             subtitle.append(pilot, style=app.palette.notice)
-        fill = data.context_fill
-        if fill is not None and (not quiet or fill >= usage_mod.WARN_AT):  # in the border's colour until it's nearly full
+        fill = data.context_fill or 0.0
+        if data.context_said and (not quiet or fill >= usage_mod.WARN_AT):  # in the border's colour until it's nearly full
             subtitle.append(" · ")
-            subtitle.append(f"{fill:.0%} context",
+            subtitle.append(f"{data.context_said} context",
                             style=usage_mod.fill_color(fill, app.meter_colors) if fill >= usage_mod.WARN_AT else "")
         if quiet and subtitle.plain.startswith(" · "):  # its state is above its box
             subtitle = subtitle[3:]
@@ -917,8 +917,11 @@ class ChangedFiles(OptionList):
 
 
 def context_meter(data: LiveSession, colors: tuple[str, str, str], width: int = 8) -> Text:
-    """How full a session's context window is: `Context ███▍░░░░ 42% 420K of 1M`."""
-    fill = data.context_fill or 0.0
+    """How full a session's context window is: `Context ███▍░░░░ 42% 420K of 1M`, or `Context 420K` where its program
+    doesn't say how many it holds."""
+    fill = data.context_fill
+    if fill is None:
+        return Text.assemble(("Context ", "dim"), (data.context_said, "bold"))
     color = usage_mod.fill_color(fill, colors)
     filled, empty = usage_mod.bar(fill, width)
     return Text.assemble(("Context ", "dim"), (filled, color), (empty, "dim"),
@@ -933,7 +936,7 @@ def model_and_context(data: LiveSession, colors: tuple[str, str, str]) -> Text:
     if data.model:
         effort = f" · {data.effort}" if data.effort else ""
         parts.append(Text.assemble(("Model ", "dim"), (model_name(data.model), "bold"), effort))
-    if data.context_fill is not None:
+    if data.context_said:
         parts.append(context_meter(data, colors))
     return Text("   ").join(parts)
 
@@ -3917,6 +3920,7 @@ class AgentlensApp(App):
                 live.main_spans = read.main_spans
                 if live.context_tokens is None:  # it says once it runs: until then, as saved
                     live.context_tokens, live.context_window = read.context_tokens, read.context_window
+                live.context_window = live.context_window or read.context_window
             return live
         tail = self._driven_tails.get(driven.session_id or "")
         live.subagents, live.past_subagents = subagent_lists(tail, now)

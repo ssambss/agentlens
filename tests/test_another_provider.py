@@ -41,6 +41,7 @@ OTHER = "other"
 class OtherReader(Reader):
     made: list = []
     cwd = "D:\\work\\demo"
+    context = (30, 120)  # the tokens in it, and how many it holds
 
     def __init__(self, program):
         self.program, self.closed, self.error = program, False, ""
@@ -48,7 +49,8 @@ class OtherReader(Reader):
 
     def _reading(self) -> Reading:
         now = datetime.now(timezone.utc)
-        main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now, context_tokens=30, context_window=120)
+        main = AgentRun("main", "main", "", False, now - timedelta(hours=1), now,
+                        context_tokens=self.context[0], context_window=self.context[1])
         helper = AgentRun("h-1", "helper", "Time it", False, now - timedelta(minutes=9), now, finished=True)
         session = Session(providers.key(OTHER, "s-1"), "demo", "Tune the parser", "cli", "1", main,
                           cwd=self.cwd, provider=OTHER, subagents=[helper])
@@ -348,6 +350,24 @@ def test_you_pick_its_mode_and_model_and_it_has_its_commands_context_and_subagen
         (driven,) = app.driven.values()
         assert (driven.permission_mode, driven.model) == ("o-look", "o-2") and app.config.mode_for(OTHER) == "o-look"
         assert [c.name for c in app.command_catalog(driven.key).commands if not c.local] == ["tune"]
+
+    run_app(app, steps)
+
+
+def test_a_window_it_doesnt_give_the_size_of_is_never_taken_for_claudes(projects, monkeypatch):
+    monkeypatch.setattr(OtherReader, "context", (42_000, 0))
+    app = app_with(projects, ["claude", OTHER])
+
+    async def steps(app, pilot):
+        await until(pilot, lambda: "other-s-1" in app.sessions)
+        live = app.sessions["other-s-1"]
+        assert (live.context_tokens, live.context_window, live.context_fill) == (42_000, 0, None)
+        pane = next(p for p in app.query(SessionPane) if p.session_id == "other-s-1")
+        await until(pilot, lambda: pane._shown["subtitle"].plain.endswith(" · 42K context"))
+        pane.focus()
+        await pilot.press("enter")
+        await until(pilot, lambda: bool(app.screen.query("#zoom-context")))
+        await until(pilot, lambda: app.screen.query_one("#zoom-context", Static).content.plain.endswith("Context 42K"))
 
     run_app(app, steps)
 
