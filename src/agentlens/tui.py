@@ -3291,7 +3291,7 @@ class AgentlensApp(App):
         self._repaint()
 
     def _repaint(self) -> None:
-        for pane in self.query(SessionPane):
+        for pane in self._wall_panes():
             pane.paint(force=True)
         for screen in self.screen_stack:  # also under a dialog, like the settings screen
             if isinstance(screen, ZoomScreen) and screen.session_id in self.sessions:
@@ -3438,7 +3438,7 @@ class AgentlensApp(App):
         sessions.sort(key=lambda s: (s.started or now, s.name))
         self.space_of = {s.session_id: self._space_for(s) for s in sessions}
         grid = self.query_one("#grid", Grid)
-        panes = {pane.session_id: pane for pane in grid.query(SessionPane)}
+        panes = {pane.session_id: pane for pane in self._wall_panes()}
         current = {s.session_id for s in sessions}
         # A pane with a box for one you can type into, without for the others. Another machine's session can
         # stop being one its agentlens runs, under the same key: its pane goes, and one without a box comes.
@@ -4100,7 +4100,7 @@ class AgentlensApp(App):
         return live
 
     def _focus_key(self, key: str) -> None:
-        for pane in self.query(SessionPane):
+        for pane in self._wall_panes():
             if pane.session_id == key:
                 pane.focus()
                 self.enlarge(key)
@@ -4149,7 +4149,7 @@ class AgentlensApp(App):
         for key in keys:
             self._painted[key] = clock
         now = datetime.now(timezone.utc)
-        panes = {p.session_id: p for p in self.query(SessionPane)}
+        panes = {p.session_id: p for p in self._wall_panes()}
         for key in keys:
             driven = self.driven.get(key)
             if driven is None:
@@ -4365,10 +4365,10 @@ class AgentlensApp(App):
                     title="Not sent", severity="warning", timeout=6)
 
     def _repaint_pane(self, key: str) -> None:
+        for pane in self._wall_panes():
+            if pane.session_id == key:
+                pane.paint()
         for screen in self.screen_stack:
-            for pane in screen.query(SessionPane):
-                if pane.session_id == key:
-                    pane.paint()
             if isinstance(screen, ZoomScreen) and screen.session_id == key and key in self.sessions:
                 screen.show(self.sessions[key], datetime.now(timezone.utc))
 
@@ -5778,7 +5778,7 @@ class AgentlensApp(App):
             driven.quiet_alerts = self.quiet()
         if not self.quiet():
             self._leave_front()
-        for pane in self.screen_stack[0].query(SessionPane):
+        for pane in self._wall_panes():
             pane.paint()  # what counts as needing you has changed
         self._schedule_batch()
         self._batch_check()
@@ -5995,7 +5995,7 @@ class AgentlensApp(App):
         if not self.unread(s):
             return
         self.read.mark(s.session_id, s.since)
-        for pane in self.screen_stack[0].query(SessionPane):  # the wall's, also from a zoom
+        for pane in self._wall_panes():  # the wall's, also from a zoom
             if pane.session_id == s.session_id:
                 pane.paint()
         self.call_later(self._show_read)  # once a refresh under way has the wall's sessions in
@@ -6243,7 +6243,7 @@ class AgentlensApp(App):
                 and (not self.only_working or s.state in AT_WORK) and self.on_wall(session_id))
 
     def _apply_visibility(self) -> None:
-        for pane in self.query_one("#grid", Grid).query(SessionPane):
+        for pane in self._wall_panes():
             pane.display = self._shows(pane.session_id)
         self._layout()
         self._summary()
@@ -6330,7 +6330,7 @@ class AgentlensApp(App):
             label.update(where)  # its width follows it
             label.display = bool(where)
         grid = self.query_one("#grid", Grid)
-        empty = list(grid.query("#empty"))
+        empty = [child for child in grid.children if child.id == "empty"]
         visible = self._visible_panes()
         if not visible:
             spaces = f"{keys_mod.name('space-prev')} and {keys_mod.name('space-next')} switch spaces"
@@ -6370,8 +6370,18 @@ class AgentlensApp(App):
 
     # Layout and navigation ----------------------------------------------------------------
 
+    def _wall_panes(self) -> list[SessionPane]:
+        """Every pane on the wall, in its order, those that don't show too, and also while a zoom or a dialog is on top.
+        They're the grid's own children: a query goes through all that's in them as well, by the rules for CSS, and
+        this runs several times for each redraw. None once agentlens is closing and the wall is gone."""
+        try:
+            grid = self.query_one("#grid", Grid)  # the app's own: the wall's screen, whichever is on top
+        except NoMatches:
+            return []
+        return [child for child in grid.children if isinstance(child, SessionPane)]
+
     def _visible_panes(self) -> list[SessionPane]:
-        return [p for p in self.query_one("#grid", Grid).query(SessionPane) if p.display]
+        return [p for p in self._wall_panes() if p.display]
 
     def usual_model(self) -> str | None:
         """The model most sessions here run on, which a quieter wall leaves unsaid."""
@@ -6733,7 +6743,7 @@ class AgentlensApp(App):
             self._focus_opened(machine)
             return
         hidden = set(self.config.hidden_sessions)
-        shown = {p.session_id: p for p in self.query(SessionPane)}
+        shown = {p.session_id: p for p in self._wall_panes()}
         for key in keys:
             live = machine.sessions.get(key)
             if live is None or key in hidden or key not in self.sessions:
@@ -7538,8 +7548,9 @@ class AgentlensApp(App):
             self._learn_models()
         self._update_sidebar()
         self._apply_visibility()
-        for pane in self.query(DrivenPane):
-            pane.paint_tasks()
+        for pane in self._wall_panes():
+            if isinstance(pane, DrivenPane):
+                pane.paint_tasks()
         self.cards_changed()
 
     def _task_needs_you(self, key: str) -> bool:
