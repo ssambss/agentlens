@@ -16,7 +16,7 @@ from __future__ import annotations
 from functools import lru_cache
 from time import monotonic
 
-from rich.console import Console, ConsoleOptions, RenderableType
+from rich.console import Console, ConsoleOptions, Group, RenderableType
 from rich.segment import Segment
 from rich.style import Style
 from textual import events
@@ -28,7 +28,7 @@ from textual.style import Style as VisualStyle
 from textual.timer import Timer
 from textual.widget import Widget
 
-from agentlens.feed import FRAME
+from agentlens.feed import FRAME, Rendered
 
 GAP = ""  # stands in for a frame cell in the copy text, so offsets still line up
 QUICK = 0.01  # seconds: text that re-wraps faster than this does so as you drag the window edge
@@ -42,7 +42,14 @@ def flatten(renderable: RenderableType, width: int, console: Console,
     The lines are plain segments, made into strips only as they're drawn. A Textual Strip
     carries seven caches of its own, and a streaming conversation is laid out again many times
     a second: kept as strips, its lines were most of what the garbage collector went over,
-    and its full sweeps held up the keys you typed."""
+    and its full sweeps held up the keys you typed.
+
+    A conversation is laid out a block at a time, and a block only once: with a long one, laying
+    out all of it again was most of the time a message you sent took to show."""
+    if isinstance(renderable, Group):
+        parts = [part.once(width, lambda inner: flatten(inner, width, console, options)) if isinstance(part, Rendered)
+                 else flatten(part, width, console, options) for part in renderable.renderables]
+        return [line for lines, _ in parts for line in lines], "\n".join(copy for lines, copy in parts if lines)
     rendered = console.render_lines(renderable, options.update_width(width).update(height=None, highlight=False),
                                     pad=False)
     lines: list[list[Segment]] = []

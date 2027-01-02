@@ -232,6 +232,7 @@ class DrivenSession:
         self._naming: asyncio.Task | None = None  # asking Claude Code for its title
         self._renaming: asyncio.Task | None = None  # a resumed session taking its name back
         self._connecting: asyncio.Future | None = None  # its program starting: a message waits for it
+        self.just_said = False  # your message was just added to it: the wall shows that without waiting for its next batch
         self._stopping: asyncio.Future | None = None  # Claude Code shutting down under it, once it stopped
         self._stderr: deque[str] = deque(maxlen=STDERR_LINES)
         self.autopilot = autopilot  # one of autopilot.LEVELS
@@ -431,8 +432,18 @@ class DrivenSession:
         text = text.strip()
         if self._stopping is not None:
             # Its program stopped and is still shutting down: once it has, the session is paused, and this starts
-            # it again. Sent meanwhile, it went nowhere.
+            # it again. Sent meanwhile, it went nowhere. It shows while it waits, and then goes after what's said
+            # of the program stopping.
+            waits = Event(datetime.now(timezone.utc), "you", text.splitlines()[0][:240], text,
+                          tag=AUTOPILOT if by_autopilot else by) if text else None
+            if waits is not None:
+                self.events.append(waits)
+                self.just_said = not waits.tag
+                self.on_change(self)
             await asyncio.shield(self._stopping)
+            if waits is not None:
+                self.events = [e for e in self.events if e is not waits]
+                self.on_change(self)
         starting = self._connecting is not None and not self._connecting.done()
         given = images
         images = [] if text.startswith("/") else self.images if given is None else given  # a command leaves them
@@ -453,6 +464,7 @@ class DrivenSession:
         shown = f"{image_marks(len(images))} {text}".strip()
         tag = by or ("queued" if busy else "")
         self.events.append(Event(now, "you", shown.splitlines()[0][:240], shown, tag=tag))
+        self.just_said = not by  # yours
         self._in_turn = True
         self._sent = self._sent or by != peers.TAG  # another session's isn't ours: autopilot leaves that turn to you
         if not self.title and text and not text.startswith("/") and not by:
@@ -472,6 +484,8 @@ class DrivenSession:
         if first is not None:
             if not busy:
                 self._set(WORKING, "starting the sessions it names…")
+            else:
+                self.on_change(self)
             await first
             if self._client is None:
                 return  # closed meanwhile

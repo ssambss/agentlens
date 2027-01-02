@@ -42,7 +42,7 @@ from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.driver import Driver
-from textual.geometry import Size
+from textual.geometry import Region, Size
 from textual.reactive import Reactive
 from textual.markup import escape
 from textual.notifications import Notification, Notify
@@ -405,6 +405,26 @@ class Feed(VerticalScroll, can_focus=False):
     selected and copied, and its links clicked."""
 
     _pending: RenderableType | None = None
+    _room: Size | None = None  # the size it's being laid out at, until Textual has told it
+
+    def _get_scrollable_region(self, region: Region) -> Region:
+        self._room = region.size
+        return super()._get_scrollable_region(region)
+
+    def _size_updated(self, size: Size, virtual_size: Size, container_size: Size, layout: bool = True) -> bool:
+        self._room = None
+        return super()._size_updated(size, virtual_size, container_size, layout)
+
+    @property
+    def container_size(self) -> Size:
+        """Textual keeps an anchored feed at its end by this, as it was before the layout under way. As you sent a
+        message, the line above the box came and made the feed shorter, and your message was under its edge for a frame."""
+        return self._room or super().container_size
+
+    def to_end(self) -> None:
+        """Back to the end, following it again, wherever you've scrolled."""
+        self._anchor_released = False
+        self.anchor()
 
     def compose(self) -> ComposeResult:
         yield Selectable(classes="feed-body")  # the anchor keeps it at the end, in the same frame
@@ -2791,6 +2811,7 @@ class AgentlensApp(App):
         self.driven: dict[str, DrivenSession] = {}  # sessions agentlens runs itself, by pane key
         self.driven_space: dict[str, str] = {}  # space a driven session was started in
         self._dirty: set[str] = set()
+        self._at_once: set[str] = set()  # those to show without waiting for the next batch
         self._monitored: list[LiveSession] = []
         # Transcript tails of the sessions agentlens runs, by session id: their subagents and changed files.
         self._driven_tails: dict[str, Session | None] = {}
@@ -4209,7 +4230,11 @@ class AgentlensApp(App):
                 self.enlarge(key)
 
     def _driven_changed(self, driven: DrivenSession) -> None:
-        self._mark_dirty(driven.key)
+        if driven.just_said:
+            driven.just_said = False
+            self._show_now(driven.key)
+        else:
+            self._mark_dirty(driven.key)
         if driven.state == FAILED:
             self.call_later(self.exchanges.left, driven.key, "couldn't start")
         if driven.state == FAILED and self._handed_over(driven.key):
@@ -4226,6 +4251,20 @@ class AgentlensApp(App):
         if self._flush_timer is None:
             wait = max(0.001, self._last_flush + FLUSH_SECONDS - time.monotonic())  # Textual's timers need > 0
             self._flush_timer = self.set_timer(wait, self._flush_when_due)
+
+    def _show_now(self, key: str) -> None:
+        """Show what you just did in a session agentlens runs, a message or an answer, without waiting for the next
+        batch. Only that session: the others streaming are in the batch."""
+        self._dirty.add(key)
+        if not self._at_once:
+            self.call_next(self._flush_at_once)
+        self._at_once.add(key)
+
+    def _flush_at_once(self) -> None:
+        keys, self._at_once = self._at_once & self._dirty, set()
+        if keys and self.is_running:
+            self._dirty -= keys
+            self._paint_driven(keys, time.monotonic())
 
     def _flush_when_due(self) -> None:
         self._flush_timer = None
@@ -4249,6 +4288,10 @@ class AgentlensApp(App):
         self._dirty -= keys
         if self._dirty:
             self._flush_timer = self.set_timer(FLUSH_SECONDS, self._flush_when_due)
+        self._paint_driven(keys, clock)
+
+    def _paint_driven(self, keys: set[str], clock: float) -> None:
+        """Show these sessions as they are now, wherever they're on screen."""
         for key in keys:
             self._painted[key] = clock
         now = datetime.now(timezone.utc)
@@ -4376,7 +4419,7 @@ class AgentlensApp(App):
             return
         if self._answer(driven, number):
             self.action_compose()  # type what should change; Enter sends it
-        self._mark_dirty(key)
+        self._show_now(key)
 
     @staticmethod
     def _answer(driven: DrivenSession, number: int) -> bool:
@@ -4416,6 +4459,7 @@ class AgentlensApp(App):
                 else:
                     self._close_driven(driven)
             return
+        self._to_end(key)
         if isinstance(driven, RemoteDriven):
             images = [] if text.strip().startswith("/") or p is not None else list(driven.images)
             if p is None and not (text.strip() or images):
@@ -4435,7 +4479,18 @@ class AgentlensApp(App):
                 self._give_back(key, text)
                 return
         self._submit(driven, text)
-        self._mark_dirty(key)
+        self._show_now(key)
+
+    def _to_end(self, key: str) -> None:
+        """The end of its conversation, where what you send shows, if you had scrolled up or selected text in it: a
+        conversation keeps still under a selection."""
+        for composer in self.screen.query(Composer):
+            if composer.key == key:
+                whole = self.screen if isinstance(self.screen, ZoomScreen) else composer.parent
+                for feed in whole.query(Feed):
+                    if any(text.text_selection is not None for text in feed.query(Selectable)):
+                        self.screen.clear_selection()
+                    feed.to_end()
 
     def _give_back(self, key: str, text: str) -> None:
         """What you typed, in its box again: it couldn't be sent."""

@@ -57,11 +57,12 @@ class Rendered:
     here renders the same at a given width whatever the height, which is what makes this safe.
     """
 
-    __slots__ = ("renderable", "_renders")
+    __slots__ = ("renderable", "_renders", "_laid_out")
 
     def __init__(self, renderable: RenderableType) -> None:
         self.renderable = renderable
         self._renders: dict[tuple, list[Segment]] = {}
+        self._laid_out: dict[int, tuple] = {}
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         key = (options.max_width, options.justify, options.overflow, options.no_wrap, options.ascii_only,
@@ -72,6 +73,14 @@ class Rendered:
                 self._renders.clear()
             segments = self._renders[key] = list(console.render(self.renderable, options))
         return segments
+
+    def once(self, width: int, lay_out: Callable[[RenderableType], tuple]) -> tuple:
+        """What `lay_out` makes of it at this width, kept as long as it is (see selectable.flatten)."""
+        if width not in self._laid_out:
+            if len(self._laid_out) >= WIDTHS_KEPT:
+                self._laid_out.clear()
+            self._laid_out[width] = lay_out(self.renderable)
+        return self._laid_out[width]
 
     def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
         return Measurement.get(console, options, self.renderable)
