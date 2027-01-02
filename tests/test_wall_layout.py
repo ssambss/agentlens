@@ -431,3 +431,46 @@ def test_with_an_arrow_held_down_the_wall_follows_and_i_still_finds_the_box(proj
         await until(pilot, lambda: pane(app, next(d for d in sessions if d.key == last)).size.height > 5)
 
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_opening_a_session_shows_its_conversation_in_the_first_frame_and_its_box_has_the_keys(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        d = sessions[1]
+        frames, paint = [], ZoomScreen._compositor_refresh
+
+        def painted(screen):
+            paint(screen)
+            if screen._filled and not screen._filling:
+                frames.append((shown(app), app.focused))
+        monkeypatch.setattr(ZoomScreen, "_compositor_refresh", painted)
+        app._focus_key(d.key)
+        await pilot.press("enter")
+        await until(pilot, lambda: frames)
+        assert "Added the box. It stays signed in for 30 days." in frames[0][0]
+        assert frames[0][1].has_class("composer-input") and frames[0][1].screen is app.screen
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_a_long_conversation_shows_its_end_first_and_then_all_of_it(projects, tmp_path, monkeypatch):
+    monkeypatch.setattr("agentlens.tui.ZOOM_FIRST", 3)
+    monkeypatch.setitem(SCRIPTS, "write the guide", [
+        *(m for i in range(30) for m in (text(f"Part {i}.\n\n" + "\n\n".join(f"Line {i}-{n}" for n in range(12))),)), done()])
+
+    async def steps(app, pilot, sessions):
+        d = sessions[2]
+        first, whole = [], ZoomScreen._show_whole
+
+        def show_whole(screen):
+            first.append((screen.query_one("#zoom-main .feed-body").text, shown(app)))
+            whole(screen)
+        monkeypatch.setattr(ZoomScreen, "_show_whole", show_whole)
+        app._focus_key(d.key)
+        await pilot.press("enter")
+        await until(pilot, lambda: first and "Part 0." in app.screen.query_one("#zoom-main .feed-body").text)
+        await pilot.pause(0.1)
+        main = app.screen.query_one("#zoom-main")
+        assert "Line 29-11" in first[0][1] and "Line 29-11" in shown(app)  # still at its end
+        assert main.scroll_y == main.max_scroll_y > 0
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)

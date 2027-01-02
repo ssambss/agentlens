@@ -62,7 +62,7 @@ from agentlens import autopilot as autopilot_mod, coordinator as coordinator_mod
 from agentlens import batching, decisions as decisions_mod, goal_wall as goal_wall_mod, handoffs as handoffs_mod
 from agentlens import handoff_cards as handoff_cards_mod, workers as workers_mod
 from agentlens import config as config_mod, crash, version as version_mod
-from agentlens import wall_layout
+from agentlens import tidying, wall_layout
 from agentlens import editor as editor_mod, keys as keys_mod, preferences, settings_file, terminal, timings
 from agentlens import budget as budget_mod, paused as paused_mod, usage as usage_mod
 from agentlens import adaptations as adaptations_mod, engines as engines_mod, learned as learned_mod, noticing
@@ -192,6 +192,8 @@ STATE_COLOR = {
 }
 READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn't
 HOLD_CLICK = 0.5  # seconds a quieter wall's panes stay where they are after a click: time for a second one
+ZOOM_BLOCKS = 200  # how much of a conversation a zoomed-in session has: messages, and runs of tool calls
+ZOOM_FIRST = 12  # and in its first frame, the end of it: laying out a long one takes longer than all the rest
 HELD_KEY = 0.08  # seconds: keys that come closer than this are one held down; how often the wall follows it, too
 HOLD_DRAG = 10.0  # and while the button is down, as you select text
 METER_LEAVES = 16  # columns of its line the usage meter leaves for what else is there, in a narrow terminal
@@ -1007,6 +1009,50 @@ class ZoomScreen(QuietFocusScreen):
         self._context_text: Text | None = None
         self._subs_key: tuple | None = None
         self._runs_in = ""  # the session's provider, kept for once it's off the wall
+        self._filled = False  # the first layout is done, with the conversation in it
+        self._filling = False  # it's being done: nothing to paint yet
+        self._whole = False  # all of the conversation is laid out, not only its end
+
+    def _on_screen_resume(self, event: events.ScreenResume) -> None:
+        if not self._filled:
+            event.refresh_styles = False  # everything on it was styled just now, as it was put there
+
+    def _refresh_layout(self, size: Size | None = None, scroll: bool = False) -> None:
+        """The first time, the conversation is laid out at the width it gets, and the box has the keys, before
+        anything is painted. Otherwise each came a layout and a frame later: you saw it empty first, and what you
+        typed right away missed the box."""
+        if not self._filled and self.query("#zoom-main .feed-body"):
+            self._filled = self._filling = True
+            try:
+                super()._refresh_layout(size, scroll)
+                for text in self.query(Selectable):
+                    text.fit()
+                main = self.query_one("#zoom-main", ZoomFeed)
+                if len(main.query_one(".feed-body", Selectable).text.splitlines()) < main.size.height:
+                    self._show_whole()  # its end doesn't fill the screen
+                else:
+                    self.call_after_refresh(self._show_whole)
+                for composer in self.query("#zoom-composer .composer-input"):
+                    self._show_box()
+                    if not composer.disabled:
+                        self.set_focus(composer, scroll_visible=False)
+                for widget in self.walk_children(Widget):
+                    widget._check_refresh()  # Textual does this when it's next idle: the sizes kept until now go
+            finally:
+                self._filling = False
+        super()._refresh_layout(size, scroll)
+
+    def _show_whole(self) -> None:
+        """All of the conversation, above the end of it that showed first."""
+        session = self.app.sessions.get(self.session_id)  # type: ignore[attr-defined]
+        self._whole = True
+        if session is not None and self.is_attached:
+            self.show(session, datetime.now(timezone.utc))
+            self.query_one("#zoom-main .feed-body", Selectable).fit()
+
+    def _compositor_refresh(self) -> None:
+        if self._filled and not self._filling:  # before that, its parts are still being put there
+            super()._compositor_refresh()
 
     @property
     def provider(self) -> str:
@@ -1103,7 +1149,7 @@ class ZoomScreen(QuietFocusScreen):
             meter.update(context, layout=relayout)
         last = data.feed[-1].at if data.feed else None
         key = (len(data.feed), last, sum(1 for e in data.feed if e.tag), app.view_mode, app.config.show_tools,
-               app.config.show_times, app.palette)
+               app.config.show_times, app.palette, self._whole)
         if key != self._key:
             self._key = key
             events = visible_events(data.feed, app.config.show_tools)
@@ -1111,7 +1157,7 @@ class ZoomScreen(QuietFocusScreen):
                 main.show(activity_log(events, app.palette, show_times=app.config.show_times, limit=300))
             else:
                 main.show(conversation(events, app.palette, full=True, show_times=app.config.show_times,
-                                       max_blocks=200, speaker=runs_in.speaker))
+                                       max_blocks=ZOOM_BLOCKS if self._whole else ZOOM_FIRST, speaker=runs_in.speaker))
         self._show_changes(data, app.config.show_times)
         agents = [*data.subagents, *data.past_subagents]
         running = any(a.running for a in agents)  # only then does the map move with the clock
@@ -2673,6 +2719,8 @@ class AgentlensApp(App):
         self._wall_timer = None
         self.key_held = False  # the last key came so soon after the one before that it's held down
         self._key_at = 0.0  # when it was pressed
+        self._busy_at = 0.0  # when you last did anything here, the mouse too
+        self.tidier = tidying.Tidier()
         self._follow_timer: Timer | None = None  # the wall lays itself out for where you are by then
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
@@ -2817,6 +2865,8 @@ class AgentlensApp(App):
         self.action_refresh()
         self.set_interval(self.interval, self.action_refresh)
         self._schedule_usage()  # the first check comes with the first listing: see _load
+        self.tidier.start()
+        self.set_interval(tidying.CHECK_SECONDS, self._tidy)
         self.set_interval(30, self._paint_usage)  # "resets in 2h 10m" counts down
         self.set_interval(SETTINGS_CHECK_SECONDS, self._watch_settings)  # what you change in the file, taken
         self.set_timer(10, self._forget_old_sessions)  # once the wall is busy with more urgent things
@@ -2832,7 +2882,11 @@ class AgentlensApp(App):
         if self.serve_link:
             self.run_worker(self._serve_link(), group="link", exclusive=True)
 
+    def _tidy(self) -> None:
+        self.tidier.check(time.monotonic() - self._busy_at, loaded=self._loads > 0 and not self._listing)
+
     async def on_unmount(self) -> None:
+        self.tidier.stop()
         for machine in list(self.machines.values()):
             await machine.stop()
         if self.link is not None:
@@ -5906,6 +5960,8 @@ class AgentlensApp(App):
             self._follow_timer = self.set_timer(HELD_KEY, self._follow)
 
     async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, events.InputEvent):
+            self._busy_at = time.monotonic()
         if isinstance(event, events.Key) and not event.is_forwarded:
             # By when it was pressed, not when its turn came: with much going on, that's later.
             self.key_held, self._key_at = event.time - self._key_at < HELD_KEY, event.time
