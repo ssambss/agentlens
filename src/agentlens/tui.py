@@ -2724,7 +2724,7 @@ class AgentlensApp(App):
         self.key_held = False  # the last key came so soon after the one before that it's held down
         self._key_at = 0.0  # when it was pressed
         self._busy_at = 0.0  # when you last did anything here, the mouse too
-        self.tidier = tidying.Tidier()
+        self.tidier = tidying.Tidier(self._let_go_of_the_closed)
         self._follow_timer: Timer | None = None  # the wall lays itself out for where you are by then
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
@@ -2887,7 +2887,23 @@ class AgentlensApp(App):
             self.run_worker(self._serve_link(), group="link", exclusive=True)
 
     def _tidy(self) -> None:
-        self.tidier.check(time.monotonic() - self._busy_at, loaded=self._loads > 0 and not self._listing)
+        self.tidier.check(time.monotonic() - self._busy_at, loaded=self._loads > 0 and not self._listing,
+                          in_front=self.app_focus)
+
+    def _let_go_of_the_closed(self, everything: bool = True) -> None:
+        """Drop what Textual holds on to closed widgets with. Those that watch a value (each header the app's title,
+        each key in a footer its `compact`) it drops only as that changes, which these hardly ever do: every session
+        you opened stayed in memory. With `everything`, what it looked up and laid out last too: it's looked up again
+        as it's needed."""
+        for node in (self, *(n for screen in self.screen_stack for n in (screen, *screen.walk_children()))):
+            for watchers in getattr(node, "__watchers", {}).values():
+                if any(watcher._closing for watcher, _ in watchers):
+                    watchers[:] = [(watcher, told) for watcher, told in watchers if not watcher._closing]
+            if everything:
+                node._query_one_cache.clear()
+                node._nodes._displayed_nodes = node._nodes._displayed_visible_nodes = (-1, [])
+                if node is not self:
+                    node._clear_arrangement_cache()
 
     async def on_unmount(self) -> None:
         self._save_space()

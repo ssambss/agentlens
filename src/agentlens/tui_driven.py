@@ -69,7 +69,7 @@ def as_live(d: DrivenSession, now: datetime) -> LiveSession:
     feed = list(d.events)
     if d.partial.strip():
         first = next((ln for ln in d.partial.splitlines() if ln.strip()), "")
-        feed.append(Event(now, "claude", first[:240], d.partial))
+        feed.append(Event(now, "claude", first[:240], d.partial, writing=True))
     return LiveSession(
         name=d.name,
         session_id=d.key,

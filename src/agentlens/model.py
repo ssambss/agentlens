@@ -64,6 +64,7 @@ class Event:
     text: str  # one line, for panes
     detail: str = ""  # fuller text, for the zoomed view; a question's and a plan's are markdown
     tag: str = ""  # e.g. "queued": a message you sent while Claude was working; DECLINED; AUTOPILOT
+    writing: bool = False  # the reply being written right now: there's more of it at the next look
 
 
 @dataclass

@@ -92,7 +92,10 @@ def _cached(key: tuple, build: Callable[[], RenderableType]) -> Rendered:
     return rendered
 
 
-def markdown(text: str, code_theme: str) -> Rendered:
+def markdown(text: str, code_theme: str, keep: bool = True) -> Rendered:
+    """`keep`: False for text that's still growing, which won't be asked for again as it is."""
+    if not keep:
+        return Rendered(ReadableMarkdown(text, code_theme=code_theme))
     return _cached(("markdown", text, code_theme), lambda: ReadableMarkdown(text, code_theme=code_theme))
 
 
@@ -137,6 +140,7 @@ class Block:
     text: str = ""
     events: list[Event] = field(default_factory=list)
     tag: str = ""
+    writing: bool = False  # still being written: see Event
 
 
 def to_blocks(events: list[Event]) -> list[Block]:
@@ -148,7 +152,7 @@ def to_blocks(events: list[Event]) -> list[Block]:
             else:
                 blocks.append(Block("tools", e.at, events=[e]))
         elif e.kind in ("you", "claude", "question", "answer", "plan"):
-            blocks.append(Block(e.kind, e.at, e.detail or e.text, tag=e.tag))
+            blocks.append(Block(e.kind, e.at, e.detail or e.text, tag=e.tag, writing=e.writing))
         else:
             blocks.append(Block(e.kind, e.at, e.text))
     return blocks
@@ -193,6 +197,11 @@ def conversation(
     out: list[RenderableType] = []
     for block in blocks:
         stamp = f"  {block.at.astimezone():%H:%M}" if show_times else ""
+        if block.writing:
+            # Another block a few times a second: kept, they pushed out the ones that are shown again, and were
+            # much of what the garbage collector went over.
+            out += [Rendered(_render_block(block, palette, stamp, full, clip, speaker)), _GAP]
+            continue
         events_key = tuple((e.kind, e.text) for e in block.events)
         key = (block.kind, block.text, block.tag, events_key, stamp, full, clip, palette, speaker)
         out.append(_cached(key, lambda: _render_block(block, palette, stamp, full, clip, speaker)))
@@ -232,7 +241,9 @@ def _render_block(block: Block, palette: Palette, stamp: str, full: bool, clip: 
     if block.kind == "claude":
         body = _clip_lines(block.text, PANE_MESSAGE_LINES) if clip else block.text
         who = ("Claude Code", "bold dim") if block.tag == "command" else (speaker, f"bold {palette.claude}")
-        return Group(Text.assemble(who, (stamp, "dim")), markdown(body, palette.code_theme))
+        # Of a long one that's still being written, the lines a pane shows are all there, and stay as they are.
+        keep = not block.writing or len(block.text.strip().splitlines()) > PANE_MESSAGE_LINES and clip
+        return Group(Text.assemble(who, (stamp, "dim")), markdown(body, palette.code_theme, keep))
     if block.kind in ("question", "plan"):
         body = _clip_lines(block.text, PANE_MESSAGE_LINES) if clip else block.text
         who = f"{speaker} asked" if block.kind == "question" else f"{speaker}'s plan"
