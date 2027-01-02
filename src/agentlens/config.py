@@ -9,6 +9,7 @@ A space groups sessions that belong together. Every session lands in one:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import asdict, dataclass, field, fields
 from functools import lru_cache
@@ -476,7 +477,7 @@ def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
         return Config(path=path)
-    return parse(yaml.safe_load(path.read_text(encoding="utf-8")) or {}, path)
+    return parse(_from_yaml(path.read_text(encoding="utf-8")) or {}, path)
 
 
 def parse(data: dict, path: Path | None = None) -> Config:
@@ -624,13 +625,47 @@ def _days(value, default: int) -> int:
     return max(0, int(value))
 
 
-def save(config: Config) -> Path:
+# PyYAML's C loader and dumper, several times as quick as its Python ones, where it was built with them.
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+_ESCAPED = re.compile(r"\\U[0-9A-F]{8}")  # how the C dumper writes an emoji, which the Python one writes as it is
+
+
+def _from_yaml(text: str) -> Any:
+    try:
+        return yaml.load(text, Loader=_LOADER)
+    except yaml.YAMLError:
+        return yaml.safe_load(text)  # which words what's wrong with it, for you to read, as it always has
+
+
+def _to_yaml(data: dict) -> str:
+    text = yaml.dump(data, Dumper=_DUMPER, sort_keys=False, allow_unicode=True)
+    if _ESCAPED.search(text):  # you read this file too
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    return text
+
+
+@dataclass(frozen=True)
+class Saved:
+    """The settings file as just written, without reading it again."""
+    path: Path
+    stamp: str  # as stamp() gives for it
+    config: Config  # as reread() gives for it
+
+
+def write(config: Config) -> Saved:
     path = config.path or config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = asdict(config)
     data.pop("path")
-    write_whole(path, HEADER + yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
-    return path
+    text = HEADER + _to_yaml(data)
+    write_whole(path, text)
+    written = text.replace("\n", os.linesep).encode("utf-8")  # as a text file is written here
+    return Saved(path, hashlib.sha256(written).hexdigest(), parse(data, path))
+
+
+def save(config: Config) -> Path:
+    return write(config).path
 
 
 class Unreadable(Exception):
@@ -640,7 +675,7 @@ class Unreadable(Exception):
 def reread(path: Path) -> Config:
     """The settings file as it is now, changed while agentlens ran; Unreadable if it can't be read as settings."""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = _from_yaml(path.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):
             raise Unreadable("it isn't a list of settings")
         return parse(data, path)

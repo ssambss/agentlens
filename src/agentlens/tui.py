@@ -274,6 +274,7 @@ HISTORY_FRESH = timedelta(minutes=1)
 FRESH_ELSEWHERE = 0.9
 # How often the settings file is looked at for what you changed in it by hand: a few kilobytes read.
 SETTINGS_CHECK_SECONDS = 2.0
+SPACE_SAVE_SECONDS = 1.0  # after switching spaces, the one you're in is saved: going through several saves once
 LINK_SECONDS = 5.0  # how long a session's tools wait for this agentlens to listen, as it opens
 NOTICE_AFTER = 120.0  # after launch, once the wall has settled: whether it's time to look for suggestions
 NOTICE_CHECK = 3600.0  # and then this often
@@ -2650,6 +2651,9 @@ class AgentlensApp(App):
         self.config = config or config_mod.load()
         self._settings_broken: str | None = None  # the file as saved with a mistake in it
         self._save_pending = False  # settings changed here while the file couldn't be read
+        self._save_timer: Timer | None = None  # until the space you're in is saved
+        self._saves_held = False  # sessions are coming back: one save once they all have
+        self._save_held = False  # and there's something to save then
         self._settings_seen()
         keys_mod.use(self.config.keys)
         self.set_keymap(self.config.keys)  # the keys you changed, over the bindings' own
@@ -2886,6 +2890,7 @@ class AgentlensApp(App):
         self.tidier.check(time.monotonic() - self._busy_at, loaded=self._loads > 0 and not self._listing)
 
     async def on_unmount(self) -> None:
+        self._save_space()
         self.tidier.stop()
         for machine in list(self.machines.values()):
             await machine.stop()
@@ -3044,16 +3049,50 @@ class AgentlensApp(App):
     def _save_config(self) -> None:
         # What you changed in the file by hand first, so this doesn't save over it. While the file can't be read,
         # as with a mistake in it, it isn't saved over: this keeps what it has until then.
+        if self._saves_held:
+            self._save_held = True
+            return
+        self._stop_save_timer()  # this saves the space you're in too
         if not self._take_hand_edits():
             self._save_pending = True
             return
         try:
-            config_mod.save(self.config)
+            saved = config_mod.write(self.config)
         except OSError as e:
             self.notify(f"Couldn't save settings: {e}", severity="error")
             return
-        self._settings_seen()
+        self._settings_stamp, self._settings_read = saved.stamp, saved.config
         self._save_pending = False
+
+    @contextlib.contextmanager
+    def _one_save(self) -> Iterator[None]:
+        """What's saved meanwhile is saved once, at the end: each of last time's sessions saved the settings as it
+        came back. Until then the file has them all, as they were."""
+        if self._saves_held:
+            yield
+            return
+        self._take_hand_edits()  # what you changed in the file by hand first, as each of those saves did
+        self._saves_held, self._save_held = True, False
+        try:
+            yield
+        finally:
+            self._saves_held = False
+            if self._save_held:
+                self._save_config()
+
+    def _save_space_soon(self) -> None:
+        """Save the space you're in a moment from now, or with the next save: not in the key that switched to it."""
+        self._stop_save_timer()
+        self._save_timer = self.set_timer(SPACE_SAVE_SECONDS, self._save_space)
+
+    def _save_space(self) -> None:
+        if self._save_timer is not None:
+            self._save_config()
+
+    def _stop_save_timer(self) -> None:
+        if self._save_timer is not None:
+            self._save_timer.stop()
+            self._save_timer = None
 
     def _settings_path(self) -> Path:
         return self.config.path or config_mod.config_path()
@@ -3302,20 +3341,33 @@ class AgentlensApp(App):
             if generation == 1 and self.usage_on():
                 # Not before: where starting a program is slow, a second `claude` holds up the listing.
                 self.call_from_thread(self.refresh_usage)
+        pasts = self._saved_pasts(entries)
+        if pasts:
+            timings.mark(f"last time's conversations read, {counted(len(pasts), 'session')}")
         if generation == 1:
             # A long session's full tail takes a while to read, so the wall first shows the panes from
             # less of each transcript, then fills in the rest: older conversation, files, subagents.
             quick = TranscriptTails(self.root, QUICK_TAIL_BYTES)
             sessions, driven_tails = self._read_sessions(entries, quick, now)
             timings.mark(f"transcripts' ends read, {counted(len(entries), 'session')}")
-            self.call_from_thread(self._apply, sessions, now, driven_tails, generation, first_look=True)
+            self.call_from_thread(self._apply, sessions, now, driven_tails, generation, first_look=True, pasts=pasts)
             if get_current_worker().is_cancelled:
                 return  # a newer refresh is reading them in full already
             self.call_from_thread(self.job_step, "sessions", "filling in the rest")
         sessions, driven_tails = self._read_sessions(entries, self.tails, now)
         if generation == 1:
             timings.mark(f"transcripts read in full, {counted(len(entries), 'session')}")
-        self.call_from_thread(self._apply, sessions, now, driven_tails, generation)
+        self.call_from_thread(self._apply, sessions, now, driven_tails, generation, pasts=pasts)
+
+    def _saved_pasts(self, entries: list[dict]) -> dict[str, tuple[Session | None, list[Event]]]:
+        """The conversations so far of last time's sessions about to come back, by id: read here, on the listing's
+        thread, as on the app's own no key is answered meanwhile."""
+        if not self.config.shows(providers.CLAUDE) or (self._restored and not self._waiting):
+            return {}
+        not_now = {e["sessionId"] for e in entries} | {d.session_id for d in list(self.driven.values())}
+        return {sid: self._past(sid) for saved in list(self.config.driven_sessions)
+                if (sid := saved["session_id"]) not in not_now and (not self._restored or sid in self._waiting)
+                and Path(saved["cwd"]).is_dir()}
 
     def _read_sessions(self, entries: list[dict], tails: TranscriptTails,
                        now: datetime) -> tuple[list[LiveSession], dict[str, Session | None]]:
@@ -3340,8 +3392,10 @@ class AgentlensApp(App):
 
     def _apply(self, monitored: list[LiveSession], now: datetime,
                driven_tails: dict[str, Session | None] | None = None, generation: int | None = None,
-               first_look: bool = False, listed: bool = True) -> None:
-        """`listed`: Claude Code's sessions have been, so it's known which of last time's are open elsewhere."""
+               first_look: bool = False, listed: bool = True,
+               pasts: dict[str, tuple[Session | None, list[Event]]] | None = None) -> None:
+        """`listed`: Claude Code's sessions have been, so it's known which of last time's are open elsewhere.
+        `pasts`: those ones' conversations so far, as far as they've been read (_saved_pasts)."""
         if not self.query("#grid"):
             return  # agentlens is closing, and its wall is gone: a listing under way came in after that
         self._monitored = monitored
@@ -3353,14 +3407,17 @@ class AgentlensApp(App):
             # A listing fetched after a session finished closing no longer has it.
             self._closing_sessions = {sid: closed for sid, closed in self._closing_sessions.items()
                                       if closed is None or closed >= generation}
-        if not listed or not self.config.shows(providers.CLAUDE):
-            pass  # last time's sessions stay saved, and come back once Claude Code's are listed
-        elif not self._restored:
-            self._restore_driven(monitored)
+        first = not self._restored
+        # Otherwise last time's sessions stay saved, and come back once Claude Code's are listed.
+        claudes = listed and self.config.shows(providers.CLAUDE) and (first or bool(self._waiting))
+        others = self._others_to_restore()
+        if claudes or others:
+            with self._one_save():
+                if claudes:
+                    self._restore_driven(monitored, pasts or {})
+                self._restore_others(others)
+        if claudes and first:
             timings.mark(f"restored {counted(len(self.driven), 'session')} agentlens ran last time")
-        elif self._waiting:
-            self._restore_driven(monitored)
-        self._restore_others()
         self._adopt_names(monitored)
         # A session agentlens runs also shows up as an open session, a new one before you've written to it too;
         # keep only the driven pane. One it's closing does too, until its Claude Code has exited and a fresh
@@ -3606,13 +3663,15 @@ class AgentlensApp(App):
                     start: bool = True, apply: bool = True, focus: bool = True, own_autopilot: str | None = None,
                     prepare: Callable[[DrivenSession], None] | None = None, first_note: str = "",
                     first_by: str = "", in_space: str | None = None,
-                    provider: str = providers.CLAUDE, on_wall: LiveSession | None = None) -> DrivenSession | None:
+                    provider: str = providers.CLAUDE, on_wall: LiveSession | None = None,
+                    past: tuple[Session | None, list[Event]] | None = None) -> DrivenSession | None:
         """`model`: the one it starts on, None for its program's default.
         `own_autopilot`: the session's own level, set with p; None, it follows your setting.
         `prepare`: what to do with the session before its program starts. `first_note`, `first_by`:
         the first message's note and sender, as send's. `in_space`: the space it goes in, instead of
         the one you're in. `provider`: the program it runs in (agentlens.providers), as your settings let it.
-        `on_wall`: the session it continues, on the wall but not run here until now. It keeps its pane and its place."""
+        `on_wall`: the session it continues, on the wall but not run here until now. It keeps its pane and its place.
+        `past`: what _past gives for the session it continues, if that's been read already."""
         if provider != providers.CLAUDE and not self.config.drives(provider):
             self.notify(self.provider_of(provider).missing(providers.START), title="Can't run it here", timeout=6)
             return None
@@ -3665,16 +3724,16 @@ class AgentlensApp(App):
             self._remember(driven)
             self._read_past(driven)
         elif resume:
-            known, past = self._past(resume)
+            known, feed = past or self._past(resume)
             if known is not None:
                 driven.title = known.title if known.title != "(untitled)" else driven.title
                 driven.worktree = known.worktree
                 driven.known_as = known.name
             self._name_apart(driven)
             if start:
-                driven.events = past
+                driven.events = feed
             else:
-                driven.park(past)
+                driven.park(feed)
                 self._back_from_last_time(driven)
             self._remember(driven)
         self.config.last_folder = cwd
@@ -3972,7 +4031,8 @@ class AgentlensApp(App):
         self.config.remember_driven(driven.session_id or "", driven.cwd, driven.title, driven.permission_mode,
                                     own_autopilot(driven) or "", driven.model or "")
 
-    def _restore_driven(self, monitored: list[LiveSession]) -> None:
+    def _restore_driven(self, monitored: list[LiveSession],
+                        pasts: dict[str, tuple[Session | None, list[Event]]]) -> None:
         """Bring back last time's agentlens sessions, paused. One that's open elsewhere stays saved and
         comes back once it isn't: two clients mustn't share a session, but just after you quit, Claude
         Code can still list one that agentlens ran, and forgetting it then lost it for good."""
@@ -3993,19 +4053,24 @@ class AgentlensApp(App):
                 self.open_driven(cwd, resume=session_id, title=saved.get("title", ""),
                                  mode=saved.get("mode") or None, model=saved.get("model") or None, force=True,
                                  start=False, apply=False, focus=False,
-                                 own_autopilot=saved.get("own_autopilot") or None)
+                                 own_autopilot=saved.get("own_autopilot") or None, past=pasts.get(session_id))
         self._waiting = waiting
         if first or forgot:
             self._save_config()
 
-    def _restore_others(self) -> None:
-        """Bring back last time's sessions of the programs besides Claude Code, paused, once agentlens runs that
+    def _others_to_restore(self) -> list[dict]:
+        """Last time's sessions of the programs besides Claude Code still to bring back, once agentlens runs that
         program's sessions: a saved one stays saved until it does. Each comes back once."""
         here = {d.session_id for d in self.driven.values()}
-        for saved in list(self.other_panes.entries):
+        return [saved for saved in self.other_panes.entries if self.config.drives(saved["provider"])
+                and saved["session_id"] not in here and saved["session_id"] not in self._restored_others]
+
+    def _restore_others(self, entries: list[dict]) -> None:
+        """Bring them back, paused."""
+        for saved in entries:
             session_id, cwd, provider = saved["session_id"], saved["cwd"], saved["provider"]
-            if not self.config.drives(provider) or session_id in here or session_id in self._restored_others:
-                continue
+            if session_id in self._restored_others:
+                continue  # in the file twice
             self._restored_others.add(session_id)
             if not Path(cwd).is_dir():
                 self.other_panes.forget(session_id)
@@ -6159,7 +6224,7 @@ class AgentlensApp(App):
             return
         self.current_space = name
         self.config.last_space = name
-        self._save_config()
+        self._save_space_soon()
         self._update_sidebar()
         self._apply_visibility()
 

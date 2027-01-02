@@ -1256,9 +1256,9 @@ def test_first_look_shows_the_panes_then_fills_them_in_without_false_alerts(proj
     applied = []
     apply = app._apply
 
-    def recording(monitored, now, driven_tails=None, generation=None, first_look=False):
+    def recording(monitored, now, driven_tails=None, generation=None, first_look=False, **more):
         applied.append((first_look, {s.session_id: s.state for s in monitored}["asking"]))
-        apply(monitored, now, driven_tails, generation, first_look)
+        apply(monitored, now, driven_tails, generation, first_look, **more)
 
     app._apply = recording
 

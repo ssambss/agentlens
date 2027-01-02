@@ -348,7 +348,7 @@ def test_your_machines_are_in_the_spaces_list_each_showing_its_own_sessions(proj
             # It can't be reached: its entry says so, rather than that it has none.
             await fake.server.close()
             await until(pilot, lambda: "▶ mursu  can't reach" in rows())
-            assert config_mod.load(isolated_home / "config.yaml").last_space == "machine:mursu"
+            await until(pilot, lambda: config_mod.load(isolated_home / "config.yaml").last_space == "machine:mursu")
     asyncio.run(go())
 
 
