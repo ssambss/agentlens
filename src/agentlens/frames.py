@@ -6,6 +6,8 @@ moment) it waits for the beat after next: 17 to 33 ms. While sessions stream, so
 wall changes all the time, so a key you typed often waited that long for its frame, and typing
 lagged. A paced screen paints at once when its last frame is a beat old, else a beat after it,
 and a change to what has the focus at once whatever the beat.
+
+It also paints over whatever has gone from it, which Textual can miss (ScreenMap).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 from asyncio import Handle, get_running_loop
 from time import perf_counter
 
+from textual._compositor import Compositor, CompositorMap
 from textual.screen import UPDATE_PERIOD, Screen
 from textual.timer import Timer
 
@@ -60,10 +63,33 @@ class FramePacer:
             self.screen.app._handle_exception(error)
 
 
+class ScreenMap(Compositor):
+    """Where everything is on a screen. A layout paints the places that differ from the map before it. But Textual
+    also rebuilds the map between layouts, when asked where a widget is after one out of view has changed, and
+    forgets the one before. An alert that had gone just then was in neither map the layout compared, so it stayed
+    drawn until something under it changed. Here a rebuilt map marks what differs as a layout does. It leans on
+    Compositor's insides as Textual 8.2 has them: check them when Textual changes."""
+
+    @property
+    def full_map(self) -> CompositorMap:
+        if self.root is None or not self._full_map_invalidated:
+            return super().full_map
+        before = self._full_map if self._visible_map is None else self._visible_map
+        rebuilt = super().full_map
+        for _, place in rebuilt.items() ^ before.items():
+            if region := place.clip.intersection(place.region):
+                self._dirty_regions.add(region)
+        return rebuilt
+
+
 class PacedScreen(Screen):
     """A screen whose changes reach the terminal a frame after they happen, not two."""
 
     _pacer: FramePacer | None = None
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._compositor = ScreenMap()
 
     @property
     def _update_timer(self) -> FramePacer:  # type: ignore[override]
