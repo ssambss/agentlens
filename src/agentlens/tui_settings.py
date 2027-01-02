@@ -681,6 +681,8 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         return id
 
     def on_mount(self) -> None:
+        if self._going(self):  # closed in the instant it opened: some or all of what it shows was never mounted
+            return
         self._refresh_all()
         self.query_one("#settings-topics").focus()
 
@@ -736,7 +738,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             self.open_topic(str(option.id))
         topic = self._app.settings_topic
         await self._fill_now(topic)
-        if topic not in self._filled:
+        if topic not in self._filled or self._going(self):
             return False  # closed meanwhile
         # What's first on it, and next, goes by where its rows are: not known until it's been laid out.
         page = self.query_one(f"#page-{topic}")
@@ -758,7 +760,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
             self.focus_next() if direction > 0 else self.focus_previous()
 
     def action_to_topics(self) -> None:
-        self.query_one("#settings-topics").focus()
+        self.query("#settings-topics").focus()  # gone already, if agentlens is quitting
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         if event.widget.id == "settings-topics":
@@ -1344,7 +1346,7 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         self._show_findings_topic()
         self.open_topic("findings")
         await self._fill_now("findings")
-        if "findings" not in self._filled:
+        if "findings" not in self._filled or self._going(self):
             return  # closed meanwhile
         box = self.query_one("#set-findings", Checkbox)
         box.focus()
@@ -1404,7 +1406,10 @@ class SettingsScreen(PacedScreen, ModalScreen[None]):
         if self._filler is not None:
             self._filler.cancel()
             self._filler = None
+        self._filled = set()  # nothing to look up till it's back, as when you close them meanwhile
         await self.recompose()  # with what you changed in the file
+        if self._going(self):
+            return  # closed meanwhile: what it shows wasn't all put back
         self._refresh_all()
         back = self.query(f"#{was}") if was else None  # to the button you pressed, whose explanation says how it went
         (back.first() if back else self.query_one("#settings-topics")).focus()

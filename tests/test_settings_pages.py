@@ -174,6 +174,78 @@ def test_closing_or_quitting_while_the_pages_are_filled_is_no_crash(projects, tm
         asyncio.run(quits(n))
 
 
+async def turns(n):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+async def quits(app, before):
+    """Quit straight after `before`, which has the settings on the screen or on their way there."""
+    async with app.run_test(size=(160, 50)) as pilot:
+        await before(pilot)
+        app.exit()
+
+
+@pytest.mark.parametrize("topic", TOPICS)
+def test_closing_in_the_instant_they_open_is_no_crash(projects, tmp_path, topic):
+    async def steps(app, pilot):
+        app.settings_topic = topic
+        for n in range(12):
+            app.push_screen(SettingsScreen())
+            await turns(n)
+            app.screen.action_close()
+            await pilot.pause()
+            assert not isinstance(app.screen, SettingsScreen)
+
+    run_app(make(projects, tmp_path), steps)
+
+
+@pytest.mark.parametrize("topic", TOPICS)
+def test_quitting_in_the_instant_they_open_is_no_crash(projects, tmp_path, topic):
+    for n in range(0, 12, 2):
+        app = make(projects, tmp_path)
+        app.settings_topic = topic
+
+        async def opening(pilot):
+            pilot.app.push_screen(SettingsScreen())
+            await turns(n)
+
+        asyncio.run(quits(app, opening))
+
+
+def test_closing_or_quitting_as_they_take_what_you_changed_in_the_file_is_no_crash(projects, tmp_path):
+    async def taking(app, pilot, n):
+        app.settings_topic = "pc"
+        app.push_screen(SettingsScreen())
+        await until(pilot, lambda: settings_filled(app))
+        app.screen.call_later(app.screen._show_file_changes)  # as its buttons do: in its own turn
+        await turns(n)
+
+    async def steps(app, pilot):
+        for n in range(0, 40, 4):
+            await taking(app, pilot, n)
+            app.screen.action_close()
+            await pilot.pause()
+            assert not isinstance(app.screen, SettingsScreen)
+
+    run_app(make(projects, tmp_path), steps)
+    for n in range(0, 30, 10):
+        app = make(projects, tmp_path)
+        asyncio.run(quits(app, lambda pilot: taking(pilot.app, pilot, n)))
+
+
+def test_going_back_to_the_topics_as_agentlens_quits_is_no_crash(projects, tmp_path):
+    async def leaving(pilot):
+        app = pilot.app
+        app.push_screen(SettingsScreen())
+        await until(pilot, lambda: settings_filled(app))
+        screen = app.screen
+        await screen.query("*").remove()  # taken away before it, as when agentlens closes under a key
+        screen.action_to_topics()
+
+    asyncio.run(quits(make(projects, tmp_path), leaving))
+
+
 def test_a_page_looks_the_same_opened_on_or_filled_after(projects, tmp_path):
     everything = {**setups.SETUPS[list(setups.SETUPS)[-1]].settings, "handoffs": True, "exchanges": True,
                   "findings_and_advice": True}
