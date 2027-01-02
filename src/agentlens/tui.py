@@ -27,6 +27,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
+from weakref import WeakSet
 
 from rich.console import Group, RenderableType
 from rich.padding import Padding
@@ -194,7 +195,11 @@ READ_ONLY_RETRY = 60  # seconds before trying again to read them, once it couldn
 HOLD_CLICK = 0.5  # seconds a quieter wall's panes stay where they are after a click: time for a second one
 ZOOM_BLOCKS = 200  # how much of a conversation a zoomed-in session has: messages, and runs of tool calls
 ZOOM_FIRST = 12  # and in its first frame, the end of it: laying out a long one takes longer than all the rest
-HELD_KEY = 0.08  # seconds: keys that come closer than this are one held down; how often the wall follows it, too
+LAYOUTS = 4  # at most, for one frame: sizes that depend on each other could go on for ever
+KEY_COMES = 0.02  # seconds the wall waits for a key that's been read before it paints without it
+# Seconds before a thread that waits for its turn gets it. What's painted reaches the terminal from a thread of its own, and
+# with Python's 5 ms a finished frame waited 35 ms and more while the next was being made, and keys waited to be read.
+THREAD_TURN = 0.0005
 HOLD_DRAG = 10.0  # and while the button is down, as you select text
 METER_LEAVES = 16  # columns of its line the usage meter leaves for what else is there, in a narrow terminal
 TASKS_SHOWN = 20  # tasks handed over that the usage screen says what they used of, the newest first
@@ -421,6 +426,10 @@ class Feed(VerticalScroll, can_focus=False):
         body.show(renderable)
 
 
+# Parts of a pane that the rules for a fold, brief or open one are about, besides its feed and its box (the app's CSS).
+OPEN_OR_FOLDED = frozenset({"headline", "composer-input", "composer-hint"})
+
+
 class SessionPane(Vertical, can_focus=True):
     def __init__(self, session_id: str, prefix: str = "s-") -> None:
         super().__init__(id=prefix + session_id)
@@ -493,15 +502,37 @@ class SessionPane(Vertical, can_focus=True):
     def watch_has_focus(self, _has_focus: bool) -> None:
         self.restyle()
 
-    def restyle(self) -> None:
+    def lay_out_as(self, classes: dict[str, bool]) -> None:
+        """Give the pane its classes on a quieter wall (wall_layout.arrange). When it only opens, folds or the like,
+        just what the rules for that are about is styled: it's done twice on each arrow key, for some 30 parts each."""
+        if all(self.has_class(name) == on for name, on in classes.items()):
+            return
+        if self.has_class("quiet") != classes["quiet"]:
+            self.update_classes(classes)
+            return
+        self.update_classes(classes, update=False)
+        self.restyle(part for part in self.walk_children(Widget)
+                     if isinstance(part, (Feed, Composer)) or not OPEN_OR_FOLDED.isdisjoint(part.classes))
+
+    def restyle(self, parts: Iterable[Widget] = ()) -> None:
         """Style the pane alone: no rule is about what's in it for the pane having the keys. Textual goes through
-        the rules for everything in it, twice on each arrow key for the pane you leave and the one you go to."""
-        self.app.stylesheet.update_nodes([self], animate=True)
+        the rules for everything in it, twice on each arrow key for the pane you leave and the one you go to.
+        `parts`: what's in it that has rules about what has changed."""
+        self.app.stylesheet.update_nodes([self, *parts], animate=True)
         for widget in self.walk_children():
             widget.notify_style_update()  # its text is drawn on the pane's background, which it remembers
 
     def on_focus(self, event) -> None:
-        self.app.visited(self.session_id)  # type: ignore[attr-defined]
+        if self.has_focus or self.screen.focused is not self:
+            # An arrow key came here, which did all there is to do at once (AgentlensApp._step_to). Textual would paint
+            # the pane again, or take it for the one you're on when, with the key held down, you're further on.
+            event.prevent_default()
+        else:
+            self.app.visited(self.session_id)  # type: ignore[attr-defined]
+
+    def on_blur(self, event) -> None:
+        if not self.has_focus or self.screen.focused is self:  # likewise: left by an arrow key, or come back to since
+            event.prevent_default()
 
     def on_descendant_focus(self, event) -> None:
         self.app.visited(self.session_id)  # type: ignore[attr-defined]
@@ -857,6 +888,8 @@ class QuietFocusScreen(PacedScreen):
 class WallScreen(QuietFocusScreen):
     """The wall of sessions: the app's first screen."""
 
+    _measuring = False  # laying out to know the widths, with nothing to paint yet
+
     def _forward_event(self, event: events.Event) -> None:
         # Before the click moves focus: panes that moved between a double click's two would have it zoom another.
         if isinstance(event, (events.MouseDown, events.MouseUp)):
@@ -869,6 +902,60 @@ class WallScreen(QuietFocusScreen):
         super()._update_focus_styles(None if focused in panes else focused, None if blurred in panes else blurred)
         for pane in panes:
             pane.restyle()
+
+    def hold_frames(self) -> None:
+        """Paint nothing until paint_now."""
+        self._update_timer.hold()
+
+    def paint_now(self, grid: Grid, panes: Iterable[SessionPane]) -> None:
+        """Lay out and paint the wall, with all that has changed in these panes, before anything else is done. Left to
+        Textual, each widget tells the screen once it's idle, and a frame came when only some had."""
+        inside = [widget for pane in panes for widget in pane.walk_children(Widget, with_self=True)]
+        inside += [widget.vertical_scrollbar for widget in inside if isinstance(widget, Feed)]
+        self._take_changes([grid, *inside])
+        self._dirty_widgets.update(panes)
+        # A conversation that hasn't been at this width yet is laid out for it first, or it would show as it was; that
+        # can give it a scrollbar, which takes a column of it. One that has been is right the first time.
+        feeds = [widget for widget in inside if isinstance(widget, Feed)]
+        for _ in range(LAYOUTS):
+            if not self._layout_required or not self.is_current:
+                break
+            bars = [feed.show_vertical_scrollbar for feed in feeds]
+            self._measuring = True
+            try:
+                self._refresh_layout()
+            finally:
+                self._measuring = False
+            self._layout_required = False
+            fitted = [widget.fit() for widget in inside if isinstance(widget, Selectable) and widget.is_on_screen]
+            if not any(fitted) and bars == [feed.show_vertical_scrollbar for feed in feeds]:
+                for widget in inside:
+                    widget._layout_required = False  # asked for by the size this layout gave it
+            self._take_changes(inside)
+        self._update_timer.now()
+
+    def _take_changes(self, widgets: Iterable[Widget]) -> None:
+        """What Widget._check_refresh has each widget tell the screen, as Textual 8.2 has it, told at once."""
+        for widget in widgets:
+            if widget._layout_required:
+                widget._layout_required = False
+                for ancestor in widget.ancestors:
+                    if not isinstance(ancestor, Widget):
+                        break
+                    ancestor._clear_arrangement_cache()
+                    ancestor._layout_updates += 1
+                    if not ancestor.styles.auto_dimensions:
+                        break
+                self._layout_required = True
+            if widget._repaint_required:
+                widget._repaint_required = False
+                if widget.display:
+                    self._dirty_widgets.add(widget)
+
+    def _compositor_refresh(self) -> None:
+        # Textual also calls it past the pacer: what it would have painted is in the frame that's held back.
+        if not self._measuring and not self._update_timer.held:
+            super()._compositor_refresh()
 
 
 class ZoomFeed(Feed, can_focus=True):
@@ -2721,11 +2808,11 @@ class AgentlensApp(App):
         self._wall_shown = ""  # the layout they were last put in
         self._wall_held = 0.0  # until when a click keeps them there
         self._wall_timer = None
-        self.key_held = False  # the last key came so soon after the one before that it's held down
-        self._key_at = 0.0  # when it was pressed
         self._busy_at = 0.0  # when you last did anything here, the mouse too
         self.tidier = tidying.Tidier(self._let_go_of_the_closed)
-        self._follow_timer: Timer | None = None  # the wall lays itself out for where you are by then
+        self._following: asyncio.TimerHandle | None = None  # the wall is about to lay itself out for where you are
+        self._stepped: set[SessionPane] = set()  # the panes the arrow keys left and came to since it last did
+        self._keys_coming: WeakSet[events.Key] = WeakSet()  # read while you're on a pane, and not yet done
         self._restored = False
         self._restored_others: set[str] = set()  # other programs' sessions from last time, brought back
         self._waiting: set[str] = set()  # saved sessions open elsewhere at launch, restored once they aren't
@@ -2821,7 +2908,7 @@ class AgentlensApp(App):
         return WallScreen(id="_default")
 
     def get_driver_class(self) -> type[Driver]:
-        return terminal.read_keys(terminal.fit_glyphs_to_console(super().get_driver_class()))
+        return terminal.read_keys(terminal.ask_for_whole_frames(terminal.fit_glyphs_to_console(super().get_driver_class())))
 
     def _handle_exception(self, error: Exception) -> None:
         # Textual's, for an error nothing handled, which stops the app: kept in the crash log, as the
@@ -4575,7 +4662,7 @@ class AgentlensApp(App):
         driven = self._focused_typeable()
         if driven is None:
             return
-        if self._follow_timer is not None:
+        if self._following is not None:
             self._follow()  # its box shows once the wall has caught up with you
         scope = self.screen if isinstance(self.screen, ZoomScreen) else self
         for composer in scope.query(Composer):
@@ -6033,27 +6120,62 @@ class AgentlensApp(App):
         """You're in this session now: commands act on it, and its alert has been followed."""
         self._last_key = session_id
         self._drop_alert(session_id)
-        # With an arrow key held down, every step shows where you are, but the wall's layout follows a few times a
-        # second: at every step it took longer than the next key did to come, and went on moving after you let go.
-        if not self.key_held:
+        if self._following is None:  # else it's about to, for the last of several steps
             self._follow()
-        elif self._follow_timer is None:
-            self._follow_timer = self.set_timer(HELD_KEY, self._follow)
 
     async def on_event(self, event: events.Event) -> None:
         if isinstance(event, events.InputEvent):
             self._busy_at = time.monotonic()
-        if isinstance(event, events.Key) and not event.is_forwarded:
-            # By when it was pressed, not when its turn came: with much going on, that's later.
-            self.key_held, self._key_at = event.time - self._key_at < HELD_KEY, event.time
+        if isinstance(event, events.Key):
+            # Read, then sent on to the pane you're on, from where it comes back here to do what it's for.
+            if event.is_forwarded:
+                self._keys_coming.discard(event)
+            elif isinstance(self.focused, SessionPane):
+                self._keys_coming.add(event)
         await super().on_event(event)
 
+    def _step_to(self, pane: SessionPane, left: SessionPane) -> None:
+        """Go from one pane to another with an arrow key. Where you are, and the wall laid out for it, show in the same
+        frame: with the key held down, one that came between them had you on a line while the session you'd left was
+        still open. With more keys waiting, those go first: when agentlens is slower than the key repeats, several
+        steps share a frame, and it stops where you let go."""
+        wall: WallScreen = self.screen  # type: ignore[assignment]
+        wall.hold_frames()
+        # At once, not with focus(), which waits its turn: with much going on, the next key came before it had, set out
+        # from the same session, and two presses made one step. The panes know of it at once too, for their looks.
+        left.set_reactive(SessionPane.has_focus, False)
+        pane.set_reactive(SessionPane.has_focus, True)
+        wall.set_focus(pane)
+        self._stepped |= {left, pane}
+        if self._following is not None:
+            self._following.cancel()
+        # The time is for a key that turns out to go elsewhere: one waiting is here in far less.
+        self._following = asyncio.get_running_loop().call_later(KEY_COMES, self._follow_step)
+        self.visited(pane.session_id)
+        if not self._keys_coming:
+            self._follow()
+        elif self.config.wall != config_mod.WALL_FULL:
+            self._plan_wall()  # the next step goes by where the panes are once you're here
+
+    def _follow_step(self) -> None:
+        try:
+            self._follow()
+        except Exception as error:  # noqa: BLE001 - as Textual reports one from a key
+            self._handle_exception(error)
+
     def _follow(self) -> None:
-        """Lay a quieter wall out for the session you're on."""
-        if self._follow_timer is not None:
-            self._follow_timer.stop()
-            self._follow_timer = None
+        """Lay a quieter wall out for the session you're on, and paint it if you came with an arrow key."""
+        if self._following is not None:
+            self._following.cancel()
+            self._following = None
         self._rearrange()
+        if self._stepped and self._batch_count:
+            # Textual is putting something else on the screen, like the footer's other keys, and paints nothing meanwhile.
+            self._following = asyncio.get_running_loop().call_later(KEY_COMES, self._follow_step)
+        elif self._stepped:
+            stepped, self._stepped = [pane for pane in self._stepped if pane.is_attached], set()
+            wall: WallScreen = self.screen_stack[0]  # type: ignore[assignment]
+            wall.paint_now(self.query_one("#grid", Grid), stepped)
 
     def action_jump(self) -> None:
         """Go to a session that needs you: the newest alert you haven't followed, else the next
@@ -6417,9 +6539,10 @@ class AgentlensApp(App):
         order = {sid: i for i, sid in enumerate(self.sessions)}
         return sorted(keys, key=lambda sid: order.get(sid, len(order)))
 
-    def _layout(self) -> None:
+    def _plan_wall(self) -> bool:
+        """Work out where the panes go, without moving them. Whether they can: not while you're clicking."""
         if self._wait_for_mouse():
-            return
+            return False
         panes, wall = self._visible_panes(), self.config.wall
         grid = self.query_one("#grid", Grid)
         showing = {p.session_id for p in panes}
@@ -6433,10 +6556,18 @@ class AgentlensApp(App):
             self._large = None
         elif on is not None:  # not while the wall fills up, before you're on any
             self._large = plan.large
-        wall_layout.arrange(grid, panes, plan, wall, on)
+        self._wall_plan = plan
+        return True
+
+    def _layout(self) -> None:
+        if not self._plan_wall() or self._wall_plan is None:
+            return
+        panes, wall = self._visible_panes(), self.config.wall
+        on = self._last_key if self._last_key in self._wall_plan.order else None
+        wall_layout.arrange(self.query_one("#grid", Grid), panes, self._wall_plan, wall, on)
         if wall != config_mod.WALL_FULL or self._wall_shown != wall:  # their sizes change as you go
             self.call_after_refresh(lambda: [p.catch_up() for p in panes if p.is_attached])
-        self._wall_plan, self._wall_shown = plan, wall
+        self._wall_shown = wall
 
     def _rearrange(self) -> None:
         """After something a quieter wall goes by has changed: the session you're on, or what one is doing."""
@@ -6496,9 +6627,8 @@ class AgentlensApp(App):
             return
         if to is None:
             to = plan.order[max(0, plan.order.index(here.session_id) - 1)]
-        # At once, not with focus(), which waits its turn: with much going on, the next key came before it had, set out
-        # from the same session, and two presses made one step.
-        self.screen.set_focus(by_key[to])
+        if by_key[to] is not self.focused:
+            self._step_to(by_key[to], here)
 
     def action_focus_sessions(self) -> None:
         """Back to the grid, on the pane you were last in if it's still showing."""
@@ -7886,6 +8016,7 @@ def run(interval: float | None = None, project: str | None = None, root: Path = 
     # Everything loaded so far (the modules: Textual, Rich, the SDK) stays until the app quits. Out
     # of the collector's sight, its full sweeps go over less: they held up keys while sessions streamed.
     gc.freeze()
+    sys.setswitchinterval(THREAD_TURN)
     with crash.logged(), terminal.titled(), terminal.iconed():
         app = AgentlensApp(provider=provider, root=root, interval=interval, project=project)
         app.run()

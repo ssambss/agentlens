@@ -129,6 +129,29 @@ def fit_glyphs(text: str) -> str:
     return _LACKING.sub(lambda m: CONSOLE_GLYPHS[m[0]], text)
 
 
+# Whole frames ------------------------------------------------------------------------------------
+# Most frames reach the terminal in several pieces, and it may draw its window between two of them: half the
+# new frame over half the old one. In "synchronized output" it waits for the end of one. Textual uses that
+# where the terminal says it has it, but asks only on Linux and macOS. Windows Terminal has had it since 1.23.
+
+ASK_SYNCHRONIZED = "\x1b[?2026$p"  # a terminal that doesn't know the question, or the mode, leaves it at that
+
+
+def ask_for_whole_frames(driver_class: type[Driver]) -> type[Driver]:
+    """Textual's driver asking the terminal, also in Windows, whether it can wait for a frame's end. Textual
+    reads the answer, and marks where its frames start and end from then on."""
+    if not WINDOWS:
+        return driver_class
+
+    class WholeFramesDriver(driver_class):  # type: ignore[valid-type, misc]
+        def start_application_mode(self) -> None:
+            super().start_application_mode()
+            self.write(ASK_SYNCHRONIZED)
+            self.flush()
+
+    return WholeFramesDriver
+
+
 # Keys --------------------------------------------------------------------------------------------
 # Terminals pass keys on to an app as text, as Textual reads them, and the text leaves some out,
 # unless the terminal has the kitty keyboard protocol (kitty, WezTerm, Ghostty, foot), which Textual

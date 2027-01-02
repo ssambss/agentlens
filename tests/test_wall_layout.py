@@ -1,18 +1,21 @@
 """The ways the wall lays your sessions out (agentlens.wall_layout)."""
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
 from rich.text import Text
 from textual import events
+from textual._compositor import Compositor
 from conftest import settings_filled
 from test_driver import FakeClaude, app_with_session, done, started, text, until
 
 from agentlens import config as config_mod, wall_layout
 from agentlens.coordinator import Goal, Task
-from agentlens.tui import SessionPane, SpacesTree, ZoomScreen
+from agentlens.tui_driven import SPINNER
+from agentlens.tui import Feed, SessionPane, SpacesTree, ZoomScreen
 from agentlens.wall_layout import plan, step
 
 KEYS = list("abcdefg")
@@ -401,37 +404,183 @@ def test_an_arrow_key_styles_each_pane_once_and_lays_out_only_what_moved(project
         before = resting.query_one(".headline")._layout_updates
         await pilot.press("down")
         await until(pilot, lambda: app.focused is not left and app.focused.size.height > 5 and left.region.height == 1)
-        feeds = [node for node in styled if node.has_class("feed-body")]
+        feeds = [node for node in styled if isinstance(node, Feed)]
         assert len(feeds) == 2  # the one you left and the one you went to, once each
+        assert not [node for node in styled if node.has_class("feed-body")]  # no rule is about what's in them
         assert resting.query_one(".headline")._layout_updates == before  # the others stay as they are
 
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
 
 
-def test_with_an_arrow_held_down_the_wall_follows_and_i_still_finds_the_box(projects, tmp_path, monkeypatch):
+def frames_of(app, monkeypatch) -> list:
+    """Each frame painted from now on: the session you're on, whether the wall was laid out for it, and the screen."""
+    frames, paint = [], Compositor.render_update
+
+    def painting(compositor, *args, **kwargs):
+        update = paint(compositor, *args, **kwargs)
+        if update is not None and compositor is app.screen._compositor and isinstance(app.focused, SessionPane):
+            at = {p: compositor.full_map[p].region.height for p in app._wall_panes() if p in compositor.full_map}
+            open_ = [p for p in at if p.has_class("open")]
+            lines = [p for p in at if p.session_id in app._wall_plan.lines and p is not app.focused]
+            whole = open_ == [app.focused] and at[app.focused] > 3 and all(at[p] == 1 for p in lines)
+            frames.append((app.focused.session_id, whole, looks(app)))
+        return update
+
+    monkeypatch.setattr(Compositor, "render_update", painting)
+    return frames
+
+
+def looks(app) -> list:
+    """What's on the wall, each character with its colours, but for how long ago things were and the spinner."""
+    grid = app.query_one("#grid").region
+    rows = []
+    for strip in app.screen._compositor.render_strips()[grid.y:grid.bottom]:
+        cells = [(character, segment.style and (segment.style.color, segment.style.bgcolor, segment.style.bold, segment.style.dim))
+                 for segment in strip for character in segment.text]
+        text = "".join(character for character, _ in cells)
+        passing = {i for m in re.finditer(r"\b\d+[smh]\b( \d+[sm]\b)?|[" + "".join(SPINNER) + "]", text) for i in range(*m.span())}
+        rows.append([cell for i, cell in enumerate(cells) if i not in passing and cell[0] not in "─━═ "])
+    return rows
+
+
+async def all_read_but_the_first(app, pilot, sessions):
+    for d in sessions[1:]:
+        read(app, d)
+    app._focus_key(sessions[0].key)
+    await until(pilot, lambda: sum(p.region.height == 1 for p in app.query(SessionPane)) == len(sessions) - 1)
+    await pilot.pause(0.1)
+
+
+def test_every_frame_of_a_held_arrow_is_the_wall_as_it_is_at_rest_on_that_session(projects, tmp_path, monkeypatch):
     async def steps(app, pilot, sessions):
-        for d in sessions[1:]:
-            read(app, d)
-        app._focus_key(sessions[0].key)
-        await until(pilot, lambda: sum(p.region.height == 1 for p in app.query(SessionPane)) == 3)
-        laid_out, follow = [], app._follow
-        monkeypatch.setattr("agentlens.tui.HELD_KEY", 1.0)  # a busy computer is no slower than that
-        monkeypatch.setattr(app, "_follow", lambda: (laid_out.append(app._last_key), follow())[1])
+        await all_read_but_the_first(app, pilot, sessions)
+        frames = frames_of(app, monkeypatch)
+        for _ in range(3):  # lines that weren't open yet, so their conversations come at a width they hadn't been at
+            app.post_message(events.Key("down", None))
+            await asyncio.sleep(0.03)
+        await pilot.pause(0.3)
+        order = app._wall_plan.order
+        assert app.focused.session_id == order[-1]
+        held, frames[:] = list(frames), []
+        assert held and all(whole for _, whole, _ in held), [(order.index(key), whole) for key, whole, _ in held]
+        rest = {app.focused.session_id: looks(app)}
+        for _ in range(2):
+            await pilot.press("up")
+            await pilot.pause(0.3)
+            rest[app.focused.session_id] = looks(app)
+        for key, _, screen in held:
+            assert key not in rest or screen == rest[key], order.index(key)
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_keys_that_wait_share_a_frame_and_each_still_moves_you(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        await all_read_but_the_first(app, pilot, sessions)
+        frames = frames_of(app, monkeypatch)
+        order = app._wall_plan.order
+        for _ in range(3):  # all read while agentlens was busy
+            app.post_message(events.Key("down", None))
+        await until(pilot, lambda: app.focused.session_id == order[-1])
+        await pilot.pause(0.2)
+        assert {key for key, _, _ in frames} == {order[-1]} and all(whole for _, whole, _ in frames)
+        assert app._following is None and not app._stepped
+        for key in ("up", "down", "up", "up", "right"):  # back to one you've just left, before it was told
+            app.post_message(events.Key(key, None))
+        await until(pilot, lambda: app.focused.session_id == order[1])
+        await pilot.pause(0.2)
+        assert [p.session_id for p in app._wall_panes() if p.has_focus] == [order[1]]
+        assert frames[-1][:2] == (order[1], True)
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_a_key_that_goes_elsewhere_doesnt_keep_the_wall_waiting(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        await all_read_but_the_first(app, pilot, sessions)
+        frames = frames_of(app, monkeypatch)
+        lost = events.Key("x", "x")
+        app._keys_coming.add(lost)  # read, and never back
+        app.post_message(events.Key("down", None))
+        await until(pilot, lambda: frames and frames[-1][1])
+        assert app.focused.session_id == app._wall_plan.order[1] and app._following is None
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_an_arrow_while_textual_paints_nothing_shows_whole_once_it_does(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        await all_read_but_the_first(app, pilot, sessions)
+        frames = frames_of(app, monkeypatch)
+        with app.batch_update():  # as while the footer gets other keys
+            app.post_message(events.Key("down", None))
+            await until(pilot, lambda: app.focused.session_id == app._wall_plan.order[1])
+            app.screen._refresh_layout()
+            await asyncio.sleep(0.1)
+            assert not frames
+        await until(pilot, lambda: frames)
+        await pilot.pause(0.2)
+        assert all(whole for _, whole, _ in frames) and app._following is None
+
+    wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+def test_i_right_after_an_arrow_finds_the_box(projects, tmp_path, monkeypatch):
+    async def steps(app, pilot, sessions):
+        await all_read_but_the_first(app, pilot, sessions)
         last = app._wall_plan.order[-1]
-        now = app._key_at + 10
-        for i in range(3):  # 30 ms apart, whenever their turn comes
-            key = events.Key("down", None)
-            key.time = now + i * 0.03
-            app.post_message(key)
-        await until(pilot, lambda: app._last_key == last)  # each step counts
-        assert len(laid_out) <= 1 and app._follow_timer is not None  # not a layout for each
-        app.action_compose()
-        assert app._follow_timer is None and laid_out[-1] == last
+        for key in ("down", "down", "down", "i"):
+            app.post_message(events.Key(key, None))
         await until(pilot, lambda: app.focused.has_class("composer-input"))
         assert app._focused_session().session_id == last
         await until(pilot, lambda: pane(app, next(d for d in sessions if d.key == last)).size.height > 5)
 
     wall(projects, tmp_path, monkeypatch, "lines")(steps)
+
+
+@pytest.mark.parametrize("layout", ["full", "quieter", "lines", "large"])
+def test_a_held_arrow_ends_up_where_as_many_presses_do(projects, tmp_path, monkeypatch, layout):
+    keys = ["down", "down", "right", "down", "up", "down", "up", "left", "right", "down"]
+
+    async def steps(app, pilot, sessions):
+        for d in sessions[2:]:
+            read(app, d)
+        app.config.sidebar = False  # off the left edge is the spaces list, whose keys are others
+        ends = []
+        for gap in (0.15, 0.0):
+            app._focus_key(sessions[0].key)
+            app.enlarge(sessions[0].key)
+            await pilot.pause(0.3)
+            for key in keys:
+                app.post_message(events.Key(key, None))
+                if gap:
+                    await pilot.pause(gap)
+            await pilot.pause(0.3)
+            ends.append((app.focused.session_id, app._wall_plan.order, app._wall_plan.rows, looks(app)))
+        assert ends[0][:3] == ends[1][:3]
+        assert ends[0][3] == ends[1][3]
+
+    wall(projects, tmp_path, monkeypatch, layout)(steps)
+
+
+def test_a_pane_that_opens_or_folds_is_styled_as_if_all_in_it_were(projects, tmp_path, monkeypatch):
+    def styles(pane):
+        parts = [part for part in pane.walk_children(with_self=True)]
+        return [(part, dict(part.styles.base._rules)) for part in parts]
+
+    async def steps(app, pilot, sessions):
+        pane = app._wall_panes()[1]
+        for has_focus in (False, True):
+            if has_focus:
+                app.screen.set_focus(pane)
+                await pilot.pause(0.1)
+            for fold, brief, opened in ((1, 0, 0), (0, 0, 1), (0, 1, 0), (0, 0, 0), (1, 0, 1), (0, 1, 1), (0, 0, 1)):
+                pane.lay_out_as({"quiet": True, "fold": bool(fold), "brief": bool(brief), "open": bool(opened)})
+                quick = styles(pane)
+                app.update_styles(pane, animate=False)
+                assert quick == styles(pane), (has_focus, fold, brief, opened)
+
+    wall(projects, tmp_path, monkeypatch, "quieter")(steps)
 
 
 def test_opening_a_session_shows_its_conversation_in_the_first_frame_and_its_box_has_the_keys(projects, tmp_path, monkeypatch):

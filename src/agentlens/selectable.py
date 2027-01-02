@@ -142,10 +142,12 @@ class Selectable(Widget):
         else:
             self._fit()
 
-    def fit(self) -> None:
-        """Lay the text out at the width it has now, without waiting to be told of it."""
-        if self.size.width != self._width or self._source is not self._fitted:
-            self._fit()
+    def fit(self) -> bool:
+        """Lay the text out at the width it has now, without waiting to be told of it. Whether it wasn't yet."""
+        if self.size.width == self._width and self._source is self._fitted:
+            return False
+        self._fit()
+        return True
 
     def _settled(self) -> None:
         self._settle = None

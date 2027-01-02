@@ -141,7 +141,7 @@ def arrange(grid: Grid, panes: Sequence[SessionPane], at: Plan, wall: str, on: s
         brief = key in at.brief and not at.thin
         changed = pane.has_class("fold") != folded or pane.has_class("brief") != brief
         # All at once: each change by itself has Textual style the pane and everything in it again.
-        pane.update_classes({
+        pane.lay_out_as({
             "quiet": wall != WALL_FULL, "fold": folded, "brief": brief,
             # Beside a large one, the box stays on that one: you may only be passing the others.
             "open": wall != WALL_FULL and (key == (at.large or on) or pane.has_draft())})
@@ -169,7 +169,7 @@ def _tracks(grid: Grid, name: str, value: str) -> None:
     Only the panes that come out another size need that, and the layout finds them."""
     sizes = tuple(Scalar.parse(size) for size in value.split())
     if grid.styles.set_rule(name, sizes):
-        grid.refresh(layout=True)
+        grid.refresh(layout=True, repaint=False)  # the layout has those that moved painted, and where they were
 
 
 # What a quiet pane says ---------------------------------------------------------------------------------

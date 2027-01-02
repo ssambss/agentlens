@@ -81,6 +81,27 @@ def test_a_paused_pacer_paints_nothing_until_resumed():
     asyncio.run(go())
 
 
+def test_a_held_pacer_paints_nothing_until_the_frame_it_was_held_for():
+    async def go():
+        screen = FakeScreen()
+        pacer = FramePacer(screen)
+        pacer.resume()
+        pacer.hold()
+        screen.focused = box = object()
+        screen._dirty_widgets.add(box)
+        pacer.resume()  # not even for what has the focus: the rest that goes with it isn't there yet
+        await asyncio.sleep(UPDATE_PERIOD + 0.05)
+        assert screen.frames == 0
+        pacer.now()
+        assert screen.frames == 1  # before anything else is done
+        await asyncio.sleep(UPDATE_PERIOD + 0.05)
+        assert screen.frames == 1
+        pacer.resume()
+        await asyncio.sleep(0)
+        assert screen.frames == 2
+    asyncio.run(go())
+
+
 def test_the_apps_screens_paint_through_the_pacer(tmp_path, monkeypatch):
     painted = []
     real_paint = FramePacer._paint

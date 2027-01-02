@@ -30,12 +30,13 @@ class FramePacer:
         self._last = 0.0  # when the last frame was painted
         self._timer: Timer | None = None  # a frame a beat after the last one
         self._soon: Handle | None = None  # a frame at once
+        self.held = False  # no frames until now() is called
 
     def resume(self) -> None:
         # What has the focus (the box you type in, the pane you move to) shows at once; the
         # rest, a streaming reply say, waits for its beat.
         yours = self.screen.focused in self.screen._dirty_widgets
-        if self._soon is not None or (self._timer is not None and not yours):
+        if self.held or self._soon is not None or (self._timer is not None and not yours):
             return  # a frame is on its way
         wait = 0.0 if yours else self._last + UPDATE_PERIOD - perf_counter()
         if wait > 0.001:
@@ -51,6 +52,17 @@ class FramePacer:
         if self._soon is not None:
             self._soon.cancel()
             self._soon = None
+
+    def hold(self) -> None:
+        """No frames until now(): what changes meanwhile shows in that one."""
+        self.pause()
+        self.held = True
+
+    def now(self) -> None:
+        """A frame before anything else is done, instead of one on its way."""
+        self.held = False
+        self.pause()
+        self._paint()
 
     def _paint(self) -> None:
         self._timer = self._soon = None

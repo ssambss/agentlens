@@ -111,6 +111,36 @@ def test_in_windows_own_console_window_glyphs_its_font_lacks_are_drawn_with_ones
     assert blocks & thin and not set(terminal.fit_glyphs("".join(blocks))) & thin
 
 
+def test_windows_terminal_is_asked_whether_it_waits_for_whole_frames(monkeypatch, projects):
+    from textual import messages
+    from textual._xterm_parser import XTermParser
+
+    class Driver:
+        def __init__(self) -> None:
+            self.written = []
+
+        def start_application_mode(self) -> None:
+            self.written.append("started")
+
+        def write(self, data: str) -> None:
+            self.written.append(data)
+
+        def flush(self) -> None:
+            pass
+
+    def started(windows: bool) -> list[str]:
+        monkeypatch.setattr(terminal, "WINDOWS", windows)
+        driver = terminal.ask_for_whole_frames(Driver)()
+        driver.start_application_mode()
+        return driver.written
+
+    assert started(True) == ["started", terminal.ASK_SYNCHRONIZED]
+    assert started(False) == ["started"]  # there Textual asks by itself
+    # And Textual takes the answer for what it is, rather than for keys.
+    answer = [event for event in XTermParser().feed("\x1b[?2026;2$y")]
+    assert [type(event) for event in answer] == [messages.TerminalSupportsSynchronizedOutput]
+
+
 def test_in_windows_own_console_window_the_cursor_is_hidden_again_after_a_resize(monkeypatch, projects):
     # Textual hides it once, at the start; resizing that console's window shows it again.
     def written_after_resize(classic: bool) -> list[str]:
