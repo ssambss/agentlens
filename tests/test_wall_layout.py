@@ -7,6 +7,7 @@ import pytest
 import yaml
 from rich.text import Text
 from textual import events
+from conftest import settings_filled
 from test_driver import FakeClaude, app_with_session, done, started, text, until
 
 from agentlens import config as config_mod, wall_layout
@@ -362,7 +363,7 @@ def test_picking_one_in_the_settings_shows_at_once_and_is_saved(projects, tmp_pa
             read(app, d)
         app._focus_key(sessions[0].key)
         await pilot.press("comma")
-        await until(pilot, lambda: type(app.screen).__name__ == "SettingsScreen")
+        await until(pilot, lambda: settings_filled(app))
         screen = app.screen
         screen.open_topic("look")
         for layout in ("large", "lines", "quieter", "full"):

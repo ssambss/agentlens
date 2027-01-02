@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from conftest import plain
+from conftest import plain, settings_filled
 from rich.console import Console
 from rich.style import Style
 from rich.text import Text
@@ -525,6 +525,7 @@ def test_the_setting_is_off_by_default_and_needs_the_coordinator(projects, tmp_p
         async with app.run_test(size=(160, 50)) as pilot:
             assert not app.config.goals_not_sessions and not config_mod.Config().goals_not_sessions
             await pilot.press("comma")
+            await until(pilot, lambda: settings_filled(app))
             await pilot.pause(0.2)
             goals = app.screen.query_one("#set-goals", Select)
             assert goals.value == "off"
@@ -538,6 +539,7 @@ def test_the_setting_is_off_by_default_and_needs_the_coordinator(projects, tmp_p
             await until(pilot, lambda: lead.state == WAITING)
             assert lead.instructions() == [] and goal_done_takes() == {"summary"}
             await pilot.press("comma")
+            await until(pilot, lambda: settings_filled(app))
             await pilot.pause(0.2)
             app.screen.query_one("#set-goals", Select).value = "lines"
             await pilot.pause(0.1)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from conftest import T0, at, common, edit_result, human, plain, text, tool_result, tool_use, write_jsonl
+from conftest import T0, at, common, edit_result, human, plain, settings_filled, text, tool_result, tool_use, write_jsonl
 from rich.console import Console
 from textual.color import Color
 from textual.css.query import NoMatches
@@ -386,6 +386,7 @@ def test_settings_screen_changes_the_look_as_you_pick(projects, tmp_path, isolat
         assert "Look and settings" in listed and "settings: theme, colours, columns, keys, your editor" in listed
         saved = cfg.path.read_text(encoding="utf-8")
         await pilot.press("escape", "comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         screen = app.screen
         assert isinstance(screen, SettingsScreen)
@@ -518,6 +519,7 @@ def test_settings_screen_picks_your_editor(projects, tmp_path, isolated_home, mo
 
     async def steps(app, pilot):
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         screen = app.screen
         pick = screen.query_one("#set-editor-pick", Select)
@@ -556,6 +558,7 @@ def test_settings_screen_picks_your_editor(projects, tmp_path, isolated_home, mo
         await pilot.press("escape")
         app.config.editor = "hx --vsplit {file}:{line}"
         await pilot.press("comma")  # opens on what's in the file
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         assert app.screen.query_one("#set-editor-pick", Select).value == "own"
         assert app.screen.query_one("#set-editor", Input).value == "hx --vsplit {file}:{line}"
@@ -604,6 +607,7 @@ def test_a_look_as_the_theme_colours_the_whole_app(projects, tmp_path):
         titles = [command.title for command in app.get_system_commands(app.screen)]
         assert "Settings" in titles and not any(title.startswith("Edit ") for title in titles)
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         assert app.screen.query_one("#set-theme", Select).value == "oxblood"
 
@@ -618,6 +622,7 @@ def test_settings_keep_your_own_colours_to_go_back_to(projects, tmp_path):
 
     async def steps(app, pilot):
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         colors = app.screen.query_one("#set-colors", Select)
         assert colors.value == "own"
@@ -642,6 +647,7 @@ def test_any_one_colour_can_be_picked_whatever_the_preset_says(projects, tmp_pat
 
     async def steps(app, pilot):
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         settings = app.screen
         assert settings.query_one("#set-colors", Select).value == "vivid"
@@ -713,6 +719,7 @@ def test_settings_screen_exports_and_imports_settings(projects, tmp_path, isolat
 
     async def steps(app, pilot):
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         screen = app.screen
 
@@ -738,7 +745,7 @@ def test_settings_screen_exports_and_imports_settings(projects, tmp_path, isolat
         assert (saved.theme, saved.keys, saved.editor) == ("dracula", keys_mod.KEY_PRESETS["vim"][1], "vim")
         assert "Took the theme, colours, editor and keys in" in " ".join(note().split())
         # The screen shows them, once it's built again: under the whole suite's load, a moment after the note.
-        await until(pilot, lambda: screen.query_one("#set-theme", Select).value == "dracula")
+        await until(pilot, lambda: settings_filled(app) and screen.query_one("#set-theme", Select).value == "dracula")
         assert screen.query_one("#set-keys", Select).value == "vim"
         assert screen.query_one("#set-editor-pick", Select).value == "vim"
         assert screen.query_one("#set-transfer", Input).value == str(exported)
@@ -765,6 +772,7 @@ def test_settings_screen_browses_to_where_the_export_goes(projects, tmp_path, is
 
     async def steps(app, pilot):
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         screen = app.screen
         box = screen.query_one("#set-transfer", Input)

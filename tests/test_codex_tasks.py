@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from real_codex import LOOSE, PUSH, RealCodex, call, needs_codex, run
+from conftest import settings_filled
 from test_codex_panes import StandIn
 from test_handoffs import RESULT, brief
 from test_workers_app import Try
@@ -294,7 +295,7 @@ def test_the_settings_say_codex_can_once_agentlens_runs_its_sessions(trying):
 
     async def steps():
         at.app.action_settings()
-        await at.until(lambda: bool(at.app.screen.query("#set-handoff-worker")))
+        await at.until(lambda: settings_filled(at.app))
         screen = at.app.screen
         note = screen.query_one("#set-handoff-note", Static)
         await at.until(lambda: str(note.content).startswith("Another program on this PC"))

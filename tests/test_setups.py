@@ -4,7 +4,7 @@ Claude Code that isn't there. No real CLI."""
 import asyncio
 
 import pytest
-from conftest import plain
+from conftest import plain, settings_filled
 from test_tui import entry, make_projects, run_app, until
 from textual.widgets import Checkbox, Select, Static
 
@@ -25,7 +25,7 @@ def app_with(projects, tmp_path, entries, **settings):
 
 async def open_settings(app, pilot):
     app.push_screen(SettingsScreen())
-    await until(pilot, lambda: isinstance(app.screen, SettingsScreen) and app.screen.query_one(SetupList).value)
+    await until(pilot, lambda: settings_filled(app))
     await pilot.pause(0.1)
     return app.screen
 

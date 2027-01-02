@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from conftest import settings_filled
 from test_codex_panes import StandIn, closed, driving_app
 from test_driver import FakeClaude, done, text
 from test_providers import no_real_codex  # noqa: F401
@@ -283,7 +284,7 @@ def test_the_setting_is_picked_in_the_app_and_stays_on_this_pc(projects, tmp_pat
 
     async def steps(pilot, until):
         app.push_screen(SettingsScreen())
-        await until(lambda: bool(app.screen.query("#set-exchange-note")))
+        await until(lambda: settings_filled(app))
         screen = app.screen
         assert not screen.query_one("#set-exchange-own").display
         screen.query_one("#set-exchanges", Checkbox).value = True

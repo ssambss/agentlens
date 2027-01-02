@@ -18,6 +18,13 @@ def a_codex_that_may_be_at_it(monkeypatch):
     monkeypatch.setattr("agentlens.adapters.codex_programs.may_be_running", lambda began, fresh=False: True)
 
 
+def settings_filled(app) -> bool:
+    """Whether the settings are open with every page there: those besides the one they open on come a moment later."""
+    from agentlens.tui_settings import SettingsScreen
+
+    return isinstance(app.screen, SettingsScreen) and {id for id, _, _ in app.screen._topics()} <= app.screen._filled
+
+
 def at(minutes: float) -> str:
     return (T0 + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
 

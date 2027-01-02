@@ -12,6 +12,7 @@ import pytest
 import yaml
 from claude_agent_sdk import ResultMessage, SystemMessage
 from simulated_worker import QUESTION, StandIn
+from conftest import settings_filled
 from test_driver import FakeClaude, until
 from textual.widgets import Checkbox, Input, Static
 
@@ -467,7 +468,7 @@ def test_off_the_app_turns_every_request_down_and_makes_nothing(projects, projec
 def test_the_settings_turn_it_on_for_the_projects_you_pick(projects, project):
     async def steps(app, pilot, started):
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-handoffs")))
+        await until(pilot, lambda: settings_filled(app))
         screen = app.screen
         screen.open_topic("programs")
         box, own = screen.query_one("#set-handoffs", Checkbox), screen.query_one("#set-handoff-own")

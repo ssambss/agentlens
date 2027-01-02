@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from codex_records import FakeServer, conversation
-from conftest import plain
+from conftest import plain, settings_filled
 from test_providers import BOTH, make_app, noted, now, pane
 from test_tui import make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
@@ -892,7 +892,7 @@ def test_the_settings_have_agentlens_run_codexs_sessions(projects, tmp_path):
 
     async def steps(app, pilot):
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-codex-drive")))
+        await until(pilot, lambda: settings_filled(app))
         select = app.screen.query_one("#set-codex-drive", Select)
         assert select.value == "read" and app.screen.query_one("#set-codex-drive-row").display
         assert not app.provider_of(providers.CODEX).can >= {providers.MESSAGE}

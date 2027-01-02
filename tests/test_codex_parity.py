@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from codex_records import FakeServer, conversation, entry, ran, said as says, thread, turn, you
-from conftest import plain
+from conftest import plain, settings_filled
 from real_codex import CODEX, RealCodex, call, needs_codex, run
 from test_codex_panes import StandIn, closed, driving_app, replied, said, session, settle, wall_app
 from test_coordinator import said as said_by
@@ -277,7 +277,7 @@ def test_the_settings_have_it_while_codexs_sessions_run_here(tmp_path, tmp_path_
 
     async def steps(app, pilot):
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-codex-mode")))
+        await until(pilot, lambda: settings_filled(app))
         row = app.screen.query_one("#set-codex-mode-row")
         assert row.display and app.screen.query_one("#set-codex-mode", Select).value == OWN_MODE
         app.screen.query_one("#set-codex-mode", Select).value = PLAN

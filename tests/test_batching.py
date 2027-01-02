@@ -5,7 +5,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import yaml
-from conftest import plain
+from conftest import plain, settings_filled
 from test_decisions import CARD
 from test_driver import app_with_session, done, started, text, until
 from textual.widgets import Input, Select
@@ -281,6 +281,7 @@ def test_the_settings_screen_picks_an_interval_or_times_of_day(projects, tmp_pat
     async def go():
         async with app.run_test(size=(160, 60)) as pilot:
             await pilot.press("comma")
+            await until(pilot, lambda: settings_filled(app))
             await pilot.pause(0.2)
             app.screen.open_topic("questions")
             select = app.screen.query_one("#set-batch", Select)

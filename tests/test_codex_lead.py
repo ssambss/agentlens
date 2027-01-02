@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from real_codex import ALLOWS_PUSH, LOOSE, PUSH, RealCodex, call, needs_codex, run, script
+from conftest import settings_filled
 from test_codex_hook import MCP_SERVER
 from test_coordinator import said, tasks
 from test_goal_programs import Goal, going, repo  # noqa: F401 - fixtures
@@ -311,7 +312,7 @@ def test_the_settings_let_a_goal_codex_leads_have_tasks_in_claude_code(going):  
 
     async def steps():
         at.app.action_settings()
-        await at.until(lambda: bool(at.app.screen.query("#set-goal-claude")))
+        await at.until(lambda: settings_filled(at.app))
         screen = at.app.screen
         pick = screen.query_one("#set-goal-claude", Select)
         await at.until(lambda: pick.value == "")

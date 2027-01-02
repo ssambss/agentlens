@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from rich.text import Text
+from conftest import settings_filled
 from test_driver import app_with_session, done, text, until
 from textual.color import Color
 
@@ -975,7 +976,7 @@ def test_the_settings_turn_goals_on_as_panes_or_lines_and_n_offers_them(projects
         async with app.run_test(size=(160, 44)) as pilot:
             for picked, on, lines in (("panes", True, False), ("lines", True, True), ("off", False, False)):
                 await pilot.press("comma")
-                await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
+                await until(pilot, lambda: settings_filled(app))
                 app.screen.query_one("#set-goals", Select).value = picked
                 await until(pilot, lambda: (app.config.coordinator, app.config.goals_not_sessions) == (on, lines))
                 await pilot.press("escape", "n")

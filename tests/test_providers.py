@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from codex_records import CWD, FakeServer, conversation
-from conftest import common, edit_result, human, plain, text, tool_result, tool_use, write_jsonl
+from conftest import common, edit_result, human, plain, settings_filled, text, tool_result, tool_use, write_jsonl
 from test_tui import entry, make_projects, run_app, until
 from textual.widgets import DataTable, Select, Static
 
@@ -444,7 +444,7 @@ def test_the_settings_turn_codex_on_and_off(projects):
     async def steps(app, pilot):
         assert "codex" not in app.sources
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-providers")))
+        await until(pilot, lambda: settings_filled(app))
         select = app.screen.query_one("#set-providers", Select)
         assert select.value == (providers.CLAUDE,) and not app.screen.query_one("#set-codex-own").display
         select.value = (providers.CLAUDE, providers.CODEX)

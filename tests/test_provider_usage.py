@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from codex_records import FakeServer, conversation, program
+from conftest import settings_filled
 from test_codex_panes import StandIn, replied, session, settle
 from test_tui import entry, make_projects, run_app, until
 from test_usage import PRINTED
@@ -308,7 +309,7 @@ def test_picking_another_in_the_settings_changes_the_wall_at_once(projects, no_u
     async def steps(app, pilot):
         await until(pilot, lambda: "49%" in wall(app) and bool(app.usages[CODEX].windows))
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-usage-provider")))
+        await until(pilot, lambda: settings_filled(app))
         select = app.screen.query_one("#set-usage-provider", Select)
         assert select.value == CLAUDE and app.screen.query_one("#set-usage-provider-row").display
         select.value = CODEX

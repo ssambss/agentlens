@@ -12,6 +12,7 @@ import pytest
 import yaml
 from codex_records import FakeServer
 from real_codex import LOOSE, PUSH, RealCodex, call, needs_codex, run
+from conftest import settings_filled
 from test_codex_panes import StandIn
 from test_codex_tasks import Tries, _Nothing, _passing_flags, messages
 from test_coordinator import Panes, said, tasks
@@ -398,7 +399,7 @@ def test_the_settings_pick_where_goals_tasks_run_and_it_stays_on_this_pc(going):
 
     async def steps():
         at.app.action_settings()
-        await at.until(lambda: bool(at.app.screen.query("#set-goal-programs")))
+        await at.until(lambda: settings_filled(at.app))
         screen = at.app.screen
         pick, row = screen.query_one("#set-goal-programs", Select), screen.query_one("#set-goal-programs-row")
         await at.until(lambda: pick.value == "")

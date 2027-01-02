@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from codex_records import FakeServer, said as replied, thread, turn, you as typed
+from conftest import settings_filled
 from test_driver import app_with_session, until
 from textual.widgets import Checkbox, Static
 
@@ -208,7 +209,7 @@ def test_it_looks_only_when_its_on_and_only_at_the_providers_you_show(projects, 
             await app._notice().wait()
             assert looks == [] and not config.Config().notice and "notice" not in config.PORTABLE
             await pilot.press("comma")
-            await until(pilot, lambda: app.screen.query("#set-notice"))
+            await until(pilot, lambda: settings_filled(app))
             app.screen.query_one("#set-notice", Checkbox).value = True  # ticking it looks at once
             await until(pilot, lambda: looks == [providers.CLAUDE])
             app.config.providers = [providers.CLAUDE, providers.CODEX]

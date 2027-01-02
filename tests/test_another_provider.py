@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 from codex_records import FakeServer, conversation
+from conftest import settings_filled
 from test_coordinator import said as says, tasks
 from test_driver import FakeClaude, done, text
 from test_handoffs import brief
@@ -263,7 +264,7 @@ def test_the_settings_offer_it_and_keep_its_program(projects):
 
     async def steps(app, pilot):
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-other-path")))
+        await until(pilot, lambda: settings_filled(app))
         assert not app.screen.query_one("#set-other-own").display
         app.screen.query_one("#set-providers", Select).value = ("claude", OTHER)
         await until(pilot, lambda: panes(app) == {"busy", "other-s-1"})
@@ -335,7 +336,7 @@ def test_you_pick_its_mode_and_model_and_it_has_its_commands_context_and_subagen
         live = app.sessions["other-s-1"]
         assert live.context_fill == 0.25 and [a.description for a in live.past_subagents] == ["Time it"]
         app.action_settings()
-        await until(pilot, lambda: bool(app.screen.query("#set-other-mode")))
+        await until(pilot, lambda: settings_filled(app))
         assert app.screen.query_one("#set-other-mode-row").display
         await pilot.press("escape")
         app.action_new_session()

@@ -4,7 +4,7 @@ import asyncio
 import json
 from datetime import timedelta
 
-from conftest import T0, plain, text as record, write_jsonl
+from conftest import T0, plain, settings_filled, text as record, write_jsonl
 from test_driver import app_with_session, done, started, text, until
 from textual.widgets import Checkbox
 
@@ -287,6 +287,7 @@ def test_off_sessions_are_told_nothing_and_j_does_nothing_and_the_setting_turns_
             assert app.screen is app.screen_stack[0]
             assert "Journey" not in [command.title for command in app.get_system_commands(app.screen)]
             await pilot.press("comma")
+            await until(pilot, lambda: settings_filled(app))
             await pilot.pause(0.2)
             app.screen.query_one("#set-journey", Checkbox).value = True
             await pilot.pause(0.1)

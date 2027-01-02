@@ -8,7 +8,7 @@ import json
 import pytest
 from claude_agent_sdk import ResultMessage, SystemMessage
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
-from conftest import common, human, write_jsonl
+from conftest import common, human, settings_filled, write_jsonl
 from conftest import text as replied
 from test_driver import FakeClaude, text, until
 from test_handoffs import RESULT, brief
@@ -586,7 +586,7 @@ def test_the_settings_say_who_does_them_for_any_and_for_a_project(trying, repo):
     async def steps():
         app = at.app
         app.action_settings()
-        await at.until(lambda: bool(app.screen.query("#set-handoff-worker")))
+        await at.until(lambda: settings_filled(app))
         screen = app.screen
         worker, own = (screen.query_one(f"#set-handoff-{name}", Select) for name in ("worker", "project-worker"))
         note = screen.query_one("#set-handoff-note", Static)

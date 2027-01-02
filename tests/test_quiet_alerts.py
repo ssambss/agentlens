@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from conftest import plain
+from conftest import plain, settings_filled
 from test_batching import DOCS_CARD, URGENT, alerts, rings
 from test_coordinator import Prefixes, tasks
 from test_decisions import CARD
@@ -306,7 +306,7 @@ def test_the_settings_screen_picks_it_and_off_again_what_was_held_rings(projects
             parser = await started(app, pilot, folder, prompt="speed it up slowly")
             mine = await started(app, pilot, folder)
             app.push_screen(tui_mod.SettingsScreen())
-            await until(pilot, lambda: isinstance(app.screen, tui_mod.SettingsScreen) and app.screen.query("#set-batch"))
+            await until(pilot, lambda: settings_filled(app))
             select = app.screen.query_one("#set-batch", Select)
             select.value = "quiet"
             await until(pilot, lambda: app.config.quiet_alerts)

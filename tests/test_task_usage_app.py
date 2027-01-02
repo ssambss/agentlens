@@ -5,7 +5,7 @@ an id, as Claude Code does. No Claude Code, Codex or model is started. Every tas
 import pytest
 import test_workers_app
 from claude_agent_sdk import ResultMessage
-from conftest import human, write_jsonl
+from conftest import human, settings_filled, write_jsonl
 from test_task_usage import ALL, reply
 from test_workers_app import ASK, DONE_IT, Try, Worker
 from textual.widgets import Select, Static
@@ -129,7 +129,7 @@ def test_the_limit_is_picked_in_the_settings_while_tasks_are_on_and_is_this_pcs_
     async def steps():
         app = at.app
         app.action_settings()
-        await at.until(lambda: bool(app.screen.query("#set-handoff-turns")))
+        await at.until(lambda: settings_filled(app))
         screen = app.screen
         limit, note = screen.query_one("#set-handoff-turns", Select), screen.query_one("#set-handoff-note", Static)
         await at.pilot.pause(0.1)

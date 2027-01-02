@@ -5,6 +5,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
+from conftest import settings_filled
 from test_autopilot import by_autopilot, command, ev, fake_check, parsed
 from test_driver import app_with_session, done, make, settle, started, text, until
 
@@ -14,7 +15,6 @@ from agentlens.driver import WAITING, DrivenSession
 from agentlens.learned import Case, Rule
 from agentlens.providers import claude
 from agentlens.tui_learned import LearnedScreen
-from agentlens.tui_settings import SettingsScreen
 
 CASE = Case("Claude asked whether to push the fix", "Yes, push it.", "pushes are mine here", "Parser", "agentlens")
 
@@ -330,7 +330,7 @@ def test_marking_an_answer_wrong_with_a_line_teaches_it_a_rule_you_can_change_an
             await until(pilot, lambda: len(app.pilot_log) == 2)
             # Turned on in the settings, under Autopilot and goals.
             await pilot.press("comma")
-            await until(pilot, lambda: isinstance(app.screen, SettingsScreen))
+            await until(pilot, lambda: settings_filled(app))
             box = app.screen.query_one("#set-autopilot-learns")
             assert box.value is False
             box.value = True

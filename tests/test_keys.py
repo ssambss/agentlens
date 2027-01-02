@@ -1,6 +1,7 @@
 import asyncio
 
-from conftest import common, human, plain, text, write_jsonl
+from conftest import common, human, plain, settings_filled, text, write_jsonl
+from test_tui import until
 from textual.widgets import OptionList, Select, Static
 
 from agentlens import config as config_mod
@@ -208,6 +209,7 @@ def test_a_preset_in_the_settings(projects, tmp_path):
     async def steps(app, pilot):
         panes = list(app.query(SessionPane))
         await pilot.press("comma")
+        await until(pilot, lambda: settings_filled(app))
         await pilot.pause(0.2)
         screen = app.screen
         assert isinstance(screen, SettingsScreen)

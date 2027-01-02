@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
-from conftest import plain
+from conftest import plain, settings_filled
 from rich.console import Console
 from test_autopilot import command, fake_check, parsed, result
 from test_coordinator import Panes, Prefixes, said
@@ -574,6 +574,7 @@ def test_the_setting_turns_cards_on_for_the_sessions_here(projects, tmp_path, is
             driven = await started(app, pilot, folder, prompt="hi")
             assert driven.instructions() == []
             await pilot.press("comma")
+            await until(pilot, lambda: settings_filled(app))
             await pilot.pause(0.2)
             box = app.screen.query_one("#set-decision-cards", Checkbox)
             assert not box.value
