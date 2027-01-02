@@ -14,6 +14,7 @@ from agentlens import feed, tidying
 from agentlens.model import Event
 from agentlens.tui import DrivenPane
 from test_driver import app_with_session, started
+from test_tui import until
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
 
@@ -188,6 +189,15 @@ def test_a_closed_panes_memory_is_freed_once_youve_been_away(projects, tmp_path,
         gc.unfreeze()
 
 
+async def closed_for_good(app, pilot, closed):
+    """Wait till they've stopped, and the app has handled something since: its loop holds on to the last message it
+    handled, which may be from one of them, until the next one comes."""
+    await until(pilot, lambda: not any(widget.is_running for ref in closed if (widget := ref()) is not None))
+    handled = asyncio.Event()
+    app.call_later(handled.set)
+    await asyncio.wait_for(handled.wait(), 10)
+
+
 @pytest.mark.parametrize("opens", ["action_open_session", "action_settings"])
 def test_a_screen_you_closed_is_freed_by_the_next_sweep(projects, tmp_path, opens):
     """Its header watches the app's title, and its footer's keys each other: that kept every one of them."""
@@ -204,6 +214,7 @@ def test_a_screen_you_closed_is_freed_by_the_next_sweep(projects, tmp_path, open
                 closed += [weakref.ref(widget) for widget in (app.screen, *app.screen.walk_children())]
                 app.pop_screen()
                 await pilot.pause(0.2)
+            await closed_for_good(app, pilot, closed)
             gc.unfreeze()
             app._let_go_of_the_closed(everything=False)
             gc.collect()
