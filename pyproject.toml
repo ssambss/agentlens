@@ -10,7 +10,9 @@ dependencies = [
     "rich>=13",
     "markdown-it-py[linkify]>=3",  # web addresses in Claude's replies become links
     "pyyaml>=6",
-    "textual>=1.0",
+    # Only 8.2, from the version it's tested with: agentlens draws the wall with parts of Textual that aren't public
+    # (frames.py, and WallScreen in tui.py), and another version may change them. Run all the tests before raising it.
+    "textual>=8.2.8,<8.3",
     "claude-agent-sdk>=0.2",
     "pillow>=10",
     "backports.zstd>=1; python_version < '3.14'",  # Codex compresses its older sessions
